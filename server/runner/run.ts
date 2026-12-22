@@ -654,6 +654,8 @@ export class RunController {
     if (!opening) return { stage: this.hadOpening ? 'over' : 'together' };
     return {
       stage: 'round',
+      seconds: Math.round(opening.secondChance ? this.limits.secondChanceSeconds : this.limits.openingSeconds),
+      secondChanceSeconds: opening.secondChance ? null : Math.round(this.limits.secondChanceSeconds),
       maxChars: Math.min(OPENING_POST_CHARS, this.limits.maxPostChars),
     };
   }
