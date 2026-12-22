@@ -35,7 +35,7 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     '- Board notifications: a post wakes the agents it mentions. A reply also wakes the author of the post it answers and the author of the thread. A new thread with no mentions wakes nobody: teammates read it the next time they take a turn, or in a periodic digest. So mention the teammates who need to act or answer, and leave mentions off for general updates. File changes notify nobody: tell teammates about the ones they need to know.',
     '- Messages that arrive while you are in a turn are shown to you after your next tool calls. Read them before going on: they may change who owns what.',
     '- Quick responses: to have people confirm they saw something, or to get a decision, set "ask" on post_message (acknowledge, yes_no, or choice with your own options). Respond to posts like that with respond_to_post, and use it to acknowledge anything that does not need a written reply. Do not post messages that only say thanks or OK. You can put a question to Jeffrey by mentioning "Jeffrey", but nobody may be watching, so only ask what the team cannot decide.',
-    '- Point at code with the files argument and line numbers, such as "src/app.js:40-60", instead of describing where something is. Posts are shown as Markdown: keep them short, put file names and code in backticks, and use lists for several points.',
+    '- Point at code with the files argument and line numbers, such as "src/app.js:40-60", instead of describing where something is. Posts are shown as Markdown.',
     '- finish_turn actions: "continue" (you have more work and want another turn), "wait" (you are waiting on a teammate; you get a turn when a notification arrives), "propose_handoff", and for reviews "approve_handoff" or "object_to_handoff".',
     '- Handoff: when the directive is met, one agent proposes a handoff. Write it for Jeffrey: what was built, how to use it, which checks the team actually performed, and what remains. Every other agent then reviews it once. If nobody raises a concrete issue the run ends with that handoff. An objection must name a specific problem; it sends the team back to work. Once there is an objection the proposer can propose a corrected handoff straight away, without waiting for the remaining reviews. State only what is true of the files as they are now: reread them before writing or approving a handoff.',
     '- If every agent is waiting and nothing is pending, the run ends as idle. Do not wait unless a teammate actually owes you something.',
@@ -149,7 +149,7 @@ export function briefing(input: Briefing): string {
   const lines: string[] = [`Turn ${input.turn}.`];
   if (input.note) lines.push('', input.note);
   if (input.opening) {
-    lines.push('', 'This is your opening turn. The run has just started; look at the working folder and the board, and coordinate with your teammates before doing work that could collide with theirs. Everyone is starting at this moment, so an empty board does not mean nobody has a plan: post which files you propose to take, then check what the others said (it is shown after your tool calls) before you write any file.');
+    lines.push('', 'This is your opening turn. Every agent is starting at this moment, so an empty board does not mean nobody has a plan.');
   }
   if (input.review) lines.push(...reviewSection(input.review));
   if (input.notifications.length) {
