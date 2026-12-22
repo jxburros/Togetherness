@@ -41,6 +41,8 @@ export interface FakeProvider {
   port: number;
   baseUrl: string;
   requests: FakeRequest[];
+  /** Request bodies exactly as they arrived, for checking what the app puts on the wire. */
+  rawBodies: string[];
   close(): Promise<void>;
 }
 
@@ -55,6 +57,7 @@ function chunks(text: string, size: number): string[] {
 export async function startFakeProvider(options: { port?: number; brain?: Brain; chunkDelayMs?: number } = {}): Promise<FakeProvider> {
   const brain = options.brain ?? teamBrain;
   const requests: FakeRequest[] = [];
+  const rawBodies: string[] = [];
   let counter = 0;
 
   const server = http.createServer(async (req, res) => {
@@ -71,6 +74,7 @@ export async function startFakeProvider(options: { port?: number; brain?: Brain;
     }
     let raw = '';
     for await (const piece of req) raw += piece;
+    rawBodies.push(raw);
     let request: FakeRequest;
     try {
       request = JSON.parse(raw) as FakeRequest;
@@ -143,6 +147,7 @@ export async function startFakeProvider(options: { port?: number; brain?: Brain;
     port,
     baseUrl: `http://127.0.0.1:${port}/v1`,
     requests,
+    rawBodies,
     async close() {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -49,7 +49,6 @@ export interface ConnectionView {
   lastTest: { ok: boolean; message: string | null; at: number } | null;
   cap: CapView;
   usage: { current: CycleUsage | null; archived: CycleUsage[] };
-  refresh: { fetched_at: number; supported: number; scope: string | null; data: string | null } | null;
   models: ModelView[];
 }
 
@@ -139,8 +138,8 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
             <option value="local">Local</option>
           </select>
         </label>
-        <label>Requests at once
-          <input type="number" min={1} max={16} value={maxConcurrent} onChange={(event) => setMaxConcurrent(event.target.value)} />
+        <label>Requests at once <span className="muted">(1 to 25)</span>
+          <input type="number" min={1} max={25} value={maxConcurrent} onChange={(event) => setMaxConcurrent(event.target.value)} />
         </label>
         <label>Tool calling
           <select value={toolMode} onChange={(event) => setToolMode(event.target.value)}>
@@ -175,7 +174,6 @@ function ConnectionCard({ connection, meta }: { connection: ConnectionView; meta
   const action = useAction();
   const usage = connection.usage.current;
   const label = meta?.presets.find((preset) => preset.provider === connection.provider)?.label ?? connection.provider;
-  const refreshData = connection.refresh?.data ? safeParse(connection.refresh.data) : null;
 
   if (editing && meta) return <ConnectionForm meta={meta} existing={connection} onDone={() => setEditing(false)} />;
 
@@ -206,17 +204,9 @@ function ConnectionCard({ connection, meta }: { connection: ConnectionView; meta
       <CapBar connection={connection} />
       {usage ? <UsageViews usage={usage} currency={connection.currency} /> : null}
       <div className="row">
-        <button className="btn" disabled={action.busy} onClick={() => action.run(() => api('POST', `/connections/${connection.id}/refresh-usage`))}>Refresh Usage</button>
         <button className="btn" disabled={action.busy} onClick={() => { if (window.confirm('Archive the current tally and start a new one at zero? Both caps stay as they are.')) void action.run(() => api('POST', `/connections/${connection.id}/archive`)); }}>Archive &amp; Reset</button>
         {connection.usage.archived.length ? <button className="btn link" onClick={() => setShowArchive(!showArchive)}>{showArchive ? 'Hide' : 'Show'} {connection.usage.archived.length} archived</button> : null}
       </div>
-      {connection.refresh ? (
-        <p className="small muted">
-          Last refresh {dateTime(connection.refresh.fetched_at)}: {String(refreshData?.message ?? '')}
-          {connection.refresh.scope ? <> Scope: {connection.refresh.scope}.</> : null}
-          {typeof refreshData?.availableBalance === 'number' ? <> Available balance {money(refreshData.availableBalance)}.</> : null}
-        </p>
-      ) : null}
       {showArchive ? (
         <table className="table small">
           <thead><tr><th>Cycle</th><th>Requests</th><th>App tally</th><th>Provider-reported</th><th>Counted against caps</th></tr></thead>
@@ -237,10 +227,6 @@ function ConnectionCard({ connection, meta }: { connection: ConnectionView; meta
       <Models connection={connection} />
     </div>
   );
-}
-
-function safeParse(text: string): Record<string, any> | null {
-  try { return JSON.parse(text); } catch { return null; }
 }
 
 export interface CapView {

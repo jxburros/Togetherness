@@ -85,15 +85,6 @@ CREATE TABLE IF NOT EXISTS requests (
 CREATE INDEX IF NOT EXISTS requests_cycle ON requests (cycle_id);
 CREATE INDEX IF NOT EXISTS requests_run ON requests (run_id);
 
-CREATE TABLE IF NOT EXISTS usage_refreshes (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  connection_id TEXT NOT NULL,
-  fetched_at INTEGER NOT NULL,
-  supported INTEGER NOT NULL,
-  scope TEXT,
-  data TEXT
-);
-
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -118,7 +109,8 @@ CREATE TABLE IF NOT EXISTS runs (
   calls_used INTEGER NOT NULL DEFAULT 0,
   active_ms INTEGER NOT NULL DEFAULT 0,
   started_at INTEGER NOT NULL,
-  ended_at INTEGER
+  ended_at INTEGER,
+  options TEXT
 );
 
 CREATE TABLE IF NOT EXISTS run_agents (
@@ -229,6 +221,14 @@ export class Db {
     }
     this.raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = OFF; PRAGMA busy_timeout = 4000;');
     this.raw.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /** Bring a database made by an earlier build up to the current shape. */
+  private migrate(): void {
+    const has = (table: string, column: string) => this.all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
+    if (!has('runs', 'options')) this.raw.exec('ALTER TABLE runs ADD COLUMN options TEXT');
+    this.raw.exec('DROP TABLE IF EXISTS usage_refreshes');
   }
 
   run(sql: string, ...params: SQLInputValue[]): { changes: number; lastInsertRowid: number } {

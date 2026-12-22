@@ -43,8 +43,8 @@ export function bundledCatalog(): RateCatalog {
 
 /**
  * The rate catalog in use: the URL from settings when one is configured,
- * otherwise the file that ships with the app. Kept separate from usage
- * refresh so automatic price updates can be added later without touching it.
+ * otherwise the file that ships with the app. Kept configurable so automatic
+ * price updates can be added later.
  */
 export async function loadCatalog(db: Db): Promise<RateCatalog> {
   const url = db.getSetting<string>('catalogUrl', '').trim();

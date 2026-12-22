@@ -5,7 +5,7 @@ import { normalizeRelative } from './workspace.js';
 
 export const USER_ID = 'user';
 export const SYSTEM_ID = 'system';
-export const MAX_POST_CHARS = 8000;
+export const DEFAULT_MAX_POST_CHARS = 8000;
 
 export class BoardError extends Error {}
 
@@ -80,11 +80,22 @@ function toView(row: PostRow, names: Map<string, string>): PostView {
  * Who is notified:
  *  - anyone the post mentions;
  *  - for a reply, the author of the post it answers and the author of the thread;
- *  - for a new thread with no mentions, every other agent;
  *  - posts by the user reach whoever they mention, or everyone if nobody.
+ * Those are "addressed" and wake a waiting agent at once.
+ *
+ * A new thread from an agent with no mentions is "unaddressed". It still goes
+ * into every teammate's inbox, but it interrupts nobody: the runner hands it
+ * over the next time that agent takes a turn anyway, in a periodic digest, or
+ * when the run would otherwise go idle. That keeps a chatty board from costing
+ * a model call per post per agent.
  */
 export class Board {
   private onNotify: (agentId: string) => void = () => undefined;
+
+  /** Longest post an agent or the user may publish; the run controller keeps it current. */
+  maxPostChars = DEFAULT_MAX_POST_CHARS;
+  /** When true, unaddressed posts wake agents like addressed ones (a digest interval of zero). */
+  unaddressedWakes = false;
 
   constructor(private db: Db, private hub: EventHub, readonly runId: string, private agents: Participant[]) {}
 
@@ -126,7 +137,7 @@ export class Board {
   post(author: Participant, input: NewPost, kind: 'post' | 'system' = 'post', forceRecipients?: string[]): PostView {
     const body = typeof input.body === 'string' ? input.body.trim() : '';
     if (!body) throw new BoardError('A post needs a body.');
-    if (body.length > MAX_POST_CHARS) throw new BoardError(`A post may be at most ${MAX_POST_CHARS} characters. Put long content in a file and reference it.`);
+    if (body.length > this.maxPostChars) throw new BoardError(`A post may be at most ${this.maxPostChars} characters. Put long content in a file and reference it.`);
     let parent: PostRow | undefined;
     if (input.replyTo !== undefined && input.replyTo !== null && input.replyTo !== '') {
       const replyTo = Number(input.replyTo);
@@ -167,12 +178,24 @@ export class Board {
       return inserted;
     });
     this.hub.emit(`run:${this.runId}`);
-    for (const agentId of recipients.keys()) this.onNotify(agentId);
+    // Only addressed posts wake anyone; unaddressed ones wait for the digest.
+    for (const [agentId, reason] of recipients) if (reason !== 'broadcast' || this.unaddressedWakes) this.onNotify(agentId);
     return toView(this.db.get<PostRow>('SELECT * FROM posts WHERE id = ?', id)!, this.names());
   }
 
+  /** Undelivered notifications addressed to this agent (mentions, replies, messages from the user). */
   hasUnread(agentId: string): boolean {
-    return !!this.db.get('SELECT 1 AS present FROM notifications WHERE run_id = ? AND agent_id = ? AND delivered_at IS NULL LIMIT 1', this.runId, agentId);
+    const skip = this.unaddressedWakes ? '' : "AND reason != 'broadcast'";
+    return !!this.db.get(`SELECT 1 AS present FROM notifications WHERE run_id = ? AND agent_id = ? AND delivered_at IS NULL ${skip} LIMIT 1`, this.runId, agentId);
+  }
+
+  /** When the oldest unaddressed post this agent has not yet been shown was posted, or null if there is none. */
+  oldestUnaddressed(agentId: string): number | null {
+    const row = this.db.get<{ at: number | null }>(
+      "SELECT MIN(p.created_at) AS at FROM notifications n JOIN posts p ON p.id = n.post_id WHERE n.run_id = ? AND n.agent_id = ? AND n.delivered_at IS NULL AND n.reason = 'broadcast'",
+      this.runId, agentId,
+    );
+    return row?.at ?? null;
   }
 
   unreadCount(agentId: string): number {

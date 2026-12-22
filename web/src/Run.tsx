@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, clock, dateTime, money, timeOfDay, tokens, useAction, useLive } from './api';
 import { Diff } from './Diff';
+import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits';
 import { CapBar, type CapView } from './Providers';
 
 interface Post {
@@ -25,7 +26,7 @@ interface RunState {
     pauseReason: string | null;
     outcome: string | null;
     reason: string | null;
-    limits: { maxCalls: number; maxMinutes: number; turnSteps: number };
+    limits: LimitValues;
     callsUsed: number;
     activeMs: number;
     inFlight: number;
@@ -37,7 +38,7 @@ interface RunState {
   posts: Post[];
   activity: Array<{ id: number; at: number; agent: string | null; kind: string; summary: string }>;
   handoffs: Array<{ id: number; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ name: string; verdict: string; issue?: string }>; createdAt: number }>;
-  files: Array<{ path: string; created: boolean; disk: string; changes: Array<{ id: number; agent_name: string; op: string; ts: number }> }>;
+  files: Array<{ path: string; created: boolean; deleted: boolean; disk: string; changes: Array<{ id: number; agent_name: string; op: string; ts: number }> }>;
   usage: Array<{ connectionId: string; connectionName: string; usage: any; byModel: Array<{ model: string; requests: number; cost: number }> }>;
   connections: Array<{ id: string; name: string; kind: string; currency: string; cap: CapView }>;
   unresolved: string[];
@@ -85,8 +86,8 @@ export function Run({ runId }: { runId: string }) {
 function Controls({ state }: { state: RunState }) {
   const { run } = state;
   const action = useAction();
-  const [maxCalls, setMaxCalls] = useState('');
-  const [maxMinutes, setMaxMinutes] = useState('');
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [editing, setEditing] = useState(false);
   // The server reports active time when something changes; tick locally in between.
   const [now, setNow] = useState(Date.now());
   const [anchor, setAnchor] = useState({ at: Date.now(), ms: run.activeMs });
@@ -115,29 +116,28 @@ function Controls({ state }: { state: RunState }) {
             {run.status === 'running'
               ? <button className="btn" disabled={action.busy} onClick={() => post('pause')}>Pause</button>
               : <button className="btn primary" disabled={action.busy} onClick={() => post('resume')}>Resume</button>}
+            <button className="btn" onClick={() => setEditing(!editing)}>{editing ? 'Close limits' : 'Limits'}</button>
             <button className="btn stopnow" disabled={action.busy} onClick={() => post('stop')}>Stop Now</button>
           </div>
         ) : null}
       </div>
       {run.reason ? <p className="reason">{run.reason}</p> : null}
-      {run.status === 'paused' && atLimit ? (
-        <div className="row wrap">
-          <label className="inline">Model calls
-            <input type="number" min={run.callsUsed + 1} value={maxCalls} placeholder={String(run.limits.maxCalls)} onChange={(event) => setMaxCalls(event.target.value)} />
-          </label>
-          <label className="inline">Minutes
-            <input type="number" min={1} value={maxMinutes} placeholder={String(run.limits.maxMinutes)} onChange={(event) => setMaxMinutes(event.target.value)} />
-          </label>
-          <button
-            className="btn primary"
-            disabled={action.busy || (maxCalls === '' && maxMinutes === '')}
-            onClick={() => action.run(async () => {
-              await api('POST', `/runs/${run.id}/limits`, { maxCalls: maxCalls === '' ? undefined : Number(maxCalls), maxMinutes: maxMinutes === '' ? undefined : Number(maxMinutes) });
-              await api('POST', `/runs/${run.id}/resume`);
-              setMaxCalls('');
-              setMaxMinutes('');
-            })}
-          >Raise and resume</button>
+      {run.status !== 'ended' && (editing || (run.status === 'paused' && atLimit)) ? (
+        <div className="limits-editor">
+          <div className="small muted">Any limit can be changed while the run is going; empty fields stay as they are. Changes apply from the next model call.</div>
+          <LimitFields keys={RUN_LIMIT_KEYS} values={draft} placeholders={run.limits as unknown as Record<string, number>} onChange={setDraft} />
+          <div className="row">
+            <button
+              className="btn primary"
+              disabled={action.busy || Object.keys(filled(draft)).length === 0}
+              onClick={() => action.run(async () => {
+                await api('POST', `/runs/${run.id}/limits`, filled(draft));
+                if (run.status === 'paused' && atLimit) await api('POST', `/runs/${run.id}/resume`);
+                setDraft({});
+                setEditing(false);
+              })}
+            >{run.status === 'paused' && atLimit ? 'Apply and resume' : 'Apply'}</button>
+          </div>
         </div>
       ) : null}
       {action.error ? <p className="error">{action.error}</p> : null}
@@ -196,7 +196,7 @@ function Restore({ state, onOpenFile }: { state: RunState; onOpenFile: (path: st
           {state.files.map((file) => (
             <tr key={file.path}>
               <td><button className="btn link" onClick={() => onOpenFile(file.path)}><code>{file.path}</code></button></td>
-              <td>{file.created ? 'created' : 'edited'} · {file.changes.length} write{file.changes.length === 1 ? '' : 's'} by {[...new Set(file.changes.map((change) => change.agent_name))].join(', ')}</td>
+              <td>{changeKind(file)} · {file.changes.length} change{file.changes.length === 1 ? '' : 's'} by {[...new Set(file.changes.map((change) => change.agent_name))].join(', ')}</td>
               <td>{DISK[file.disk] ?? file.disk}</td>
               <td>{file.disk !== 'restored' ? <button className="btn" disabled={action.busy} onClick={() => restore([file.path])}>Restore</button> : null}</td>
             </tr>
@@ -220,6 +220,11 @@ function Restore({ state, onOpenFile }: { state: RunState; onOpenFile: (path: st
       ) : null}
     </>
   );
+}
+
+function changeKind(file: { created: boolean; deleted: boolean }): string {
+  if (file.deleted) return file.created ? 'created, then deleted' : 'deleted';
+  return file.created ? 'created' : 'edited';
 }
 
 const DISK: Record<string, string> = {
@@ -381,7 +386,7 @@ function FilesPanel({ state, open, onOpen }: { state: RunState; open: string | n
           <button className="btn link" onClick={() => onOpen(open === file.path ? null : file.path)}>
             <code>{file.path}</code>
           </button>
-          <span className="small muted"> {file.created ? 'created' : 'edited'} · {file.changes.length} write{file.changes.length === 1 ? '' : 's'} · {[...new Set(file.changes.map((change) => change.agent_name))].join(', ')}</span>
+          <span className="small muted"> {changeKind(file)} · {file.changes.length} change{file.changes.length === 1 ? '' : 's'} · {[...new Set(file.changes.map((change) => change.agent_name))].join(', ')}</span>
           {open === file.path ? <FileDiff runId={state.run.id} path={file.path} writes={file.changes.length} /> : null}
         </div>
       ))}

@@ -4,8 +4,14 @@ import path from 'node:path';
 import type { Db } from './db.js';
 import { samePath } from './paths.js';
 
-export const MAX_FILE_BYTES = 512 * 1024;
-export const MAX_LIST_ENTRIES = 500;
+export const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
+export const DEFAULT_MAX_LIST_ENTRIES = 500;
+
+/** Adjustable per run; the run controller keeps this object current. */
+export interface WorkspaceLimits {
+  maxFileBytes: number;
+  maxListEntries: number;
+}
 
 /** The path is outside what an agent may touch. */
 export class BoundaryError extends Error {
@@ -141,7 +147,7 @@ export interface ListedFile {
   revision: string | null;
 }
 
-export function listFiles(root: string): { files: ListedFile[]; truncated: boolean; skipped: string[] } {
+export function listFiles(root: string, limits: WorkspaceLimits = { maxFileBytes: DEFAULT_MAX_FILE_BYTES, maxListEntries: DEFAULT_MAX_LIST_ENTRIES }): { files: ListedFile[]; truncated: boolean; skipped: string[] } {
   const files: ListedFile[] = [];
   const skipped: string[] = [];
   let truncated = false;
@@ -177,7 +183,7 @@ export function listFiles(root: string): { files: ListedFile[]; truncated: boole
         }
         walk(full, segments);
       } else if (entry.isFile()) {
-        if (files.length >= MAX_LIST_ENTRIES) {
+        if (files.length >= limits.maxListEntries) {
           truncated = true;
           return;
         }
@@ -187,7 +193,7 @@ export function listFiles(root: string): { files: ListedFile[]; truncated: boole
           continue;
         }
         let revision: string | null = null;
-        if (stat.size <= MAX_FILE_BYTES) {
+        if (stat.size <= limits.maxFileBytes) {
           try { revision = revisionOf(fs.readFileSync(full)); } catch { revision = null; }
         }
         files.push({ path: rel, bytes: stat.size, revision });
@@ -198,12 +204,12 @@ export function listFiles(root: string): { files: ListedFile[]; truncated: boole
   return { files, truncated, skipped };
 }
 
-export function readText(root: string, input: unknown): { path: string; content: string; revision: string; bytes: number } {
+export function readText(root: string, input: unknown, maxBytes = DEFAULT_MAX_FILE_BYTES): { path: string; content: string; revision: string; bytes: number } {
   const resolved = resolveInside(root, input);
   if (!resolved.exists) throw new FileError(`No file at ${resolved.rel}.`);
   if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder; use list_files.`);
   const size = fs.statSync(resolved.abs).size;
-  if (size > MAX_FILE_BYTES) throw new FileError(`${resolved.rel} is ${size} bytes; files over ${MAX_FILE_BYTES} bytes cannot be read.`);
+  if (size > maxBytes) throw new FileError(`${resolved.rel} is ${size} bytes; files over ${maxBytes} bytes cannot be read.`);
   const bytes = fs.readFileSync(resolved.abs);
   return { path: resolved.rel, content: decodeText(bytes, resolved.rel), revision: revisionOf(bytes), bytes: bytes.length };
 }
@@ -248,14 +254,52 @@ interface OriginalRow {
  * another agent's write.
  */
 export class Workspace {
-  constructor(private db: Db, readonly runId: string, readonly root: string) {}
+  constructor(
+    private db: Db,
+    readonly runId: string,
+    readonly root: string,
+    readonly limits: WorkspaceLimits = { maxFileBytes: DEFAULT_MAX_FILE_BYTES, maxListEntries: DEFAULT_MAX_LIST_ENTRIES },
+  ) {}
 
   list() {
-    return listFiles(this.root);
+    return listFiles(this.root, this.limits);
   }
 
   read(input: unknown) {
-    return readText(this.root, input);
+    return readText(this.root, input, this.limits.maxFileBytes);
+  }
+
+  /**
+   * Delete a file. Like an update, it needs the revision the agent last read,
+   * so a teammate's newer version is never deleted by accident. The content is
+   * kept in the run's records and can be restored.
+   */
+  delete(author: Author, input: unknown, baseRevision: unknown): { path: string; deleted: true } {
+    const base = typeof baseRevision === 'string' && baseRevision.trim() ? baseRevision.trim() : null;
+    if (!base) throw new FileError('base_revision is required: read the file before deleting it.');
+    const resolved = resolveInside(this.root, input);
+    if (!resolved.exists) throw new ConflictError(`${resolved.rel} no longer exists.`, null);
+    if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder; only files can be deleted.`);
+    const bytes = fs.readFileSync(resolved.abs);
+    if (bytes.length > this.limits.maxFileBytes) throw new FileError(`${resolved.rel} is too large to delete from here.`);
+    const before = decodeText(bytes, resolved.rel);
+    const beforeRevision = revisionOf(bytes);
+    if (base !== beforeRevision) throw new ConflictError(`${resolved.rel} changed since revision ${base}. Read it again and decide how to proceed.`, beforeRevision);
+    const known = this.db.get<OriginalRow>('SELECT * FROM file_originals WHERE run_id = ? AND path = ?', this.runId, resolved.rel);
+    fs.unlinkSync(resolved.abs);
+    this.db.tx(() => {
+      // A NULL last_hash records that the run's last action on this path was to delete it.
+      if (!known) {
+        this.db.run('INSERT INTO file_originals (run_id, path, existed, content, hash, last_hash) VALUES (?, ?, 1, ?, ?, NULL)', this.runId, resolved.rel, before, beforeRevision);
+      } else {
+        this.db.run('UPDATE file_originals SET last_hash = NULL, restored_at = NULL WHERE run_id = ? AND path = ?', this.runId, resolved.rel);
+      }
+      this.db.run(
+        "INSERT INTO file_changes (run_id, path, agent_id, agent_name, op, rev_before, rev_after, before, after, ts) VALUES (?, ?, ?, ?, 'delete', ?, '', ?, '', ?)",
+        this.runId, resolved.rel, author.id, author.name, beforeRevision, before, Date.now(),
+      );
+    });
+    return { path: resolved.rel, deleted: true };
   }
 
   write(author: Author, input: unknown, content: unknown, baseRevision: unknown): WriteResult {
@@ -293,7 +337,7 @@ export class Workspace {
     let beforeRevision: string | null = null;
     if (resolved.exists) {
       const bytes = fs.readFileSync(resolved.abs);
-      if (bytes.length > MAX_FILE_BYTES) throw new FileError(`${resolved.rel} is too large to edit.`);
+      if (bytes.length > this.limits.maxFileBytes) throw new FileError(`${resolved.rel} is too large to edit.`);
       before = decodeText(bytes, resolved.rel);
       beforeRevision = revisionOf(bytes);
       if (!base) throw new ConflictError(`${resolved.rel} already exists. Read it and pass its revision as base_revision.`, beforeRevision);
@@ -304,7 +348,7 @@ export class Workspace {
 
     const after = produce(before);
     const afterBytes = Buffer.from(after, 'utf8');
-    if (afterBytes.length > MAX_FILE_BYTES) throw new FileError(`Content is ${afterBytes.length} bytes; the limit is ${MAX_FILE_BYTES}.`);
+    if (afterBytes.length > this.limits.maxFileBytes) throw new FileError(`Content is ${afterBytes.length} bytes; the limit is ${this.limits.maxFileBytes}.`);
     const afterRevision = revisionOf(afterBytes);
     if (before !== null && afterRevision === beforeRevision) {
       return { path: resolved.rel, revision: afterRevision, created: false, unchanged: true, bytes: afterBytes.length };
@@ -349,15 +393,18 @@ export class Workspace {
         'SELECT id, agent_name, op, rev_before, rev_after, ts, after FROM file_changes WHERE run_id = ? AND path = ? ORDER BY id', this.runId, original.path,
       );
       const final = changes[changes.length - 1];
+      const deleted = original.last_hash === null;
       const state = this.currentState(original.path);
       let disk: 'as_written' | 'changed_outside' | 'missing' | 'restored' | 'unknown';
       if (!state.ok) disk = 'unknown';
       else if (original.restored_at && ((original.existed && state.hash === original.hash) || (!original.existed && !state.exists))) disk = 'restored';
+      else if (deleted) disk = state.exists ? 'changed_outside' : 'as_written';
       else if (!state.exists) disk = 'missing';
       else disk = state.hash === original.last_hash ? 'as_written' : 'changed_outside';
       return {
         path: original.path,
         created: !original.existed,
+        deleted,
         original: original.content ?? '',
         final: final?.after ?? '',
         disk,
@@ -387,12 +434,12 @@ export class Workspace {
         results.push({ path: original.path, status: 'already' });
         continue;
       }
-      const matchesLastWrite = state.exists && state.hash === original.last_hash;
+      const matchesLastWrite = original.last_hash === null ? !state.exists : state.exists && state.hash === original.last_hash;
       if (!matchesLastWrite && !force) {
         results.push({
           path: original.path,
           status: 'conflict',
-          detail: state.exists ? 'This file was changed outside the run after its last recorded write.' : 'This file was deleted outside the run after its last recorded write.',
+          detail: state.exists ? 'This file was changed outside the run after the run last touched it.' : 'This file was deleted outside the run after its last recorded write.',
         });
         continue;
       }

@@ -1,4 +1,4 @@
-import { AIHandler, allowAllPolicy, profileFor, type Connection, type KeySource } from '@jxburros/ai-nugget';
+import { AIHandler, profileFor, type Connection, type GovernancePolicy, type KeySource } from '@jxburros/ai-nugget';
 import { newId, type Db } from './db.js';
 import type { EventHub } from './events.js';
 import { seedRate } from './rates.js';
@@ -95,6 +95,40 @@ export interface ConnectionInput {
 }
 
 const DEFAULT_MANAGED_OUTPUT_TOKENS = 16000;
+export const MAX_CONCURRENT = 25;
+
+/**
+ * Agents have no internet access. The app gives them no network tool and never
+ * asks a provider to run one on their behalf, but some models search the web
+ * by themselves whatever a request contains. Those are refused by name.
+ */
+const WEB_MODEL = /(^|[-_/:.])(search|online|sonar|browse|browsing|web|deep-research)([-_/:.]|$)/i;
+const WEB_HOST = /(^|\.)perplexity\.ai$/i;
+
+export function reachesInternet(provider: string, model: string, baseUrl?: string | null): string | null {
+  if (provider === 'perplexity') return 'Perplexity models search the web on every request.';
+  if (baseUrl) {
+    try {
+      if (WEB_HOST.test(new URL(baseUrl).hostname)) return 'This endpoint searches the web on every request.';
+    } catch { /* not a URL; validated elsewhere */ }
+  }
+  if (WEB_MODEL.test(model)) return `"${model}" looks like a model that searches or browses the web by itself.`;
+  return null;
+}
+
+/**
+ * Enforced inside the model library on every call: no web-browsing model, and
+ * no provider-hosted MCP server under any circumstances.
+ */
+export const offlinePolicy: GovernancePolicy = {
+  checkModel(provider, model) {
+    const reason = reachesInternet(provider, model);
+    return reason ? { allowed: false, reason: `${reason} Agents may not reach the internet.` } : { allowed: true };
+  },
+  checkMcpServer() {
+    return { allowed: false, reason: 'Provider-hosted tools are not allowed: agents may not reach the internet.' };
+  },
+};
 
 function optionalRate(value: unknown, label: string): number | null {
   if (value === null || value === undefined || value === '') return null;
@@ -124,7 +158,7 @@ export class Providers {
     };
     // Retries are the runner's job: each one is a model call that has to pass
     // the caps and the run limits, so the library must not retry on its own.
-    this.handler = new AIHandler({ keySource, policy: allowAllPolicy(), retry: { maxAttempts: 1 } });
+    this.handler = new AIHandler({ keySource, policy: offlinePolicy, retry: { maxAttempts: 1 } });
   }
 
   row(id: string): ConnectionRow | undefined {
@@ -164,9 +198,6 @@ export class Providers {
       lastTest: row.last_test_at ? { ok: !!row.last_test_ok, message: row.last_test_message, at: row.last_test_at } : null,
       cap: this.ledger.capState(row.id),
       usage: this.ledger.connectionUsage(row.id),
-      refresh: this.db.get<{ fetched_at: number; supported: number; scope: string | null; data: string | null }>(
-        'SELECT fetched_at, supported, scope, data FROM usage_refreshes WHERE connection_id = ? ORDER BY id DESC LIMIT 1', row.id,
-      ) ?? null,
       models: this.models(row.id).map((model) => ({
         model: model.model,
         enabled: !!model.enabled,
@@ -203,7 +234,7 @@ export class Providers {
     const toolModeInput = input.toolMode ?? existing?.tool_mode ?? 'auto';
     if (toolModeInput !== 'auto' && toolModeInput !== 'native' && toolModeInput !== 'promptJson') throw new InputError('Tool mode must be auto, native or promptJson.');
     const maxConcurrent = Number(input.maxConcurrent ?? existing?.max_concurrent ?? (kind === 'local' ? 1 : 3));
-    if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 16) throw new InputError('Requests at once must be a whole number from 1 to 16.');
+    if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > MAX_CONCURRENT) throw new InputError(`Requests at once must be a whole number from 1 to ${MAX_CONCURRENT}.`);
     const capNoMore = Number(input.capNoMore ?? existing?.cap_no_more);
     const capStop = Number(input.capStop ?? existing?.cap_stop);
     // Both caps are positive amounts, so a zero-rate local connection can never reach them and stays available.
@@ -272,8 +303,9 @@ export class Providers {
   }
 
   /** The connection as the model library wants it. The key is only ever a reference here. */
-  connection(row: ConnectionRow): Connection {
+  connection(row: ConnectionRow, transport?: typeof fetch): Connection {
     return {
+      ...(transport ? { fetch: transport } : {}),
       id: row.id,
       provider: row.provider === 'custom' ? 'openai-compat' : row.provider,
       baseUrl: row.base_url ?? undefined,
@@ -305,6 +337,8 @@ export class Providers {
     if (!row) throw new InputError('Unknown connection.');
     const name = model.trim();
     if (!name) throw new InputError('A model id is required.');
+    const blocked = reachesInternet(row.provider, name, row.base_url);
+    if (blocked) throw new InputError(`${blocked} Agents may not reach the internet, so it cannot be added.`);
     const existing = this.db.get<ModelRow>('SELECT * FROM models WHERE connection_id = ? AND model = ?', id, name);
     if (!existing) {
       const seeded = seedRate(row.provider, name);
@@ -353,53 +387,5 @@ export class Providers {
     if (inUse) throw new InputError(`Agent "${inUse.name}" uses this model.`);
     this.db.run('DELETE FROM models WHERE connection_id = ? AND model = ?', id, model);
     this.hub.emit('providers');
-  }
-
-  /**
-   * Manual "Refresh Usage": fetch whatever broader usage the provider exposes
-   * for this key. The result is stored and shown separately, with its scope,
-   * because it cannot be tied to this app's requests. Never polled.
-   */
-  async refreshUsage(id: string): Promise<{ supported: boolean; scope: string | null; data: Record<string, unknown> | null; message: string }> {
-    const row = this.row(id);
-    if (!row) throw new InputError('Unknown connection.');
-    let result: { supported: boolean; scope: string | null; data: Record<string, unknown> | null; message: string } = {
-      supported: false,
-      scope: null,
-      data: null,
-      message: 'Not supported for this connection. This provider has no usage endpoint that works with a regular API key.',
-    };
-    if (row.provider === 'moonshot') result = await this.moonshotBalance(row);
-    this.db.run(
-      'INSERT INTO usage_refreshes (connection_id, fetched_at, supported, scope, data) VALUES (?, ?, ?, ?, ?)',
-      id, Date.now(), result.supported ? 1 : 0, result.scope, JSON.stringify({ message: result.message, ...(result.data ?? {}) }),
-    );
-    this.hub.emit('providers');
-    return result;
-  }
-
-  private async moonshotBalance(row: ConnectionRow) {
-    const scope = 'Whole Moonshot account balance (not limited to this app or period)';
-    const secret = this.db.get<{ api_key: string }>('SELECT api_key FROM secrets WHERE connection_id = ?', row.id);
-    if (!secret) return { supported: true, scope, data: null, message: 'No API key is stored for this connection.' };
-    const env = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(secret.api_key);
-    const key = env ? process.env[env[1]!]?.trim() : secret.api_key;
-    if (!key) return { supported: true, scope, data: null, message: 'The API key could not be resolved.' };
-    const base = (row.base_url ?? 'https://api.moonshot.ai/v1').replace(/\/+$/, '');
-    try {
-      const response = await fetch(`${base}/users/me/balance`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15000), redirect: 'error' });
-      if (!response.ok) return { supported: true, scope, data: null, message: `The balance request failed with HTTP ${response.status}.` };
-      const body = await response.json() as { data?: Record<string, unknown> };
-      const data = body.data ?? {};
-      const pick = (name: string) => (typeof data[name] === 'number' ? data[name] as number : null);
-      return {
-        supported: true,
-        scope,
-        data: { availableBalance: pick('available_balance'), cashBalance: pick('cash_balance'), voucherBalance: pick('voucher_balance'), currency: 'USD' },
-        message: 'Balance fetched.',
-      };
-    } catch (error) {
-      return { supported: true, scope, data: null, message: `The balance request failed: ${error instanceof Error ? error.name : 'error'}.` };
-    }
   }
 }

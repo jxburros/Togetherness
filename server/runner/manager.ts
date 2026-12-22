@@ -4,18 +4,14 @@ import { Board } from '../board.js';
 import { newId, parseJson, type Db } from '../db.js';
 import type { EventHub } from '../events.js';
 import { isInside } from '../paths.js';
-import { InputError, presets, type Providers } from '../providers.js';
+import { InputError, presets, reachesInternet, type Providers } from '../providers.js';
 import type { Ledger } from '../usage.js';
 import { Workspace } from '../workspace.js';
-import { RunController, type AgentSeed, type Limits } from './run.js';
+import { FACTORY_DEFAULTS, limitsFromDefaults, mergeDefaults, mergeLimits, type Limits, type RunDefaults, type RunOptions } from './limits.js';
+import { RunController, type AgentSeed } from './run.js';
 
-export interface RunDefaults {
-  callsPerAgent: number;
-  minutes: number;
-  turnSteps: number;
-}
-
-export const FACTORY_DEFAULTS: RunDefaults = { callsPerAgent: 40, minutes: 45, turnSteps: 8 };
+export { FACTORY_DEFAULTS };
+export type { RunDefaults };
 
 interface RunRow {
   id: string;
@@ -32,6 +28,13 @@ interface RunRow {
   active_ms: number;
   started_at: number;
   ended_at: number | null;
+  options: string | null;
+}
+
+/** The limits a stored run had, for runs that are no longer live. */
+function storedLimits(row: RunRow): Limits {
+  const { callsPerAgent: _calls, minutes: _minutes, turnSteps: _steps, ...options } = FACTORY_DEFAULTS;
+  return { ...options, ...parseJson<Partial<RunOptions>>(row.options, {}), maxCalls: row.max_calls, maxMinutes: row.max_minutes, turnSteps: row.turn_steps };
 }
 
 interface RunAgentRow {
@@ -83,13 +86,7 @@ export class RunManager {
   }
 
   saveDefaults(input: Partial<Record<keyof RunDefaults, unknown>>): RunDefaults {
-    const next = { ...this.defaults() };
-    for (const key of ['callsPerAgent', 'minutes', 'turnSteps'] as const) {
-      if (input[key] === undefined) continue;
-      const value = Number(input[key]);
-      if (!Number.isFinite(value) || value <= 0) throw new InputError(`${key} must be a positive number.`);
-      next[key] = key === 'minutes' ? value : Math.round(value);
-    }
+    const next = mergeDefaults(this.defaults(), input);
     this.db.setSetting('runDefaults', next);
     return next;
   }
@@ -122,7 +119,7 @@ export class RunManager {
     return real;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; maxCalls?: unknown; maxMinutes?: unknown; turnSteps?: unknown }): string {
+  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     if (this.active && this.active.status !== 'ended') throw new InputError('A run is already active. Stop it before starting another.');
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
@@ -141,6 +138,8 @@ export class RunManager {
       if (!conn) throw new InputError(`${agent.name}'s provider connection no longer exists.`);
       const model = this.providers.models(conn.id).find((candidate) => candidate.model === agent.model);
       if (!model || !model.enabled) throw new InputError(`${agent.name} uses ${agent.model}, which is not enabled on ${conn.name}.`);
+      const online = reachesInternet(conn.provider, agent.model, conn.base_url);
+      if (online) throw new InputError(`${agent.name} cannot run: ${online} Agents may not reach the internet.`);
       if (!this.ledger.ratesFor(conn.id, agent.model)) throw new InputError(`${agent.model} on ${conn.name} needs an input and output rate before it can run against the dollar caps.`);
       const needsKey = known.find((preset) => preset.provider === conn.provider)?.needsKey;
       if (needsKey && !this.providers.hasKey(conn.id)) throw new InputError(`${conn.name} has no API key.`);
@@ -149,22 +148,16 @@ export class RunManager {
     const names = seeds.map((seed) => seed.name.toLowerCase());
     if (new Set(names).size !== names.length) throw new InputError('Agents on one run need different names, because they address each other by name.');
 
-    const defaults = this.defaults();
-    const limits: Limits = {
-      maxCalls: input.maxCalls === undefined || input.maxCalls === '' ? defaults.callsPerAgent * seeds.length : Number(input.maxCalls),
-      maxMinutes: input.maxMinutes === undefined || input.maxMinutes === '' ? defaults.minutes : Number(input.maxMinutes),
-      turnSteps: input.turnSteps === undefined || input.turnSteps === '' ? defaults.turnSteps : Number(input.turnSteps),
-    };
-    if (!Number.isInteger(limits.maxCalls) || limits.maxCalls < 1) throw new InputError('The call limit must be a whole number of at least 1.');
-    if (!Number.isFinite(limits.maxMinutes) || limits.maxMinutes <= 0) throw new InputError('The time limit must be a positive number of minutes.');
-    if (!Number.isInteger(limits.turnSteps) || limits.turnSteps < 2 || limits.turnSteps > 50) throw new InputError('Calls per turn must be a whole number from 2 to 50.');
+    // Anything not given falls back to the saved defaults; calls scale with the team size.
+    const limits = mergeLimits(limitsFromDefaults(this.defaults(), seeds.length), input);
+    const { maxCalls, maxMinutes, turnSteps, ...options } = limits;
 
     const id = newId('run');
     // The run keeps its own copy of the directive, roster and instructions; later edits to agents do not change it.
     this.db.tx(() => {
       this.db.run(
-        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?)`,
-        id, directive, folder, limits.maxCalls, limits.maxMinutes, limits.turnSteps, Date.now(),
+        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?)`,
+        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), Date.now(),
       );
       for (const seed of seeds) {
         this.db.run(
@@ -224,7 +217,7 @@ export class RunManager {
       createdAt: handoff.created_at,
       resolvedAt: handoff.resolved_at,
     }));
-    const files = this.workspace(id).changedFiles().map((file) => ({ path: file.path, created: file.created, disk: file.disk, changes: file.changes }));
+    const files = this.workspace(id).changedFiles().map((file) => ({ path: file.path, created: file.created, deleted: file.deleted, disk: file.disk, changes: file.changes }));
     const connectionIds = [...new Set(agentRows.map((agent) => agent.connection_id))];
     const connections = connectionIds.map((connectionId) => {
       const conn = this.providers.row(connectionId);
@@ -251,7 +244,7 @@ export class RunManager {
       unresolved.push('No handoff was proposed.');
     }
     for (const agent of agentRows) if (agent.state === 'blocked' && agent.state_detail) unresolved.push(`${agent.name} was blocked: ${agent.state_detail}`);
-    for (const file of files) if (file.disk === 'changed_outside') unresolved.push(`${file.path} was changed outside the run after its last recorded write.`);
+    for (const file of files) if (file.disk === 'changed_outside') unresolved.push(`${file.path} was changed outside the run after the run last touched it.`);
 
     return {
       run: {
@@ -262,7 +255,7 @@ export class RunManager {
         pauseReason: live ? live.pauseReason : row.pause_reason,
         outcome: live ? live.outcome : row.outcome,
         reason: live ? live.reason : row.reason,
-        limits: live ? live.getLimits() : { maxCalls: row.max_calls, maxMinutes: row.max_minutes, turnSteps: row.turn_steps },
+        limits: live ? live.getLimits() : storedLimits(row),
         callsUsed: counters?.callsUsed ?? row.calls_used,
         activeMs: counters?.activeMs ?? row.active_ms,
         inFlight: counters?.inFlight ?? 0,

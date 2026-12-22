@@ -2,8 +2,10 @@ import type { ToolCall, ToolSchema } from '@jxburros/ai-nugget';
 import { validateToolArgs, type ToolSpec } from '@jxburros/ai-nugget/agent';
 
 /**
- * Everything an agent can do. There is no shell, browser, network, delete, or
- * settings tool here, and no provider-hosted tool is ever sent with a request.
+ * Everything an agent can do. This list is closed: a call to any other name is
+ * refused. There is no shell, browser, network or settings tool, and no
+ * provider-hosted tool is ever sent with a request, so agents cannot reach the
+ * internet.
  *
  * The schemas stay within what every provider's function-calling accepts: no
  * union types and no additionalProperties.
@@ -59,6 +61,18 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
       },
       required: ['path', 'base_revision', 'edits'],
+    },
+  },
+  {
+    name: 'delete_file',
+    description: 'Delete a file from the working folder. Pass the revision you last read as base_revision; a stale revision returns a conflict and deletes nothing. Jeffrey can restore deleted files after the run.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path relative to the working folder.' },
+        base_revision: { type: 'string', description: 'Revision from read_file or list_files.' },
+      },
+      required: ['path', 'base_revision'],
     },
   },
   {

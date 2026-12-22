@@ -6,16 +6,14 @@ import { parseJson } from '../db.js';
 import type { EventHub } from '../events.js';
 import type { Providers } from '../providers.js';
 import { InputError } from '../providers.js';
+import { meteredFetch } from '../meter.js';
 import { estimateRequestTokens, type Ledger } from '../usage.js';
 import { BoundaryError, ConflictError, FileError, Workspace } from '../workspace.js';
+import { mergeLimits, type Limits } from './limits.js';
 import { briefing, systemPrompt } from './prompt.js';
 import { TOOL_SCHEMAS, checkArguments } from './tools.js';
 
-export interface Limits {
-  maxCalls: number;
-  maxMinutes: number;
-  turnSteps: number;
-}
+export type { Limits };
 
 export type RunStatus = 'running' | 'paused' | 'ended';
 export type PauseReason = 'user' | 'limit_calls' | 'limit_time' | 'blocked';
@@ -83,9 +81,7 @@ class Halt extends Error {
   }
 }
 
-const MAX_RETRIES = 2;
 const RETRY_BASE_MS = Number(process.env.TOGETHERNESS_RETRY_BASE_MS ?? 1500);
-const BOARD_WINDOW = 12;
 const TRIM_OVER_CHARS = 1200;
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
@@ -169,6 +165,7 @@ export class RunController {
     });
     this.board = new Board(db, hub, id, this.agents.map((agent) => ({ id: agent.id, name: agent.name })));
     this.workspace = new Workspace(db, id, folder);
+    this.applyLimits();
     this.board.setNotifier((agentId) => {
       if (this.status === 'ended') return;
       const agent = this.agents.find((candidate) => candidate.id === agentId);
@@ -197,23 +194,57 @@ export class RunController {
   private tick(): void {
     if (this.status !== 'running') return;
     this.persistRun();
-    if (this.activeMs() >= this.limits.maxMinutes * 60_000) this.pause('limit_time');
-    else this.hub.emit(`run:${this.id}`);
+    if (this.activeMs() >= this.limits.maxMinutes * 60_000) {
+      this.pause('limit_time');
+      return;
+    }
+    if (this.deliverDigests(false)) this.schedulePump();
+    this.hub.emit(`run:${this.id}`);
+  }
+
+  /** Push the limits that other parts enforce out to them. */
+  private applyLimits(): void {
+    this.workspace.limits.maxFileBytes = this.limits.maxFileKb * 1024;
+    this.workspace.limits.maxListEntries = this.limits.maxListEntries;
+    this.board.maxPostChars = this.limits.maxPostChars;
+    this.board.unaddressedWakes = this.limits.digestSeconds === 0;
+  }
+
+  /**
+   * Unaddressed posts do not wake anyone when they are posted. A waiting agent
+   * is given its backlog in one turn once the oldest unread one has waited the
+   * digest interval, or straight away (`now`) when the run would otherwise go
+   * idle with posts nobody has read.
+   */
+  private deliverDigests(now: boolean): boolean {
+    const due: string[] = [];
+    for (const agent of this.agents) {
+      if (agent.inTurn || agent.wantsTurn || agent.blocked) continue;
+      const oldest = this.board.oldestUnaddressed(agent.id);
+      if (oldest === null) continue;
+      if (!now && Date.now() - oldest < this.limits.digestSeconds * 1000) continue;
+      agent.wantsTurn = true;
+      due.push(agent.name);
+    }
+    if (due.length) this.log(null, 'run', `Unaddressed posts handed to ${due.join(', ')}.`);
+    return due.length > 0;
   }
 
   getLimits(): Limits {
     return { ...this.limits };
   }
 
-  setLimits(input: { maxCalls?: unknown; maxMinutes?: unknown }): void {
+  /** Any limit can be changed at any point in a run; the change applies from the next call. */
+  setLimits(input: Partial<Record<keyof Limits, unknown>>): void {
     if (this.status === 'ended') throw new InputError('This run has ended.');
-    const maxCalls = input.maxCalls === undefined ? this.limits.maxCalls : Number(input.maxCalls);
-    const maxMinutes = input.maxMinutes === undefined ? this.limits.maxMinutes : Number(input.maxMinutes);
-    if (!Number.isInteger(maxCalls) || maxCalls < 1) throw new InputError('The call limit must be a whole number.');
-    if (!Number.isFinite(maxMinutes) || maxMinutes <= 0) throw new InputError('The time limit must be a positive number of minutes.');
-    this.limits = { ...this.limits, maxCalls, maxMinutes };
-    this.db.run('UPDATE runs SET max_calls = ?, max_minutes = ? WHERE id = ?', maxCalls, maxMinutes, this.id);
-    this.log(null, 'run', `Limits set to ${maxCalls} model calls and ${maxMinutes} minutes.`);
+    const before = this.limits;
+    const next = mergeLimits(before, input);
+    this.limits = next;
+    this.applyLimits();
+    const { maxCalls, maxMinutes, turnSteps, ...options } = next;
+    this.db.run('UPDATE runs SET max_calls = ?, max_minutes = ?, turn_steps = ?, options = ? WHERE id = ?', maxCalls, maxMinutes, turnSteps, JSON.stringify(options), this.id);
+    const changed = (Object.keys(next) as Array<keyof Limits>).filter((key) => next[key] !== before[key]).map((key) => `${key} ${before[key]} to ${next[key]}`);
+    if (changed.length) this.log(null, 'run', `Limits changed: ${changed.join(', ')}.`);
     this.schedulePump();
   }
 
@@ -458,6 +489,11 @@ export class RunController {
         return;
       }
     }
+    // Posts nobody has read are pending messages: hand them over rather than going idle.
+    if (this.deliverDigests(true)) {
+      this.schedulePump();
+      return;
+    }
     const stuck = this.agents.filter((agent) => agent.wantsTurn);
     if (stuck.length > 0) {
       this.pause('blocked');
@@ -513,7 +549,7 @@ export class RunController {
     const opening = agent.turns === 0;
     agent.turns += 1;
     const notifications = this.board.takeNotifications(agent.id);
-    const recent = this.board.recent(BOARD_WINDOW, agent.lastSeenPostId);
+    const recent = this.limits.boardWindow > 0 ? this.board.recent(this.limits.boardWindow, agent.lastSeenPostId) : [];
     agent.lastSeenPostId = this.board.lastPostId();
     let review: { id: number; proposer: string; body: string; outstanding: string[] } | null = null;
     if (this.review && agent.reviewDuty === this.review.handoffId) {
@@ -656,8 +692,14 @@ export class RunController {
         this.hub.emit(`run:${this.id}`);
         // The cap may already be crossed by this request's own input estimate.
         this.onUsage(agent.connectionId);
-        let sawArgumentDeltas = false;
-        const stream = this.providers.handler.stream(this.providers.connection(row), {
+        // Tool-call arguments are counted from the wire as they stream; see meter.ts.
+        let tapped = false;
+        const meter = requestId;
+        const transport = meteredFetch((fragment) => {
+          tapped = true;
+          this.ledger.addOutput(meter, fragment);
+        });
+        const stream = this.providers.handler.stream(this.providers.connection(row, transport), {
           model: agent.model,
           messages,
           tools: agent.toolMode === 'native' ? tools : undefined,
@@ -672,12 +714,12 @@ export class RunController {
           } else if (event.type === 'reasoning') {
             this.ledger.addOutput(requestId, event.text);
           } else if (event.type === 'context' && event.kind === 'tool_arguments_delta') {
-            sawArgumentDeltas = true;
             const delta = (event.data as { delta?: unknown } | null)?.delta;
-            if (typeof delta === 'string') this.ledger.addOutput(requestId, delta);
+            if (!tapped && typeof delta === 'string') this.ledger.addOutput(requestId, delta);
           } else if (event.type === 'tool_call') {
             calls.push(event.call);
-            if (!sawArgumentDeltas) this.ledger.addOutput(requestId, event.call.name + (event.call.raw ?? JSON.stringify(event.call.arguments ?? {})));
+            // Only for providers that send a tool call whole, with nothing to count on the way.
+            if (!tapped) this.ledger.addOutput(requestId, event.call.name + (event.call.raw ?? JSON.stringify(event.call.arguments ?? {})));
           } else if (event.type === 'error') {
             failure = event.error;
           } else if (event.type === 'done') {
@@ -718,9 +760,9 @@ export class RunController {
       if (failure.kind === 'context_length') {
         throw new Halt('blocked', { kind: 'context', detail: `${agent.name}'s context no longer fits ${agent.model}.` });
       }
-      if (failure.retryable && attempt <= MAX_RETRIES) {
+      if (failure.retryable && attempt <= this.limits.retries) {
         const delay = Math.min(30_000, failure.retryAfterMs ?? RETRY_BASE_MS * 2 ** (attempt - 1));
-        this.log(agent, 'provider', `${agent.connectionName} failed (${failure.kind}); retrying in ${Math.round(delay / 100) / 10}s. Retry ${attempt} of ${MAX_RETRIES}.`);
+        this.log(agent, 'provider', `${agent.connectionName} failed (${failure.kind}); retrying in ${Math.round(delay / 100) / 10}s. Retry ${attempt} of ${this.limits.retries}.`);
         await sleep(delay, this.stopSignal.signal);
         continue;
       }
@@ -769,6 +811,11 @@ export class RunController {
           const result = this.workspace.edit(author, args.path, args.base_revision, args.edits);
           this.log(agent, 'file', result.unchanged ? `${agent.name} edited ${result.path} (no change).` : `${agent.name} edited ${result.path} (${result.bytes} bytes).`, { path: result.path, revision: result.revision });
           return { ok: true, path: result.path, revision: result.revision, unchanged: result.unchanged };
+        }
+        case 'delete_file': {
+          const result = this.workspace.delete(author, args.path, args.base_revision);
+          this.log(agent, 'file', `${agent.name} deleted ${result.path}.`, { path: result.path });
+          return { ok: true, path: result.path, deleted: true };
         }
         case 'post_message': {
           const post = this.board.post(author, { body: args.body, replyTo: args.reply_to, mentions: args.mentions, files: args.files });

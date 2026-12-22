@@ -171,3 +171,8 @@ label.inline input { width: 6.5rem; }
 .sign { display: inline-block; width: 1.2ch; color: var(--muted); user-select: none; }
 .summary h1 { margin-bottom: .2rem; }
 .handoff-text { background: var(--surface-2); border-radius: 8px; padding: .8rem; }
+
+.fields.limits { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.hint { font-weight: 400; font-size: .78rem; color: var(--muted); }
+.limits-editor { border-top: 1px solid var(--border); margin-top: .6rem; padding-top: .6rem; }
+.field { display: flex; flex-direction: column; gap: .2rem; }

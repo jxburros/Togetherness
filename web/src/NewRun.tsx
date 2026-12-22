@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { AgentView } from './Agents';
 import { api, money, useAction, useLive } from './api';
+import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
 import type { ConnectionView } from './Providers';
 
 interface Meta {
-  defaults: { callsPerAgent: number; minutes: number; turnSteps: number };
+  defaults: DefaultValues;
 }
 
 interface Listing {
@@ -27,10 +28,10 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
   const [selected, setSelected] = useState<string[]>(saved.selected ?? []);
   const [folder, setFolder] = useState<string>(saved.folder ?? '');
   const [browsing, setBrowsing] = useState(false);
-  const [maxCalls, setMaxCalls] = useState('');
-  const [maxMinutes, setMaxMinutes] = useState('');
-  const [turnSteps, setTurnSteps] = useState('');
+  const [limits, setLimits] = useState<Record<string, string>>({});
+  const [editDefaults, setEditDefaults] = useState<Record<string, string>>({});
   const action = useAction();
+  const defaultsAction = useAction();
 
   useEffect(() => {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder }));
@@ -49,9 +50,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
       directive,
       agentIds: chosen,
       folder,
-      maxCalls: maxCalls === '' ? undefined : Number(maxCalls),
-      maxMinutes: maxMinutes === '' ? undefined : Number(maxMinutes),
-      turnSteps: turnSteps === '' ? undefined : Number(turnSteps),
+      ...filled(limits),
     });
     onStarted(result.id);
   });
@@ -88,21 +87,25 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
         <p className="small muted">Agents can only list, read and write text files inside this folder. Links that lead out of it, <code>.git</code> and <code>.env</code> files are off limits to them.</p>
 
         <h3>Limits</h3>
-        <div className="fields">
-          <label>Model calls
-            <input type="number" min={1} value={maxCalls} placeholder={defaultCalls ? String(defaultCalls) : ''} onChange={(event) => setMaxCalls(event.target.value)} />
-          </label>
-          <label>Minutes
-            <input type="number" min={1} value={maxMinutes} placeholder={defaults ? String(defaults.minutes) : ''} onChange={(event) => setMaxMinutes(event.target.value)} />
-          </label>
-          <label>Calls per turn
-            <input type="number" min={2} value={turnSteps} placeholder={defaults ? String(defaults.turnSteps) : ''} onChange={(event) => setTurnSteps(event.target.value)} />
-          </label>
-        </div>
         <p className="small muted">
-          Defaults: {defaults?.callsPerAgent ?? '…'} calls per selected agent and {defaults?.minutes ?? '…'} minutes. Every model request counts, including local calls and retries.
-          Reaching a limit pauses the run so you can raise it and resume, or stop.
+          Leave a field empty to use the default shown in it. Every limit can also be changed while the run is going. Reaching the call or time limit pauses the run so you can raise it and resume, or stop.
         </p>
+        <LimitFields
+          keys={RUN_LIMIT_KEYS}
+          values={limits}
+          placeholders={defaults ? { ...defaults, maxCalls: defaultCalls, maxMinutes: defaults.minutes } : {}}
+          onChange={setLimits}
+        />
+        <details>
+          <summary className="muted small">Change the defaults for new runs</summary>
+          <LimitFields keys={DEFAULT_KEYS} values={editDefaults} placeholders={defaults ? { ...defaults } : {}} onChange={setEditDefaults} />
+          {defaultsAction.error ? <p className="error">{defaultsAction.error}</p> : null}
+          <button
+            className="btn"
+            disabled={defaultsAction.busy || Object.keys(filled(editDefaults)).length === 0}
+            onClick={() => defaultsAction.run(async () => { await api('PUT', '/settings', { runDefaults: filled(editDefaults) }); setEditDefaults({}); })}
+          >Save defaults</button>
+        </details>
 
         <h3>This run will use</h3>
         {chosen.length === 0 ? <p className="muted small">Select agents to see the folder and providers.</p> : (

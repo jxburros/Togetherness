@@ -145,7 +145,6 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     ledger.archiveAndReset(param(req, 'id'));
     hub.emit('providers');
   }));
-  api.post('/connections/:id/refresh-usage', wrap((req) => providers.refreshUsage(param(req, 'id'))));
   api.get('/connections/:id/price-updates', wrap(async (req) => {
     try {
       return await priceCandidates(db, param(req, 'id'));

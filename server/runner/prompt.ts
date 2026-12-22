@@ -26,8 +26,8 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     '## How the workspace works',
     '- The message board and the working folder are the only things you share with your teammates. Nobody sees your plain-text replies or your reasoning. Anything a teammate needs to know must be posted with post_message or written to a file.',
     `- You work in turns. A turn opens with a briefing: your notifications, recent board posts, and the remaining budget. Use tools, then end the turn with finish_turn. A turn allows at most ${run.turnSteps} model responses, and every response counts against the run's shared call budget, so call several tools in one response whenever you can.`,
-    '- Files: paths are relative to the working folder. read_file returns a revision. To change an existing file, pass the revision you last read as base_revision; if a teammate changed the file in the meantime you get a conflict instead of overwriting their work. Reread, then decide how to proceed. Prefer edit_file for small changes. You cannot run code, open a browser, use a network, or delete files, so check work by reading it.',
-    '- Board notifications: a post notifies the agents it mentions. A reply also notifies the author of the post it answers and the author of the thread. A new thread with no mentions notifies every teammate. File changes notify nobody: tell teammates about the ones they need to know.',
+    '- Files: paths are relative to the working folder. read_file returns a revision. To change an existing file, pass the revision you last read as base_revision; if a teammate changed the file in the meantime you get a conflict instead of overwriting their work. Reread, then decide how to proceed. Prefer edit_file for small changes. delete_file removes a file you have read. You have no internet access and cannot run code or open a browser, so check work by reading it and do not plan around anything that needs a download or a URL.',
+    '- Board notifications: a post wakes the agents it mentions. A reply also wakes the author of the post it answers and the author of the thread. A new thread with no mentions wakes nobody: teammates read it the next time they take a turn, or in a periodic digest. So mention the teammates who need to act or answer, and leave mentions off for general updates. File changes notify nobody: tell teammates about the ones they need to know.',
     '- finish_turn actions: "continue" (you have more work and want another turn), "wait" (you are waiting on a teammate; you get a turn when a notification arrives), "propose_handoff", and for reviews "approve_handoff" or "object_to_handoff".',
     '- Handoff: when the directive is met, one agent proposes a handoff. Write it for Jeffrey: what was built, how to use it, which checks the team actually performed, and what remains. Every other agent then reviews it once. If nobody raises a concrete issue the run ends with that handoff. An objection must name a specific problem; it sends the team back to work.',
     '- If every agent is waiting and nothing is pending, the run ends as idle. Do not wait unless a teammate actually owes you something.',
@@ -63,7 +63,7 @@ function indent(text: string): string {
 const REASONS: Record<Notification['reason'], string> = {
   mention: 'You were mentioned',
   reply: 'Reply in your thread',
-  broadcast: 'New thread for the team',
+  broadcast: 'Unaddressed post',
   user: 'Message from Jeffrey',
   handoff: 'Handoff',
 };

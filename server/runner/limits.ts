@@ -1,0 +1,100 @@
+import { InputError } from '../providers.js';
+
+/** Every bound on a run. All of them can be changed before the run starts and while it is going. */
+export interface Limits {
+  /** Model requests in total, including local calls and retries. */
+  maxCalls: number;
+  /** Active minutes; the clock stops while the run is paused. */
+  maxMinutes: number;
+  /** Model requests one agent may make in a single turn. */
+  turnSteps: number;
+  /** Retries after a transient provider failure. Each one is a model call. */
+  retries: number;
+  /** How many recent board posts a briefing may include besides the agent's notifications. */
+  boardWindow: number;
+  /** How long an unaddressed post may wait before a waiting agent is woken to read it. 0 wakes at once. */
+  digestSeconds: number;
+  /** Largest file an agent may read or write, in kilobytes. */
+  maxFileKb: number;
+  /** Longest board post, in characters. */
+  maxPostChars: number;
+  /** Most files list_files will return. */
+  maxListEntries: number;
+}
+
+export type RunOptions = Omit<Limits, 'maxCalls' | 'maxMinutes' | 'turnSteps'>;
+
+/** Defaults for new runs. Calls scale with the number of agents selected. */
+export interface RunDefaults extends RunOptions {
+  callsPerAgent: number;
+  minutes: number;
+  turnSteps: number;
+}
+
+export const FACTORY_DEFAULTS: RunDefaults = {
+  callsPerAgent: 40,
+  minutes: 45,
+  turnSteps: 8,
+  retries: 2,
+  boardWindow: 12,
+  digestSeconds: 90,
+  maxFileKb: 512,
+  maxPostChars: 8000,
+  maxListEntries: 500,
+};
+
+interface Rule {
+  label: string;
+  integer: boolean;
+  min: number;
+  max: number;
+}
+
+// The ranges only rule out values that cannot work (zero calls, a negative
+// wait); they are not policy.
+const RULES: Record<keyof Limits | 'callsPerAgent' | 'minutes', Rule> = {
+  maxCalls: { label: 'Model calls', integer: true, min: 1, max: 1_000_000 },
+  callsPerAgent: { label: 'Model calls per agent', integer: true, min: 1, max: 1_000_000 },
+  maxMinutes: { label: 'Minutes', integer: false, min: 0.1, max: 100_000 },
+  minutes: { label: 'Minutes', integer: false, min: 0.1, max: 100_000 },
+  turnSteps: { label: 'Calls per turn', integer: true, min: 1, max: 10_000 },
+  retries: { label: 'Retries', integer: true, min: 0, max: 100 },
+  boardWindow: { label: 'Board posts per briefing', integer: true, min: 0, max: 1000 },
+  digestSeconds: { label: 'Unaddressed-post interval', integer: false, min: 0, max: 86_400 },
+  maxFileKb: { label: 'Largest file (KB)', integer: true, min: 1, max: 102_400 },
+  maxPostChars: { label: 'Longest post', integer: true, min: 100, max: 1_000_000 },
+  maxListEntries: { label: 'Files listed', integer: true, min: 1, max: 100_000 },
+};
+
+export function readLimit(key: keyof typeof RULES, value: unknown): number {
+  const rule = RULES[key];
+  const number = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+  if (!Number.isFinite(number)) throw new InputError(`${rule.label} must be a number.`);
+  if (rule.integer && !Number.isInteger(number)) throw new InputError(`${rule.label} must be a whole number.`);
+  if (number < rule.min || number > rule.max) throw new InputError(`${rule.label} must be between ${rule.min} and ${rule.max}.`);
+  return number;
+}
+
+const given = (value: unknown) => value !== undefined && value !== null && value !== '';
+
+/** Apply whichever limits are present in `input` on top of `base`. */
+export function mergeLimits(base: Limits, input: Partial<Record<keyof Limits, unknown>>): Limits {
+  const next = { ...base };
+  for (const key of Object.keys(base) as Array<keyof Limits>) {
+    if (given(input[key])) next[key] = readLimit(key, input[key]);
+  }
+  return next;
+}
+
+export function mergeDefaults(base: RunDefaults, input: Partial<Record<keyof RunDefaults, unknown>>): RunDefaults {
+  const next = { ...base };
+  for (const key of Object.keys(base) as Array<keyof RunDefaults>) {
+    if (given(input[key])) next[key] = readLimit(key, input[key]);
+  }
+  return next;
+}
+
+export function limitsFromDefaults(defaults: RunDefaults, agents: number): Limits {
+  const { callsPerAgent, minutes, ...rest } = defaults;
+  return { ...rest, maxCalls: callsPerAgent * Math.max(1, agents), maxMinutes: minutes };
+}
