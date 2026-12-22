@@ -1,0 +1,281 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+
+// Loaded through getBuiltinModule so bundlers and test runners that do not
+// know the `node:sqlite` specifier leave it alone.
+const sqlite = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS connections (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  base_url TEXT,
+  kind TEXT NOT NULL,
+  tool_mode TEXT NOT NULL DEFAULT 'auto',
+  max_concurrent INTEGER NOT NULL DEFAULT 1,
+  cap_no_more REAL NOT NULL,
+  cap_stop REAL NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  cycle_id TEXT NOT NULL,
+  last_test_ok INTEGER,
+  last_test_message TEXT,
+  last_test_at INTEGER,
+  created_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+
+-- Credentials stay in this file and are never returned by the API.
+CREATE TABLE IF NOT EXISTS secrets (connection_id TEXT PRIMARY KEY, api_key TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS models (
+  connection_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  input_rate REAL,
+  output_rate REAL,
+  cached_input_rate REAL,
+  cache_write_rate REAL,
+  max_output_tokens INTEGER,
+  effective_date TEXT,
+  rate_source TEXT,
+  catalog_version TEXT,
+  PRIMARY KEY (connection_id, model)
+);
+
+CREATE TABLE IF NOT EXISTS cycles (
+  id TEXT PRIMARY KEY,
+  connection_id TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  archived_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS requests (
+  id TEXT PRIMARY KEY,
+  connection_id TEXT NOT NULL,
+  cycle_id TEXT NOT NULL,
+  run_id TEXT,
+  agent_id TEXT,
+  agent_name TEXT,
+  model TEXT NOT NULL,
+  attempt INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  app_input INTEGER NOT NULL DEFAULT 0,
+  app_output INTEGER NOT NULL DEFAULT 0,
+  app_estimated INTEGER NOT NULL DEFAULT 1,
+  prov_input INTEGER,
+  prov_output INTEGER,
+  prov_cached INTEGER,
+  prov_cache_write INTEGER,
+  prov_reported_at INTEGER,
+  provider_request_id TEXT,
+  rate_input REAL NOT NULL DEFAULT 0,
+  rate_output REAL NOT NULL DEFAULT 0,
+  rate_cached REAL,
+  rate_cache_write REAL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS requests_cycle ON requests (cycle_id);
+CREATE INDEX IF NOT EXISTS requests_run ON requests (run_id);
+
+CREATE TABLE IF NOT EXISTS usage_refreshes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  connection_id TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  supported INTEGER NOT NULL,
+  scope TEXT,
+  data TEXT
+);
+
+CREATE TABLE IF NOT EXISTS agents (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  connection_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  instructions TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  directive TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  status TEXT NOT NULL,
+  pause_reason TEXT,
+  outcome TEXT,
+  reason TEXT,
+  max_calls INTEGER NOT NULL,
+  max_minutes REAL NOT NULL,
+  turn_steps INTEGER NOT NULL,
+  calls_used INTEGER NOT NULL DEFAULT 0,
+  active_ms INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS run_agents (
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  connection_id TEXT NOT NULL,
+  connection_name TEXT NOT NULL,
+  model TEXT NOT NULL,
+  instructions TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'ready',
+  state_detail TEXT,
+  turns INTEGER NOT NULL DEFAULT 0,
+  calls INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (run_id, agent_id)
+);
+
+CREATE TABLE IF NOT EXISTS posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  author_id TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'post',
+  thread_id INTEGER,
+  reply_to INTEGER,
+  body TEXT NOT NULL,
+  mentions TEXT NOT NULL DEFAULT '[]',
+  file_refs TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS posts_run ON posts (run_id, id);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  post_id INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  delivered_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS notifications_agent ON notifications (run_id, agent_id, delivered_at);
+
+CREATE TABLE IF NOT EXISTS activity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  agent_id TEXT,
+  agent_name TEXT,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  data TEXT
+);
+CREATE INDEX IF NOT EXISTS activity_run ON activity (run_id, id);
+
+-- One row per file the run touched: the version from before the run, and the
+-- last version the run wrote (used to notice outside edits before restoring).
+CREATE TABLE IF NOT EXISTS file_originals (
+  run_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  existed INTEGER NOT NULL,
+  content TEXT,
+  hash TEXT,
+  last_hash TEXT,
+  restored_at INTEGER,
+  PRIMARY KEY (run_id, path)
+);
+
+CREATE TABLE IF NOT EXISTS file_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  op TEXT NOT NULL,
+  rev_before TEXT,
+  rev_after TEXT NOT NULL,
+  before TEXT,
+  after TEXT NOT NULL,
+  ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS file_changes_run ON file_changes (run_id, id);
+
+CREATE TABLE IF NOT EXISTS handoffs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  proposer_id TEXT NOT NULL,
+  proposer_name TEXT NOT NULL,
+  body TEXT NOT NULL,
+  outstanding TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL,
+  reviews TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+`;
+
+export type Row = Record<string, unknown>;
+
+export class Db {
+  readonly raw: DatabaseSync;
+
+  constructor(file: string) {
+    if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
+    this.raw = new sqlite.DatabaseSync(file);
+    if (file !== ':memory:' && process.platform !== 'win32') {
+      try { fs.chmodSync(file, 0o600); } catch { /* best effort */ }
+    }
+    this.raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = OFF; PRAGMA busy_timeout = 4000;');
+    this.raw.exec(SCHEMA);
+  }
+
+  run(sql: string, ...params: SQLInputValue[]): { changes: number; lastInsertRowid: number } {
+    const result = this.raw.prepare(sql).run(...params);
+    return { changes: Number(result.changes), lastInsertRowid: Number(result.lastInsertRowid) };
+  }
+
+  get<T = Row>(sql: string, ...params: SQLInputValue[]): T | undefined {
+    return this.raw.prepare(sql).get(...params) as T | undefined;
+  }
+
+  all<T = Row>(sql: string, ...params: SQLInputValue[]): T[] {
+    return this.raw.prepare(sql).all(...params) as T[];
+  }
+
+  tx<T>(fn: () => T): T {
+    this.raw.exec('BEGIN IMMEDIATE');
+    try {
+      const value = fn();
+      this.raw.exec('COMMIT');
+      return value;
+    } catch (error) {
+      this.raw.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  getSetting<T>(key: string, fallback: T): T {
+    const row = this.get<{ value: string }>('SELECT value FROM settings WHERE key = ?', key);
+    if (!row) return fallback;
+    try { return JSON.parse(row.value) as T; } catch { return fallback; }
+  }
+
+  setSetting(key: string, value: unknown): void {
+    this.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value));
+  }
+
+  close(): void {
+    this.raw.close();
+  }
+}
+
+export function newId(prefix: string): string {
+  return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
+}
+
+export function parseJson<T>(text: unknown, fallback: T): T {
+  if (typeof text !== 'string') return fallback;
+  try { return JSON.parse(text) as T; } catch { return fallback; }
+}

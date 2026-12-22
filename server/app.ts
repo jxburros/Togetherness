@@ -1,0 +1,269 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { Db, newId } from './db.js';
+import { EventHub } from './events.js';
+import { ensureDataDir, resolveDataDir } from './paths.js';
+import { InputError, presets, Providers } from './providers.js';
+import { applyCatalogRates, priceCandidates } from './rates.js';
+import { RunManager } from './runner/manager.js';
+import { Ledger } from './usage.js';
+
+export interface AppOptions {
+  dataDir?: string;
+  port?: number;
+  /** Folder with the built web UI, when there is one. */
+  webDir?: string | null;
+  /** Extra origins allowed to call the API (the Vite dev server). */
+  devOrigins?: string[];
+}
+
+export interface RunningApp {
+  port: number;
+  url: string;
+  db: Db;
+  hub: EventHub;
+  ledger: Ledger;
+  providers: Providers;
+  runs: RunManager;
+  recovered: number;
+  close(): Promise<void>;
+}
+
+const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+function hostName(value: string | undefined): string {
+  if (!value) return '';
+  return value.startsWith('[') ? value.slice(0, value.indexOf(']') + 1) : value.split(':')[0] ?? '';
+}
+
+/**
+ * The server holds credentials and can write files, so it only answers
+ * requests that are plainly from this machine's own browser tab: a local Host
+ * header (which defeats DNS rebinding), and for anything that changes state a
+ * local Origin and a JSON body (which defeats cross-site form posts).
+ */
+function localOnly(devOrigins: string[]) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!LOCAL_HOSTS.has(hostName(req.headers.host))) {
+      res.status(403).json({ error: 'This app only answers requests addressed to localhost.' });
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      const origin = req.headers.origin;
+      if (origin) {
+        let ok = false;
+        try { ok = LOCAL_HOSTS.has(new URL(origin).hostname) || devOrigins.includes(origin); } catch { ok = false; }
+        if (!ok) {
+          res.status(403).json({ error: 'Cross-site requests are not accepted.' });
+          return;
+        }
+      }
+      if (!req.is('application/json')) {
+        res.status(415).json({ error: 'Send JSON.' });
+        return;
+      }
+    }
+    next();
+  };
+}
+
+type Handler = (req: Request, res: Response) => unknown | Promise<unknown>;
+
+const wrap = (handler: Handler) => async (req: Request, res: Response) => {
+  try {
+    const result = await handler(req, res);
+    if (!res.headersSent) res.json(result ?? { ok: true });
+  } catch (error) {
+    if (error instanceof InputError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    console.error('[api]', req.method, req.path, error);
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Something went wrong.' });
+  }
+};
+
+const param = (req: Request, name: string): string => String(req.params[name] ?? '');
+
+export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
+  const dataDir = ensureDataDir(options.dataDir ?? resolveDataDir());
+  const db = new Db(path.join(dataDir, 'togetherness.sqlite'));
+  const hub = new EventHub();
+  const ledger = new Ledger(db, hub);
+  const providers = new Providers(db, ledger, hub);
+  const runs = new RunManager(db, hub, providers, ledger, dataDir);
+  const recovered = runs.recover();
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(localOnly(options.devOrigins ?? ['http://127.0.0.1:5173', 'http://localhost:5173']));
+  app.use(express.json({ limit: '2mb' }));
+  const api = express.Router();
+
+  api.get('/events', (_req, res) => hub.attach(res));
+  api.get('/meta', wrap(() => ({
+    presets: presets(),
+    dataDir,
+    defaults: runs.defaults(),
+    catalogUrl: db.getSetting<string>('catalogUrl', ''),
+    activeRunId: runs.activeRun()?.id ?? null,
+    platform: process.platform,
+  })));
+  api.put('/settings', wrap((req) => {
+    const body = req.body as { catalogUrl?: unknown; runDefaults?: Record<string, unknown> };
+    if (body.catalogUrl !== undefined) {
+      const url = String(body.catalogUrl ?? '').trim();
+      if (url && !/^https:\/\//i.test(url)) throw new InputError('The rate catalog URL must start with https://');
+      db.setSetting('catalogUrl', url);
+    }
+    if (body.runDefaults) runs.saveDefaults(body.runDefaults);
+    return { defaults: runs.defaults(), catalogUrl: db.getSetting<string>('catalogUrl', '') };
+  }));
+
+  // ---- providers ----
+  api.get('/connections', wrap(() => providers.list()));
+  api.post('/connections', wrap((req) => providers.create(req.body)));
+  api.patch('/connections/:id', wrap((req) => providers.update(param(req, 'id'), req.body)));
+  api.delete('/connections/:id', wrap((req) => providers.remove(param(req, 'id'))));
+  api.post('/connections/:id/test', wrap((req) => providers.test(param(req, 'id'))));
+  api.get('/connections/:id/available-models', wrap(async (req) => {
+    try {
+      return { models: await providers.availableModels(param(req, 'id')) };
+    } catch (error) {
+      if (error instanceof InputError) throw error;
+      throw new InputError(`Could not list models: ${error instanceof Error ? error.message : 'request failed'}`);
+    }
+  }));
+  api.put('/connections/:id/models', wrap((req) => providers.saveModel(param(req, 'id'), String(req.body?.model ?? ''), req.body ?? {})));
+  api.post('/connections/:id/models/remove', wrap((req) => providers.removeModel(param(req, 'id'), String(req.body?.model ?? ''))));
+  api.post('/connections/:id/archive', wrap((req) => {
+    if (!providers.row(param(req, 'id'))) throw new InputError('Unknown connection.');
+    ledger.archiveAndReset(param(req, 'id'));
+    hub.emit('providers');
+  }));
+  api.post('/connections/:id/refresh-usage', wrap((req) => providers.refreshUsage(param(req, 'id'))));
+  api.get('/connections/:id/price-updates', wrap(async (req) => {
+    try {
+      return await priceCandidates(db, param(req, 'id'));
+    } catch (error) {
+      throw new InputError(error instanceof Error ? error.message : 'Could not load the rate catalog.');
+    }
+  }));
+  api.post('/connections/:id/price-updates', wrap(async (req) => {
+    const models = Array.isArray(req.body?.models) ? (req.body.models as unknown[]).map(String) : [];
+    const applied = await applyCatalogRates(db, param(req, 'id'), models);
+    hub.emit('providers');
+    return { applied };
+  }));
+
+  // ---- agents ----
+  const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string }) =>
+    ({ id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions });
+  const agentInput = (body: Record<string, unknown>) => {
+    const name = String(body.name ?? '').trim();
+    if (!name) throw new InputError('Give the agent a name.');
+    if (name.length > 40 || /[\n@,]/.test(name)) throw new InputError('Agent names are at most 40 characters, without commas, @ or line breaks.');
+    const connectionId = String(body.connectionId ?? '');
+    if (!providers.row(connectionId)) throw new InputError('Choose a provider connection.');
+    const model = String(body.model ?? '').trim();
+    if (!providers.models(connectionId).some((candidate) => candidate.model === model)) throw new InputError('Choose one of the models added to that connection.');
+    return { name, connectionId, model, instructions: String(body.instructions ?? '') };
+  };
+  api.get('/agents', wrap(() => db.all<Parameters<typeof agentView>[0]>('SELECT * FROM agents WHERE deleted_at IS NULL ORDER BY created_at').map(agentView)));
+  api.post('/agents', wrap((req) => {
+    const fields = agentInput(req.body ?? {});
+    const id = newId('agent');
+    db.run('INSERT INTO agents (id, name, connection_id, model, instructions, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, fields.name, fields.connectionId, fields.model, fields.instructions, Date.now());
+    hub.emit('agents');
+    return { id };
+  }));
+  api.patch('/agents/:id', wrap((req) => {
+    const fields = agentInput(req.body ?? {});
+    const changed = db.run('UPDATE agents SET name = ?, connection_id = ?, model = ?, instructions = ? WHERE id = ? AND deleted_at IS NULL',
+      fields.name, fields.connectionId, fields.model, fields.instructions, param(req, 'id')).changes;
+    if (!changed) throw new InputError('Unknown agent.');
+    hub.emit('agents');
+  }));
+  api.delete('/agents/:id', wrap((req) => {
+    db.run('UPDATE agents SET deleted_at = ? WHERE id = ?', Date.now(), param(req, 'id'));
+    hub.emit('agents');
+  }));
+
+  // ---- folder picker ----
+  api.get('/fs', wrap((req) => {
+    const wanted = typeof req.query.path === 'string' && req.query.path.trim() ? req.query.path.trim() : os.homedir();
+    if (!path.isAbsolute(wanted)) throw new InputError('Enter an absolute path.');
+    let real: string;
+    try { real = fs.realpathSync.native(wanted); } catch { throw new InputError('That folder does not exist.'); }
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(real, { withFileTypes: true }); } catch { throw new InputError('That folder cannot be read.'); }
+    const dirs = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('$')).map((entry) => entry.name).sort((a, b) => a.localeCompare(b));
+    const parent = path.dirname(real);
+    const drives = process.platform === 'win32'
+      ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((letter) => `${letter}:\\`).filter((drive) => fs.existsSync(drive))
+      : [];
+    return { path: real, parent: parent === real ? null : parent, dirs, files: entries.filter((entry) => entry.isFile()).length, drives, home: os.homedir() };
+  }));
+  api.post('/fs/mkdir', wrap((req) => {
+    const parent = String(req.body?.path ?? '');
+    const name = String(req.body?.name ?? '').trim();
+    if (!path.isAbsolute(parent) || !name || /[\\/:*?"<>|]/.test(name) || name === '.' || name === '..') throw new InputError('Enter a simple folder name.');
+    const target = path.join(parent, name);
+    try { fs.mkdirSync(target); } catch (error) { throw new InputError(`Could not create the folder: ${(error as NodeJS.ErrnoException).code ?? 'error'}.`); }
+    return { path: target };
+  }));
+
+  // ---- runs ----
+  api.get('/runs', wrap(() => ({ runs: runs.list(), activeRunId: runs.activeRun()?.id ?? null })));
+  api.post('/runs', wrap((req) => ({ id: runs.create(req.body ?? {}) })));
+  api.get('/runs/:id', wrap((req) => runs.state(param(req, 'id'))));
+  api.get('/runs/:id/files', wrap((req) => runs.files(param(req, 'id'))));
+  api.get('/runs/:id/changes/:change', wrap((req) => runs.change(param(req, 'id'), Number(param(req, 'change')))));
+  api.post('/runs/:id/pause', wrap((req) => runs.controller(param(req, 'id')).pause('user')));
+  api.post('/runs/:id/resume', wrap((req) => runs.controller(param(req, 'id')).resume()));
+  api.post('/runs/:id/stop', wrap((req) => runs.controller(param(req, 'id')).stop()));
+  api.post('/runs/:id/limits', wrap((req) => runs.controller(param(req, 'id')).setLimits(req.body ?? {})));
+  api.post('/runs/:id/posts', wrap((req) => runs.controller(param(req, 'id')).userPost(req.body ?? {})));
+  api.post('/runs/:id/restore', wrap((req) => ({ results: runs.restore(param(req, 'id'), req.body?.paths, req.body?.force) })));
+
+  app.use('/api', api);
+  app.use('/api', (_req, res) => { res.status(404).json({ error: 'Not found.' }); });
+
+  const webDir = options.webDir === undefined ? null : options.webDir;
+  if (webDir && fs.existsSync(path.join(webDir, 'index.html'))) {
+    app.use(express.static(webDir));
+    app.get(/.*/, (_req, res) => res.sendFile(path.join(webDir, 'index.html')));
+  }
+
+  const server = http.createServer(app);
+  const port = await new Promise<number>((resolve, reject) => {
+    server.once('error', reject);
+    // Loopback only: the app is never reachable from another machine.
+    server.listen(options.port ?? 0, '127.0.0.1', () => {
+      const address = server.address();
+      resolve(typeof address === 'object' && address ? address.port : 0);
+    });
+  });
+
+  return {
+    port,
+    url: `http://127.0.0.1:${port}`,
+    db,
+    hub,
+    ledger,
+    providers,
+    runs,
+    recovered,
+    async close() {
+      runs.activeRun()?.stop();
+      hub.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      ledger.close();
+      db.close();
+    },
+  };
+}
