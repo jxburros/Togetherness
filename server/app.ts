@@ -11,6 +11,7 @@ import { InputError, presets, Providers } from './providers.js';
 import { applyCatalogRates, priceCandidates } from './rates.js';
 import { buildExport } from './export.js';
 import { RunManager } from './runner/manager.js';
+import { Updater, type UpdateOptions } from './updates.js';
 import { Ledger } from './usage.js';
 
 export interface AppOptions {
@@ -20,6 +21,8 @@ export interface AppOptions {
   webDir?: string | null;
   /** Extra origins allowed to call the API (the Vite dev server). */
   devOrigins?: string[];
+  /** How this copy is installed. Left out, it counts as running from source and never checks by itself. */
+  updates?: UpdateOptions;
 }
 
 export interface RunningApp {
@@ -98,6 +101,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   const providers = new Providers(db, ledger, hub);
   const runs = new RunManager(db, hub, providers, ledger, dataDir);
   const recovered = runs.recover();
+  const updater = new Updater(db, hub, () => runs.activeRun() !== null, options.updates ?? { installDir: null, restart: () => undefined });
+  if (options.updates) updater.start();
 
   const app = express();
   app.disable('x-powered-by');
@@ -125,6 +130,15 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     hub.emit('providers');
     return { defaults: runs.defaults(), catalogUrl: db.getSetting<string>('catalogUrl', '') };
   }));
+
+  // ---- updates ----
+  api.get('/updates', wrap(() => updater.status()));
+  api.put('/updates', wrap((req) => {
+    if (typeof req.body?.auto !== 'boolean') throw new InputError('Choose whether to check for updates.');
+    updater.setAuto(req.body.auto);
+  }));
+  api.post('/updates/check', wrap(() => updater.check()));
+  api.post('/updates/install', wrap(() => updater.install()));
 
   // ---- providers ----
   api.get('/connections', wrap(() => providers.list()));
@@ -249,7 +263,10 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
 
   // ---- runs ----
   api.get('/runs', wrap(() => ({ runs: runs.list(), activeRunId: runs.activeRun()?.id ?? null })));
-  api.post('/runs', wrap((req) => ({ id: runs.create(req.body ?? {}) })));
+  api.post('/runs', wrap((req) => {
+    if (updater.installing) throw new InputError('The app is updating and will restart in a moment. Start the run after that.');
+    return { id: runs.create(req.body ?? {}) };
+  }));
   api.get('/runs/:id', wrap((req) => runs.state(param(req, 'id'))));
   api.get('/runs/:id/files', wrap((req) => runs.files(param(req, 'id'))));
   api.get('/runs/:id/changes/:change', wrap((req) => runs.change(param(req, 'id'), Number(param(req, 'change')))));
@@ -296,6 +313,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     runs,
     recovered,
     async close() {
+      updater.close();
       runs.activeRun()?.stop();
       hub.close();
       server.closeAllConnections();

@@ -3,6 +3,7 @@ import { api, dateTime, useHashRoute, useLive } from './api';
 import { NewRun } from './NewRun';
 import { Providers } from './Providers';
 import { Run } from './Run';
+import { Updates, useUpdates } from './Updates';
 
 interface RunList {
   runs: Array<{ id: string; directive: string; folder: string; status: string; outcome: string | null; startedAt: number; agents: string[] }>;
@@ -12,6 +13,7 @@ interface RunList {
 export function App() {
   const [route, go] = useHashRoute();
   const runs = useLive<RunList>('/runs', ['runs']);
+  const updates = useUpdates();
   const active = runs.data?.activeRunId ?? null;
   const latest = runs.data?.runs[0]?.id ?? null;
   const runTarget = active ?? latest;
@@ -32,7 +34,8 @@ export function App() {
   else if (section === 'run') {
     const id = route.split('/')[2] ?? runTarget;
     page = id ? <Run key={id} runId={id} /> : <History runs={runs.data} />;
-  } else page = <History runs={runs.data} />;
+  } else if (section === 'updates') page = <Updates status={updates} runActive={!!active} />;
+  else page = <History runs={runs.data} />;
 
   return (
     <div className="shell">
@@ -45,9 +48,11 @@ export function App() {
               {key === 'run' && active ? <span className="dot live" title="A run is active" /> : null}
             </a>
           ))}
+          {updates?.available ? <a href="#/updates" className={section === 'updates' ? 'tab on' : 'tab'}>Update<span className="dot live" /></a> : null}
         </nav>
       </header>
       <main>{page}</main>
+      {updates ? <footer className="foot small"><a href="#/updates">Version {updates.current}{updates.available ? `, ${updates.available.version} available` : ''}</a></footer> : null}
     </div>
   );
 }

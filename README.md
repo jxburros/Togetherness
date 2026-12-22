@@ -2,11 +2,24 @@
 
 A local workspace where a small team of AI agents gets one directive and one working folder. The agents divide the work, edit shared files, coordinate on a message board, and deliver a reviewed handoff. You configure the team and the spending limits, start the run, and can step in or stop it at any time.
 
-This is the v0.1 prototype described in [Agent-Workspace-Prototype-Spec.md](Agent-Workspace-Prototype-Spec.md), with the changes listed under [Differences from the spec](#differences-from-the-spec): a browser UI served by a TypeScript/Node.js server on your own machine, SQLite for app state, and [AI Nugget](https://github.com/jxburros/AI-Nugget) for model connections.
+This is the prototype described in [Agent-Workspace-Prototype-Spec.md](Agent-Workspace-Prototype-Spec.md), with the changes listed under [Differences from the spec](#differences-from-the-spec): a browser UI served by a TypeScript/Node.js server on your own machine, SQLite for app state, and [AI Nugget](https://github.com/jxburros/AI-Nugget) for model connections.
 
-## Run it
+## Install it
 
-Requires Node.js 22.13 or newer (Windows or Linux).
+Requires [Node.js](https://nodejs.org) 22.13 or newer (Windows or Linux).
+
+1. Download `Togetherness-<version>.zip` from the [latest release](https://github.com/jxburros/Togetherness/releases/latest) and unpack it somewhere you can write to, not under `Program Files`.
+2. On Windows, double-click `Togetherness.cmd`. Elsewhere, run `node launcher.mjs` in that folder. Your browser opens on the app; close the window or press Ctrl+C to stop it.
+
+### Updates
+
+The app asks GitHub for its latest release when it starts and once a day after that, and shows **Update** at the top when there is a newer one. **Update and restart** on that page downloads it, compares it with the checksum GitHub publishes, unpacks it next to the running version and restarts into it. If the new version does not start, the app goes back to the one you had. It will not update during a run. You can turn the daily check off on the same page (click the version number at the bottom).
+
+The checksum shows that the download is the file on the release, not who made it: anyone who can publish a release in this repository can ship an update. Your connections, agents and runs are stored elsewhere and are not touched; see [Where things live](#where-things-live).
+
+A copy run from source, as below, says when a new version is out but never changes itself.
+
+## Run it from source
 
 ```bash
 npm install
@@ -97,6 +110,8 @@ Agents cannot reach the internet, and this is enforced in four places:
 3. **Models that browse by themselves are refused.** Model ids that look like search or browsing models (`…-search-…`, `sonar…`, `…:online`, `…-deep-research`) and Perplexity endpoints cannot be added to a connection or used in a run.
 4. **Nothing agents write is fetched.** Posts and handoffs are formatted as Markdown, but links and images in them are shown as text and raw HTML is dropped. The export does the same.
 
+The app itself contacts your providers, GitHub for [updates](#updates), and a rate catalog if you set one.
+
 One thing the app cannot see: if a gateway account is itself configured to add web search to every request, that happens on the gateway's side. Use a direct provider connection, or check the gateway's defaults.
 
 ### Folder boundary
@@ -178,12 +193,32 @@ npm test
 
 runs the suite against the scripted provider. It covers each row of the spec's acceptance table: a three-agent run, a mixed local/managed run, notification delivery, concurrent edits, the folder boundary, usage and rates, both provider caps, Global Stop Now, review, and restart recovery, plus file deletion, the unaddressed-post digest, limit changes, live output counting and the no-internet rule. CI runs it on Windows and Linux.
 
+### Releasing
+
+Releases use the shared [release-infrastructure](https://github.com/JX-Holdings-LLC/release-infrastructure) workflows.
+
+1. Every change to `main` advances the version in `release.json`, `package.json` and `package-lock.json`, with notes in `.release/notes/togetherness/<version>.md`. **Release version validation** checks this. With the toolkit checked out, `node <toolkit>/src/release.mjs bump --app togetherness` does the edits and leaves a note to fill in.
+2. After merging, run **Actions → Release → Run workflow** on `main`. It tests, packages, and runs the package on Windows and Linux, including an update and a failed update. **dry_run** is on by default; turn it off to publish.
+
+Merging or tagging publishes nothing. To build and try the package locally after `npm run build`:
+
+```bash
+npm run package
+```
+
+```bash
+npm run smoke
+```
+
+`packaging/launcher.mjs` is not replaced by updates, so what it shares with the app must stay compatible.
+
 ## What has not been verified
 
 - One real run has been made, with agents on OpenAI, Google, Anthropic, Moonshot and Meta. The changes made because of it (append-only conversations, messages during a turn, replacing a handoff under review, quick responses) have so far only been exercised with scripted stand-ins. The Anthropic stand-in checks reasoning signatures the way Anthropic documents them.
 - OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) ran about three and a half times too high in the real run; it now allows for cached input, which has not been compared with real usage yet.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
 - Rates that are tiered by prompt size are stored at the lower tier.
+- No release has been published yet, so updating has only been tried against a stand-in for GitHub.
 - Agents cannot run what they build, so their handoff checks are read-throughs.
 
 ## Differences from the spec

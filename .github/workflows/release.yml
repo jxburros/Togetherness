@@ -1,0 +1,116 @@
+name: Release
+'on':
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel
+        type: choice
+        options:
+        - stable
+        - preview
+        default: stable
+      dry_run:
+        description: Build and verify without publishing
+        type: boolean
+        default: true
+      app:
+        description: Optional app ID; empty selects every advanced app
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    uses: JX-Holdings-LLC/release-infrastructure/.github/workflows/plan.yml@d7f42f9910c075ef34915fa2b95cf28dd2be534a
+    with:
+      toolkit-ref: d7f42f9910c075ef34915fa2b95cf28dd2be534a
+      channel: ${{ inputs.channel }}
+      app: ${{ inputs.app }}
+  # The runtime dependencies are plain JavaScript, so one package serves every platform.
+  package:
+    name: Test and package
+    needs:
+    - plan
+    if: needs.plan.outputs.selected == 'true' && fromJSON(needs.plan.outputs.apps)['togetherness'].selected
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        ref: ${{ needs.plan.outputs.sha }}
+        persist-credentials: false
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      with:
+        node-version: '22'
+    - run: npm ci
+    - run: npm run typecheck
+    - run: npm test
+    - run: npm run build
+    - run: npm run package
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        repository: JX-Holdings-LLC/release-infrastructure
+        ref: d7f42f9910c075ef34915fa2b95cf28dd2be534a
+        path: .toolkit
+        persist-credentials: false
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      with:
+        node-version: 24
+    - name: Stage the complete configured release inventory
+      env:
+        RELEASE_SOURCE_SHA: ${{ needs.plan.outputs.sha }}
+      run: node .toolkit/src/release.mjs stage --app togetherness --from release --bundle unified-bundle --sha "$RELEASE_SOURCE_SHA"
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: bundle-togetherness
+        path: unified-bundle
+        if-no-files-found: error
+  # The package itself: install it, run it, update it, and recover from an update that does not start.
+  smoke:
+    name: Install and update (${{ matrix.os }})
+    needs:
+    - plan
+    - package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-latest
+        - windows-latest
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        ref: ${{ needs.plan.outputs.sha }}
+        persist-credentials: false
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      with:
+        node-version: '22'
+    - run: npm ci
+    - run: npm test
+    - run: npm run build
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: bundle-togetherness
+        path: release
+    - run: npm run smoke
+  publish-togetherness:
+    needs:
+    - plan
+    - package
+    - smoke
+    if: needs.plan.outputs.selected == 'true' && fromJSON(needs.plan.outputs.apps)['togetherness'].selected
+    uses: JX-Holdings-LLC/release-infrastructure/.github/workflows/finish.yml@d7f42f9910c075ef34915fa2b95cf28dd2be534a
+    permissions:
+      contents: write
+    with:
+      toolkit-ref: d7f42f9910c075ef34915fa2b95cf28dd2be534a
+      source-sha: ${{ needs.plan.outputs.sha }}
+      app: togetherness
+      security: standard
+      artifact: bundle-togetherness
+      dry-run: ${{ inputs.dry_run }}
