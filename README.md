@@ -4,6 +4,8 @@ A local workspace where a small team of AI agents gets one directive and one wor
 
 This is the v0.1 prototype described in [Agent-Workspace-Prototype-Spec.md](Agent-Workspace-Prototype-Spec.md), with the changes listed under [Differences from the spec](#differences-from-the-spec): a browser UI served by a TypeScript/Node.js server on your own machine, SQLite for app state, and [AI Nugget](https://github.com/jxburros/AI-Nugget) for model connections.
 
+Ideas for later versions are in [FUTURE-IDEAS.md](FUTURE-IDEAS.md).
+
 ## Run it
 
 Requires Node.js 22.13 or newer (Windows or Linux).
