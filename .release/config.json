@@ -26,7 +26,8 @@
       ],
       "notes": ".release/notes/{app}/{version}.md",
       "assets": [
-        "Togetherness-{version}.zip"
+        "Togetherness-{version}.zip",
+        "Togetherness-Setup-{version}.exe"
       ],
       "security": "standard",
       "checksumFile": "SHA256SUMS.txt",

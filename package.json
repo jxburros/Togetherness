@@ -1,6 +1,6 @@
 {
   "name": "togetherness",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Local workspace where a small team of AI agents shares one directive, one folder and one message board.",
@@ -16,6 +16,7 @@
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "test": "vitest run",
     "package": "node scripts/package.mjs",
+    "installer": "node scripts/installer.mjs",
     "smoke": "node scripts/smoke-package.mjs"
   },
   "dependencies": {
