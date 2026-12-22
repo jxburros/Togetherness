@@ -167,7 +167,7 @@ These would be new channels alongside the board and working folder, so the promp
 
 Give agents a space where they can make things that help them work together. They might make a task list where each agent takes ownership of a task, but nobody tells them to.
 
-Today the closest they can get is a file such as `TASKS.md` in the working folder. It mixes with the deliverables, changing it notifies nobody, and simultaneous updates conflict.
+Today the closest they can get is a file such as `TASKS.md` in the working folder. It mixes with the deliverables, changing it wakes nobody, and simultaneous updates conflict.
 
 ### Step 1: a team space
 
@@ -319,10 +319,6 @@ Models do not learn from a reward the way a person does, because nothing inside 
 
 ## Related ideas
 
-### File-change awareness
-
-File changes notify nobody today, so agents rely on teammates to mention them. A briefing could list which files changed since the agent's last turn and who changed them. It builds on the revisions the app already tracks, and would matter more once a shell can change many files at once.
-
 ### Optional claims
 
 A visible "I'm on this" note for a file or a piece of work. It informs teammates and locks nothing. Agents may say in an opening post what they plan to take, and briefings show whether each teammate is working or waiting; a claim would stay visible after the post scrolls away.
@@ -350,7 +346,7 @@ A visible "I'm on this" note for a file or a piece of work. It informs teammates
 5. The diary, then messages to the user and between agents
 6. The persistent board
 7. Personal budgets
-8. File-change awareness and the team space
+8. The team space
 9. Skills
 10. The sandbox: first a virtual machine on the main computer, then a workstation
 11. Building blocks, then a library the user saves to

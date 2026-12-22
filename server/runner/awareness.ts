@@ -1,0 +1,109 @@
+import { createTwoFilesPatch } from 'diff';
+import type { FileChange, Workspace } from '../workspace.js';
+
+/** Longest diff shown for one file, and for all files together. Past that, reading the file again is cheaper. */
+const MAX_FILE_DIFF_CHARS = 6000;
+const MAX_TOTAL_DIFF_CHARS = 20_000;
+
+/** One changed file, as told to an agent. */
+export interface FileNews {
+  path: string;
+  /** Who did what, in order: "edited by Annie, Neo". */
+  what: string;
+  /** Where the agent stands: has it read the file, and is that still the current version? */
+  standing: 'unread' | 'older' | 'current' | 'deleted';
+  /** From the version the agent last read or wrote to the current one. Only filled in for a review. */
+  diff: string | null;
+}
+
+/**
+ * What one agent knows about the files: the version of each it last read or
+ * wrote, and how far it has been told about teammates' changes.
+ */
+export class FileAwareness {
+  private known = new Map<string, { revision: string; content: string }>();
+  private told = 0;
+
+  constructor(private workspace: Workspace, private agentId: string) {}
+
+  /** The agent has just read or written this file. */
+  saw(path: string): void {
+    const { path: rel, revision, content } = this.workspace.read(path);
+    this.known.set(rel, { revision, content });
+  }
+
+  forget(path: string): void {
+    this.known.delete(path);
+  }
+
+  /** The agent's conversation was cut, so it no longer has what it read. */
+  forgetAll(): void {
+    this.known.clear();
+  }
+
+  /** The latest change to each file a teammate changed that the agent has neither been told of nor seen for itself. */
+  private unheard(): Map<string, FileChange[]> {
+    const files = new Map<string, FileChange[]>();
+    for (const change of this.workspace.changesAfter(this.told)) {
+      if (change.agent_id === this.agentId) continue;
+      files.set(change.path, [...(files.get(change.path) ?? []), change]);
+    }
+    for (const [path, changes] of files) {
+      if (this.known.has(path) && this.known.get(path)!.revision === changes.at(-1)!.rev_after) files.delete(path);
+    }
+    return files;
+  }
+
+  hasNews(): boolean {
+    return this.unheard().size > 0;
+  }
+
+  /** Teammates' changes since the agent was last told. Each is reported once. */
+  takeNews(): FileNews[] {
+    const news = [...this.unheard()].map(([path, changes]) => this.describe(path, changes));
+    this.told = this.workspace.lastChangeId();
+    return news;
+  }
+
+  /**
+   * Every file the run has changed, set against what the agent has seen, for a
+   * review; or only those with news, for a reviewer who has had the full list.
+   * A complete diff brings the agent up to date with that file.
+   */
+  takeReviewView(onlyNews = false): FileNews[] {
+    const news = onlyNews ? this.unheard() : null;
+    const files = new Map<string, FileChange[]>();
+    for (const change of this.workspace.changesAfter(0)) files.set(change.path, [...(files.get(change.path) ?? []), change]);
+    let room = MAX_TOTAL_DIFF_CHARS;
+    const view: FileNews[] = [];
+    for (const [path, changes] of files) {
+      if (news && !news.has(path)) continue;
+      const entry = this.describe(path, changes);
+      const before = this.known.get(path);
+      if (entry.standing === 'older' && before) {
+        const after = this.workspace.contentAfter(changes.at(-1)!.id);
+        const patch = createTwoFilesPatch(path, path, before.content, after, '', '', { context: 3 });
+        const hunks = patch.slice(Math.max(0, patch.indexOf('@@')));
+        if (hunks.length <= Math.min(MAX_FILE_DIFF_CHARS, room)) {
+          room -= hunks.length;
+          entry.diff = hunks.trimEnd();
+          this.known.set(path, { revision: changes.at(-1)!.rev_after, content: after });
+        }
+      }
+      view.push(entry);
+    }
+    this.told = this.workspace.lastChangeId();
+    return view;
+  }
+
+  private describe(path: string, changes: FileChange[]): FileNews {
+    const last = changes.at(-1)!;
+    const names = (list: FileChange[]) => [...new Set(list.map((change) => change.agent_name))].join(', ');
+    const known = this.known.get(path);
+    if (last.op === 'delete') return { path, what: `deleted by ${last.agent_name}`, standing: 'deleted', diff: null };
+    const created = changes.findLastIndex((change) => change.op === 'create');
+    const edits = changes.slice(created + 1);
+    const what = [created >= 0 ? `created by ${changes[created]!.agent_name}` : '', edits.length ? `edited by ${names(edits)}` : ''].filter(Boolean).join(', ');
+    return { path, what, standing: !known ? 'unread' : known.revision === last.rev_after ? 'current' : 'older', diff: null };
+  }
+}

@@ -239,6 +239,16 @@ export interface RestoreResult {
   detail?: string;
 }
 
+/** One recorded change, without the file's content. */
+export interface FileChange {
+  id: number;
+  path: string;
+  agent_id: string;
+  agent_name: string;
+  op: 'create' | 'write' | 'edit' | 'delete';
+  rev_after: string;
+}
+
 interface OriginalRow {
   path: string;
   existed: number;
@@ -384,6 +394,20 @@ export class Workspace {
     } catch (error) {
       return { ok: false, detail: error instanceof Error ? error.message : 'Path could not be checked.' };
     }
+  }
+
+  /** Changes made in this run after the given one, oldest first. */
+  changesAfter(id: number): FileChange[] {
+    return this.db.all<FileChange>('SELECT id, path, agent_id, agent_name, op, rev_after FROM file_changes WHERE run_id = ? AND id > ? ORDER BY id', this.runId, id);
+  }
+
+  lastChangeId(): number {
+    return this.db.get<{ id: number | null }>('SELECT MAX(id) AS id FROM file_changes WHERE run_id = ?', this.runId)?.id ?? 0;
+  }
+
+  /** A file's content as a recorded change left it. */
+  contentAfter(changeId: number): string {
+    return this.db.get<{ after: string }>('SELECT after FROM file_changes WHERE run_id = ? AND id = ?', this.runId, changeId)?.after ?? '';
   }
 
   changedFiles() {

@@ -70,11 +70,11 @@ In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.
 - **Questions to you.** Agents can mention Jeffrey. If the team runs out of work while a question to you is open, the run pauses as `question` instead of ending. Answering resumes it; **Resume** without answering tells them to decide.
 - **Pointing at code.** A post can carry files with line numbers (`src/app.js:40-60`). They open in a viewer at those lines, showing the file as it was when the post was made, with a button for the current version.
 - **An agent that drops out** (its provider refuses it, its cap is reached) is announced on the board once, with the reason, so nobody waits for it. Each briefing also lists what every teammate is doing.
-- **File changes** notify nobody; agents decide what to tell each other.
+- **File changes** wake nobody. An agent is told which files teammates changed, by whom, and whether it has seen the current version, in its next briefing or after its next tool calls; that costs no extra call. Its own changes and versions it has already read are left out.
 - **Scheduling.** Review duties go first, then agents with unread addressed notifications, then whoever has waited longest.
 - **Limits.** A run is bounded by elapsed time and by model calls, counting every request including local calls and retries. Reaching either **pauses** the run: raise the limit and resume, or press Stop Now to end it there. The clock does not run while paused. Every limit is adjustable; see the table below.
 - **Rate limits.** When a provider answers that it is getting too many requests (or is overloaded), every call on that connection is held for as long as the provider asks, or for a growing interval up to a minute if it does not say. Then one request goes out at a time until one succeeds. This does not use up **Retries**, but each attempt is a model call and the clock keeps running. Agents on other connections carry on. If ten minutes of waiting brings no success, if the provider asks for a longer wait than that, or if OpenAI says the account is out of credit or over a spend limit, the connection is treated as unavailable; the run pauses once no agent can make progress, and **Resume** tries again.
-- **Handoff.** An agent proposes a handoff; every other available agent reviews it once and approves or raises one concrete issue. No objection ends the run with that handoff. As soon as there is an objection the proposer is told and may replace the handoff, without waiting for slower reviewers; otherwise the team returns to work when the last verdict is in. Every new proposal gets a fresh review. Approval means the files were read: agents cannot run anything. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
+- **Handoff.** An agent proposes a handoff; every other available agent reviews it and approves or raises one concrete issue. The review lists the files the run changed, with the differences from the version the reviewer last read (a long difference is only mentioned). If an agent changes a file during the review, approvals given before that are withdrawn and those agents are asked again; an approval sent before its author heard of the change is returned. No objection ends the run with that handoff. As soon as there is an objection the proposer is told and may replace the handoff, without waiting for slower reviewers; otherwise the team returns to work when the last verdict is in. Every new proposal gets a fresh review. Approval means the files were read: agents cannot run anything. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
 - **Outcomes.** `handoff`, `idle` (everyone waiting with nothing pending), `stopped`, `limit`, `blocked` (no agent's provider could be used), and `interrupted` (the app restarted mid-run; the board, ledger and files are kept and the run stays stopped).
 
 ### Limits
@@ -227,7 +227,7 @@ npm run smoke
 
 ## What has not been verified
 
-- One real run has been made, with agents on OpenAI, Google, Anthropic, Moonshot and Meta. The changes made because of it (append-only conversations, messages during a turn, replacing a handoff under review, quick responses) have so far only been exercised with scripted stand-ins. The Anthropic stand-in checks reasoning signatures the way Anthropic documents them.
+- One real run has been made, with agents on OpenAI, Google, Anthropic, Moonshot and Meta. The changes made because of it (append-only conversations, messages during a turn, replacing a handoff under review, quick responses, file-change news and reopened approvals) have so far only been exercised with scripted stand-ins. The Anthropic stand-in checks reasoning signatures the way Anthropic documents them.
 - OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) ran about three and a half times too high in the real run; it now allows for cached input, which has not been compared with real usage yet.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
 - Rates that are tiered by prompt size are stored at the lower tier.
@@ -240,6 +240,7 @@ npm run smoke
 - Messages reach an agent during its turn, not only at the start of the next one.
 - Runs open with a round of one short post each, one agent at a time, instead of everyone starting at once.
 - A handoff can be replaced once someone objects, before every review is in.
+- A file change during a review withdraws the approvals given before it.
 - Agents can put questions to the user, which pause an otherwise finished run.
 - Limits default to 40 calls per agent and 45 minutes rather than 36 calls and 20 minutes, and reaching one pauses the run instead of ending it.
 - Connections allow several requests at once (default 3 for managed) rather than one.

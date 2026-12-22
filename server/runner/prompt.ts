@@ -1,5 +1,6 @@
 import type { ToolSchema } from '@jxburros/ai-nugget';
 import { formatFileRef, type Notification, type PostView } from '../board.js';
+import type { FileNews } from './awareness.js';
 
 export interface PromptAgent {
   name: string;
@@ -35,8 +36,8 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     '- The message board and the working folder are the only things you share with your teammates. Nobody on the team sees your plain-text replies or your reasoning.',
     "- You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.",
     '- You cannot run code, open a browser or reach the internet.',
-    '- A post wakes the agents it mentions. A reply also wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes notify nobody.',
-    '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it once. If nobody objects, the run ends with it; an objection sends the team back to work. State only what is true of the files as they are now.',
+    '- A post wakes the agents it mentions. A reply also wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes wake nobody; you are told what teammates changed when you next act.',
+    '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file changes during the review, agents who had already approved are asked again. State only what is true of the files as they are now.',
     '- If every agent is waiting and nothing is pending, the run ends.',
   ];
   if (agent.instructions.trim()) {
@@ -105,24 +106,52 @@ export interface ReviewRequest {
   proposer: string;
   body: string;
   outstanding: string[];
+  /** The agent approved this handoff, and a file changed afterwards. */
+  again: boolean;
+  /** Every file the run changed, against what this agent has seen. */
+  files: FileNews[];
+}
+
+const STANDING: Record<FileNews['standing'], string> = {
+  unread: 'you have not read it',
+  older: 'you last saw an older version',
+  current: 'you have seen this version',
+  deleted: '',
+};
+
+function fileLine(file: FileNews): string {
+  return `- ${file.path}: ${file.what}${STANDING[file.standing] ? `; ${STANDING[file.standing]}` : ''}`;
+}
+
+/** Lists changed files, with a diff under each file that carries one. */
+function fileLines(files: FileNews[]): string[] {
+  return files.flatMap((file) => (file.diff === null ? [fileLine(file)] : [`- ${file.path}: ${file.what}; changed since you last saw it:`, indent(file.diff)]));
+}
+
+function newsSection(files: FileNews[]): string[] {
+  return files.length ? ['', 'Files your teammates changed since you were last told:', ...fileLines(files)] : [];
 }
 
 function reviewSection(review: ReviewRequest): string[] {
   const lines = [
     '',
-    `HANDOFF REVIEW: ${review.proposer} proposed handoff #${review.id}. Review it against the directive and the files, then end this turn with finish_turn using "approve_handoff", or "object_to_handoff" with one concrete issue. This is your one review pass for this proposal.`,
+    `HANDOFF REVIEW: ${review.again
+      ? `a file changed after you approved handoff #${review.id} by ${review.proposer}, so your approval no longer counts. Review it again`
+      : `${review.proposer} proposed handoff #${review.id}. Review it`} against the directive and the files, then end this turn with finish_turn using "approve_handoff", or "object_to_handoff" with one concrete issue.`,
     '',
     indent(review.body),
   ];
   if (review.outstanding.length) lines.push('', '    Outstanding work listed by the proposer:', ...review.outstanding.map((item) => `    - ${item}`));
+  if (review.files.length) lines.push('', 'Files changed in this run:', ...fileLines(review.files));
   return lines;
 }
 
 /** What reached an agent in the middle of its turn. Follows the results of its latest tool calls. */
-export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null): string {
+export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null, files: FileNews[] = []): string {
   const lines = ['This arrived while you were working. Take it into account before you continue.'];
   if (note) lines.push('', note);
   if (review) lines.push(...reviewSection(review));
+  lines.push(...newsSection(files));
   for (const notification of notifications) lines.push(...formatNotification(notification));
   return lines.join('\n');
 }
@@ -131,6 +160,8 @@ export interface Briefing {
   turn: number;
   notifications: Notification[];
   recent: PostView[];
+  /** Teammates' file changes this agent has not been told about. Empty when a review lists the files. */
+  files: FileNews[];
   /** One line per teammate: working, waiting, or unable to continue. */
   team: string[];
   /** Posts that still wait for a response from this agent and are not among the notifications. */
@@ -180,6 +211,7 @@ export function briefing(input: Briefing): string {
   } else {
     lines.push('', 'No new notifications.');
   }
+  lines.push(...newsSection(input.files));
   if (input.owed.length) {
     lines.push('', 'Still waiting for your response:');
     for (const post of input.owed) lines.push('', formatPost(post));

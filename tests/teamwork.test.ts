@@ -207,6 +207,152 @@ describe('handoff review', () => {
   });
 });
 
+describe('file changes by teammates', () => {
+  const write = (file: string, content: string) => call('write_file', { path: file, content });
+  const edit = (request: FakeRequest, file: string, from: string, to: string) => call('edit_file', { path: file, base_revision: revisionIn(request, file), edits: [{ old_text: from, new_text: to }] });
+  /** The newest revision of a file among the tool results the agent holds. */
+  const revisionIn = (request: FakeRequest, file: string) => request.messages.filter((message) => message.role === 'tool')
+    .map((message) => JSON.parse(String(message.content))).filter((result) => result.path === file && result.revision).at(-1).revision;
+  const last = (request: FakeRequest) => said(request).at(-1)!;
+  const reviewsOf = (request: FakeRequest) => said(request).filter((text) => text.includes('HANDOFF REVIEW'));
+
+  it('are told to an agent when it next acts, once, without waking anyone', async () => {
+    const bo: string[][] = [];
+    h = await harness({ brain: script({
+      Ada: [{ toolCalls: [write('app.js', 'one\n')] }, { delayMs: 400, toolCalls: [finish('wait')] }],
+      Bo: [
+        { delayMs: 200, toolCalls: [call('list_files')] },
+        (request) => { bo.push(said(request)); return { toolCalls: [call('list_files')] }; },
+        (request) => { bo.push(said(request)); return { toolCalls: [finish('wait')] }; },
+      ],
+      Cy: [{ toolCalls: [finish('wait')] }],
+    }) });
+    const ended = await runEnded(h, await start(['Ada', 'Bo', 'Cy']));
+    expect(bo[0]!.at(-1)).toContain('- app.js: created by Ada; you have not read it');
+    expect(bo[1]!.join('\n').split('- app.js: created by Ada')).toHaveLength(2);
+    expect(ended.agents.find((agent: any) => agent.name === 'Cy').turns).toBe(1);
+  });
+
+  it('are not reported to the author or to someone who has already read the new version', async () => {
+    const seen: string[] = [];
+    h = await harness({ brain: script({
+      Ada: [{ toolCalls: [write('app.js', 'one\n')] }, (request) => { seen.push(...said(request)); return { delayMs: 300, toolCalls: [finish('wait')] }; }],
+      Bo: [{ delayMs: 200, toolCalls: [call('read_file', { path: 'app.js' })] }, (request) => { seen.push(...said(request)); return { toolCalls: [finish('wait')] }; }],
+    }) });
+    await runEnded(h, await start(['Ada', 'Bo']));
+    expect(seen.join('\n')).not.toContain('app.js');
+  });
+
+  it('withdraw approvals given before them, and show the reviewer the difference', async () => {
+    let again = '';
+    h = await harness({ brain: (request) => {
+      const name = agentName(request);
+      const done = callsMade(request);
+      if (name === 'Ada') return { toolCalls: done.length ? [finish('wait')] : [write('app.js', 'one\ntwo\n'), finish('propose_handoff', { handoff: 'It is done.' })] };
+      const reviews = reviewsOf(request);
+      if (!reviews.length) return { delayMs: 100, toolCalls: [finish('wait')] };
+      if (name === 'Bo') {
+        if (reviews.length > 1) { again = last(request); return { toolCalls: [finish('approve_handoff')] }; }
+        return { toolCalls: [done.includes('read_file') ? finish('approve_handoff') : call('read_file', { path: 'app.js' })] };
+      }
+      // Cy reads the file, and changes it after Bo has approved.
+      if (!done.includes('read_file')) return { toolCalls: [call('read_file', { path: 'app.js' })] };
+      return { delayMs: 500, toolCalls: [edit(request, 'app.js', 'two', 'three'), finish('approve_handoff')] };
+    } });
+    const ended = await runEnded(h, await start(['Ada', 'Bo', 'Cy']));
+    expect(ended.run.outcome).toBe('handoff');
+    expect(ended.handoffs).toHaveLength(1);
+    expect(ended.handoffs[0].reviews.map((review: any) => [review.name, review.verdict])).toEqual([['Cy', 'approve'], ['Bo', 'approve']]);
+    expect(again).toContain('a file changed after you approved handoff #1 by Ada, so your approval no longer counts');
+    expect(again).toMatch(/app\.js: created by Ada, edited by Cy; changed since you last saw it:/);
+    expect(again).toContain('-two');
+    expect(again).toContain('+three');
+    expect(ended.posts.filter((post: any) => post.kind === 'system' && /Cy changed app\.js while handoff #1 was under review\. Asked to review it again: Bo\./.test(post.body))).toHaveLength(1);
+  });
+
+  it('are not reopened by a write that changes nothing', async () => {
+    h = await harness({ brain: (request) => {
+      const name = agentName(request);
+      const done = callsMade(request);
+      if (name === 'Ada') return { toolCalls: done.length ? [finish('wait')] : [write('app.js', 'one\n'), finish('propose_handoff', { handoff: 'It is done.' })] };
+      if (!reviewsOf(request).length) return { delayMs: 100, toolCalls: [finish('wait')] };
+      if (name === 'Bo') return { toolCalls: [finish('approve_handoff')] };
+      if (!done.includes('read_file')) return { toolCalls: [call('read_file', { path: 'app.js' })] };
+      return { delayMs: 400, toolCalls: [call('write_file', { path: 'app.js', content: 'one\n', base_revision: revisionIn(request, 'app.js') }), finish('approve_handoff')] };
+    } });
+    const ended = await runEnded(h, await start(['Ada', 'Bo', 'Cy']));
+    expect(ended.handoffs[0].reviews.map((review: any) => review.name)).toEqual(['Bo', 'Cy']);
+    expect(ended.posts.some((post: any) => /was under review/.test(post.body))).toBe(false);
+  });
+
+  it('send back an approval written before the reviewer heard of them', async () => {
+    let returned = '';
+    let shown = '';
+    h = await harness({ brain: (request) => {
+      const name = agentName(request);
+      const done = callsMade(request);
+      if (name === 'Ada') return { toolCalls: done.length ? [finish('wait')] : [write('app.js', 'one\n'), finish('propose_handoff', { handoff: 'It is done.' })] };
+      if (!reviewsOf(request).length) return { delayMs: 100, toolCalls: [finish('wait')] };
+      if (!done.includes('read_file')) return { toolCalls: [call('read_file', { path: 'app.js' })] };
+      if (name === 'Cy') return { delayMs: 200, toolCalls: [edit(request, 'app.js', 'one', 'two'), finish('approve_handoff')] };
+      // Bo is slow: its approval leaves after Cy's change has landed.
+      if (done.filter((entry) => entry === 'finish_turn').length > 1) {
+        returned = String(request.messages.filter((message) => message.role === 'tool').at(-1)!.content);
+        shown = last(request);
+        return { toolCalls: [finish('approve_handoff')] };
+      }
+      return { delayMs: 700, toolCalls: [finish('approve_handoff')] };
+    } });
+    const ended = await runEnded(h, await start(['Ada', 'Bo', 'Cy']));
+    expect(ended.run.outcome).toBe('handoff');
+    expect(returned).toContain('a teammate changed a file while you were reviewing');
+    expect(shown).toContain('+two');
+    expect(ended.handoffs[0].reviews.map((review: any) => [review.name, review.verdict])).toEqual([['Cy', 'approve'], ['Bo', 'approve']]);
+  });
+
+  it('hold a handoff once when one landed while it was being written', async () => {
+    const results: string[] = [];
+    let update = '';
+    h = await harness({ brain: (request) => {
+      const name = agentName(request);
+      const done = callsMade(request);
+      if (name === 'Bo') {
+        if (reviewsOf(request).length) return { toolCalls: [finish('approve_handoff')] };
+        return { delayMs: 150, toolCalls: done.length ? [finish('wait')] : [write('styles.css', 'a {}\n'), finish('wait')] };
+      }
+      if (!done.length) return { delayMs: 500, toolCalls: [finish('propose_handoff', { handoff: 'First text.' })] };
+      if (done.length === 1) {
+        results.push(String(request.messages.filter((message) => message.role === 'tool').at(-1)!.content));
+        update = last(request);
+        return { toolCalls: [finish('propose_handoff', { handoff: 'Corrected text.' })] };
+      }
+      return { toolCalls: [finish('wait')] };
+    } });
+    const ended = await runEnded(h, await start(['Ada', 'Bo']));
+    expect(results[0]).toContain('file changes arrived while you were writing this');
+    expect(update).toContain('- styles.css: created by Bo; you have not read it');
+    expect(ended.handoffs.map((handoff: any) => handoff.body)).toEqual(['Corrected text.']);
+  });
+
+  it('replaces a very long diff with a plain notice', async () => {
+    let again = '';
+    const long = (word: string) => Array.from({ length: 900 }, (_, i) => `${word} ${i}`).join('\n');
+    h = await harness({ brain: (request) => {
+      const name = agentName(request);
+      const done = callsMade(request);
+      if (name === 'Ada') return { toolCalls: done.length ? [finish('wait')] : [write('app.js', long('old')), finish('propose_handoff', { handoff: 'It is done.' })] };
+      const reviews = reviewsOf(request);
+      if (!reviews.length) return { delayMs: 100, toolCalls: [finish('wait')] };
+      if (!done.includes('read_file')) return { toolCalls: [call('read_file', { path: 'app.js' })] };
+      if (name === 'Bo') { if (reviews.length > 1) again = last(request); return { toolCalls: [finish('approve_handoff')] }; }
+      return { delayMs: 500, toolCalls: [call('write_file', { path: 'app.js', content: long('new'), base_revision: revisionIn(request, 'app.js') }), finish('approve_handoff')] };
+    } });
+    await runEnded(h, await start(['Ada', 'Bo', 'Cy']));
+    expect(again).toContain('app.js: created by Ada, edited by Cy; you last saw an older version');
+    expect(again).not.toContain('+new');
+  });
+});
+
 describe('quick responses', () => {
   it('records acknowledgements and answers, and wakes the asker for answers', async () => {
     let told = false;

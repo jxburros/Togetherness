@@ -10,6 +10,7 @@ import { InputError } from '../providers.js';
 import { meteredFetch } from '../meter.js';
 import { estimateRequestTokens, type Ledger } from '../usage.js';
 import { BoundaryError, ConflictError, FileError, Workspace } from '../workspace.js';
+import { FileAwareness } from './awareness.js';
 import { mergeLimits, type Limits } from './limits.js';
 import { briefing, midTurnUpdate, systemPrompt, type OpeningView, type ReviewRequest } from './prompt.js';
 import { TOOL_SCHEMAS, checkArguments } from './tools.js';
@@ -38,6 +39,8 @@ interface Turn {
   held: boolean;
   fenced: boolean;
   reviewing: number | null;
+  /** An approval was sent back because a file had changed; that is not a failure to review. */
+  approvalReturned: boolean;
   steps: number;
   nudges: number;
   finished: { action: string; note?: string } | null;
@@ -69,6 +72,8 @@ interface AgentRt extends AgentSeed {
   askReasoning: boolean;
   /** The team has been told this agent cannot continue. */
   announcedDown: boolean;
+  /** Which file versions it has seen and which changes it has been told about. */
+  files: FileAwareness;
 }
 
 interface Review {
@@ -76,6 +81,8 @@ interface Review {
   proposerId: string;
   pending: Set<string>;
   verdicts: Array<{ agentId: string; name: string; verdict: 'approve' | 'object' | 'abstain'; issue?: string }>;
+  /** Agents whose approval was withdrawn because a file changed after it. */
+  reopened: Set<string>;
 }
 
 /**
@@ -211,6 +218,7 @@ export class RunController {
     /** Agent ids in the order of their first posts, 'random', or null to start everyone at once. */
     postingOrder: string[] | 'random' | null = null,
   ) {
+    this.workspace = new Workspace(db, id, folder);
     this.agents = seeds.map((seed) => {
       const row = this.providers.row(seed.connectionId);
       return {
@@ -237,10 +245,10 @@ export class RunController {
         compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
         askReasoning: true,
         announcedDown: false,
+        files: new FileAwareness(this.workspace, seed.id),
       };
     });
     this.board = new Board(db, hub, id, this.agents.map((agent) => ({ id: agent.id, name: agent.name })));
-    this.workspace = new Workspace(db, id, folder);
     this.board.revisionOf = (file) => {
       try { return this.workspace.read(file).revision; } catch { return null; }
     };
@@ -874,7 +882,14 @@ export class RunController {
     const row = this.db.get<{ id: number; proposer_name: string; body: string; outstanding: string }>('SELECT * FROM handoffs WHERE id = ?', this.review.handoffId);
     if (!row) return null;
     turn.reviewing = row.id;
-    return { id: row.id, proposer: row.proposer_name, body: row.body, outstanding: parseJson<string[]>(row.outstanding, []) };
+    return {
+      id: row.id,
+      proposer: row.proposer_name,
+      body: row.body,
+      outstanding: parseJson<string[]>(row.outstanding, []),
+      again: this.review.reopened.has(agent.id),
+      files: agent.files.takeReviewView(),
+    };
   }
 
   /** Hand over what arrived since the agent's last request, without waiting for its next turn. Costs no extra call. */
@@ -884,8 +899,11 @@ export class RunController {
     const notifications = this.board.takeNotifications(agent.id);
     const note = agent.note;
     agent.note = null;
-    if (!review && !notifications.length && !note) return;
-    this.tell(agent, 'update', midTurnUpdate(notifications, review, note));
+    // A reviewer needs to see what changed, not only that it did.
+    const reviewing = !!this.review && turn.reviewing === this.review.handoffId;
+    const files = review || !agent.files.hasNews() ? [] : reviewing ? agent.files.takeReviewView(true) : agent.files.takeNews();
+    if (!review && !notifications.length && !note && !files.length) return;
+    this.tell(agent, 'update', midTurnUpdate(notifications, review, note, files));
     if (!review && !notifications.length) return;
     this.log(agent, 'turn', `${agent.name} was shown ${[review ? `handoff #${review.id} to review` : '', notifications.length ? `${notifications.length} new notification${notifications.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')} mid-turn.`);
   }
@@ -893,7 +911,7 @@ export class RunController {
   // ---- turns -----------------------------------------------------------
 
   private startTurn(agent: AgentRt): void {
-    const turn: Turn = { startedAt: Date.now(), held: false, fenced: false, reviewing: null, steps: 0, nudges: 0, finished: null };
+    const turn: Turn = { startedAt: Date.now(), held: false, fenced: false, reviewing: null, approvalReturned: false, steps: 0, nudges: 0, finished: null };
     agent.inTurn = true;
     agent.wantsTurn = false;
     agent.turn = turn;
@@ -939,6 +957,7 @@ export class RunController {
       turn: agent.turns,
       notifications,
       recent,
+      files: review ? [] : agent.files.takeNews(),
       // Who is working or waiting would give away the posting order.
       team: this.opening ? [] : this.teamStatus(agent),
       owed: this.board.owedBy(agent.id).filter((post) => !notified.has(post.id)),
@@ -1021,7 +1040,7 @@ export class RunController {
     const finished = turn.finished ?? { action: 'continue', note: 'Used all the model calls allowed in one turn.' };
     const verdictGiven = finished.action === 'approve_handoff' || finished.action === 'object_to_handoff';
     if (turn.reviewing !== null && this.review?.handoffId === turn.reviewing && agent.reviewDuty === turn.reviewing && !verdictGiven) {
-      agent.reviewAttempts += 1;
+      if (!turn.approvalReturned) agent.reviewAttempts += 1;
       if (agent.reviewAttempts >= 2) {
         this.recordVerdict(agent, agent.id, 'abstain', 'Did not give a verdict in two review turns.');
         agent.wantsTurn = this.board.hasUnread(agent.id);
@@ -1238,21 +1257,26 @@ export class RunController {
         case 'read_file': {
           const file = this.workspace.read(args.path);
           this.log(agent, 'tool', `${agent.name} read ${file.path}.`, { path: file.path, revision: file.revision });
+          agent.files.saw(file.path);
           return { ok: true, path: file.path, revision: file.revision, content: file.content };
         }
         case 'write_file': {
           const result = this.workspace.write(author, args.path, args.content, args.base_revision);
           this.log(agent, 'file', result.unchanged ? `${agent.name} wrote ${result.path} (no change).` : `${agent.name} ${result.created ? 'created' : 'updated'} ${result.path} (${result.bytes} bytes).`, { path: result.path, revision: result.revision });
+          this.fileTouched(agent, result.path, result.unchanged);
           return { ok: true, path: result.path, revision: result.revision, created: result.created, unchanged: result.unchanged };
         }
         case 'edit_file': {
           const result = this.workspace.edit(author, args.path, args.base_revision, args.edits);
           this.log(agent, 'file', result.unchanged ? `${agent.name} edited ${result.path} (no change).` : `${agent.name} edited ${result.path} (${result.bytes} bytes).`, { path: result.path, revision: result.revision });
+          this.fileTouched(agent, result.path, result.unchanged);
           return { ok: true, path: result.path, revision: result.revision, unchanged: result.unchanged };
         }
         case 'delete_file': {
           const result = this.workspace.delete(author, args.path, args.base_revision);
           this.log(agent, 'file', `${agent.name} deleted ${result.path}.`, { path: result.path });
+          agent.files.forget(result.path);
+          this.reopenApprovals(agent, result.path);
           return { ok: true, path: result.path, deleted: true };
         }
         case 'post_message':
@@ -1294,6 +1318,11 @@ export class RunController {
       if (turn.reviewing !== this.review.handoffId) return { ok: false, error: `Handoff #${this.review.handoffId} is the one under review now and you have not been shown it yet. It will be shown to you; give your verdict then.` };
       const issue = typeof args.issue === 'string' ? args.issue.trim() : '';
       if (action === 'object_to_handoff' && !issue) return { ok: false, error: 'An objection needs a concrete issue in "issue".' };
+      // Nor on files that changed without the reviewer hearing of it. An objection settles the outcome, so then it no longer matters.
+      if (action === 'approve_handoff' && agent.files.hasNews() && !this.review.verdicts.some((entry) => entry.verdict === 'object')) {
+        turn.approvalReturned = true;
+        return { ok: false, error: 'Not recorded: a teammate changed a file while you were reviewing. You will be shown the change; then give your verdict.' };
+      }
       this.recordVerdict(agent, agent.id, action === 'approve_handoff' ? 'approve' : 'object', issue || undefined);
       turn.finished = { action, note: note ?? (issue ? issue.slice(0, 300) : undefined) };
       return { ok: true };
@@ -1310,9 +1339,9 @@ export class RunController {
         if (!objected) return { ok: false, error: `Handoff #${replaces.handoffId} is under review and nobody has objected so far. Wait for its outcome.` };
         if (proposer !== agent && !proposer?.blocked) return { ok: false, error: `Handoff #${replaces.handoffId} has an objection; ${proposer?.name ?? 'its proposer'} can replace it. Tell them what to change.` };
       }
-      if (!turn.held && turn.steps < this.limits.turnSteps && this.board.hasUnread(agent.id)) {
+      if (!turn.held && turn.steps < this.limits.turnSteps && (this.board.hasUnread(agent.id) || agent.files.hasNews())) {
         turn.held = true;
-        return { ok: false, error: 'New messages arrived while you were writing this. Read them below, then propose the handoff again, corrected if needed.' };
+        return { ok: false, error: 'New messages or file changes arrived while you were writing this. Read them below, then propose the handoff again, corrected if needed.' };
       }
       const body = typeof args.handoff === 'string' ? args.handoff.trim() : '';
       if (!body) return { ok: false, error: 'propose_handoff needs the handoff text in "handoff".' };
@@ -1341,7 +1370,7 @@ export class RunController {
       'INSERT INTO handoffs (run_id, proposer_id, proposer_name, body, outstanding, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       this.id, proposer.id, proposer.name, body, JSON.stringify(outstanding), 'in_review', Date.now(),
     ).lastInsertRowid;
-    this.review = { handoffId, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [] };
+    this.review = { handoffId, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [], reopened: new Set() };
     for (const agent of reviewers) {
       agent.reviewDuty = handoffId;
       agent.reviewAttempts = 0;
@@ -1350,6 +1379,38 @@ export class RunController {
     const who = reviewers.length ? `Under review by ${reviewers.map((agent) => agent.name).join(', ')}.` : 'No other agent is available to review it.';
     this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `${proposer.name} proposed handoff #${handoffId}${replaces ? `, replacing #${replaces.handoffId}` : ''}. ${who}` }, 'system', { handoffId });
     this.log(proposer, 'handoff', `${proposer.name} proposed handoff #${handoffId}. ${who}`);
+  }
+
+  /** An agent wrote a file: it knows that version, and a review in progress has to take the change into account. */
+  private fileTouched(agent: AgentRt, path: string, unchanged: boolean): void {
+    agent.files.saw(path);
+    if (!unchanged) this.reopenApprovals(agent, path);
+  }
+
+  /**
+   * An approval covers the files as they were when it was given. When one
+   * changes during the review, everyone who had approved is asked again, except
+   * the author of the change. Once somebody has objected the handoff cannot be
+   * accepted as it is, so nothing is reopened.
+   */
+  private reopenApprovals(author: AgentRt, path: string): void {
+    const review = this.review;
+    if (!review || review.verdicts.some((entry) => entry.verdict === 'object')) return;
+    const stale = this.agents.filter((agent) => agent !== author && review.verdicts.some((entry) => entry.agentId === agent.id && entry.verdict === 'approve'));
+    if (!stale.length) return;
+    review.verdicts = review.verdicts.filter((entry) => !stale.some((agent) => agent.id === entry.agentId));
+    for (const agent of stale) {
+      review.pending.add(agent.id);
+      review.reopened.add(agent.id);
+      agent.reviewDuty = review.handoffId;
+      agent.reviewAttempts = 0;
+      if (!agent.inTurn) agent.wantsTurn = true;
+    }
+    this.db.run('UPDATE handoffs SET reviews = ? WHERE id = ?', JSON.stringify(review.verdicts), review.handoffId);
+    const text = `${author.name} changed ${path} while handoff #${review.handoffId} was under review. Asked to review it again: ${this.namesOf(stale)}.`;
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: text }, 'system');
+    this.log(author, 'handoff', text);
+    this.schedulePump();
   }
 
   private recordVerdict(agent: AgentRt | null, agentId: string, verdict: 'approve' | 'object' | 'abstain', issue?: string): void {
@@ -1447,6 +1508,7 @@ export class RunController {
     ];
     agent.turnStarts = [1];
     this.forgetSigned(agent);
+    agent.files.forgetAll();
   }
 
   // ---- persistence and views --------------------------------------------
