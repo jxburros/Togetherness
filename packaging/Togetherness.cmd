@@ -1,5 +1,6 @@
 @echo off
 title Togetherness
+rem Starts the app in the background and opens it in the browser. This window closes by itself.
 rem The Windows installer brings its own Node.js; the zip uses the one on this computer.
 set "TOGETHERNESS_NODE=%~dp0runtime\node.exe"
 if exist "%TOGETHERNESS_NODE%" goto run
@@ -12,5 +13,5 @@ if errorlevel 1 (
   exit /b 1
 )
 :run
-"%TOGETHERNESS_NODE%" "%~dp0launcher.mjs"
+"%TOGETHERNESS_NODE%" "%~dp0launcher.mjs" --background
 if errorlevel 1 pause

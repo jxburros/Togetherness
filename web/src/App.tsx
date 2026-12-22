@@ -1,5 +1,5 @@
 import { Agents } from './Agents';
-import { api, dateTime, useHashRoute, useLive } from './api';
+import { api, dateTime, useConnected, useHashRoute, useLive } from './api';
 import { NewRun } from './NewRun';
 import { Providers } from './Providers';
 import { Run } from './Run';
@@ -15,6 +15,7 @@ export function App() {
   const [route, go] = useHashRoute();
   const runs = useLive<RunList>('/runs', ['runs']);
   const updates = useUpdates();
+  const connected = useConnected();
   const active = runs.data?.activeRunId ?? null;
   const latest = runs.data?.runs[0]?.id ?? null;
   const runTarget = active ?? latest;
@@ -56,7 +57,12 @@ export function App() {
           ))}
         </nav>
       </header>
-      <main>{page}</main>
+      <main>
+        {connected || updates?.phase === 'restarting' ? null : (
+          <div className="notice warn" role="status">Togetherness is not running. Start it again the way you did before, such as from the Start menu; this page then reconnects by itself. Everything you saved is still there.</div>
+        )}
+        {page}
+      </main>
       {updates ? <footer className="foot small"><a href="#/settings">Version {updates.current}{updateReady ? `, ${updateReady} available` : ''}</a></footer> : null}
     </div>
   );

@@ -85,6 +85,8 @@ nav { display: flex; gap: .2rem 1.5rem; flex-wrap: wrap; }
 .foot { max-width: 1360px; margin: 0 auto; padding: 0 2.2rem 2rem; }
 .foot a { color: var(--muted); }
 .update-checks { margin-top: 2rem; }
+.your-data { margin-bottom: 2.6rem; }
+.your-data .btn { margin-top: .5rem; }
 .row + h2, .notice + h2 { margin-top: 1.6rem; }
 main { max-width: 1360px; margin: 0 auto; padding: .8rem 2.2rem 3.5rem; }
 

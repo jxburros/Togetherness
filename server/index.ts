@@ -49,6 +49,8 @@ try {
       failedVersion: process.env.TOGETHERNESS_FAILED_UPDATE || null,
       restart: () => shutdown(RESTART),
     },
+    quit: () => shutdown(),
+    background: process.env.TOGETHERNESS_BACKGROUND === '1',
   });
 } catch (error) {
   if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;

@@ -68,17 +68,31 @@ const launcher = spawn(node, [path.join(install, 'launcher.mjs')], { env, stdio:
 let gone = false;
 launcher.on('exit', () => { gone = true; });
 
-const call = async (method, route) => {
-  const response = await fetch(`http://127.0.0.1:${port}${route}`, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : '{}' });
+const call = async (method, route, body = {}) => {
+  const response = await fetch(`http://127.0.0.1:${port}${route}`, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body) });
   if (!response.ok) throw new Error(`${route}: ${response.status} ${await response.text()}`);
   return response;
 };
 const status = async () => (await call('GET', '/api/updates')).json();
+const connections = async () => (await (await call('GET', '/api/connections')).json()).map((connection) => connection.name).join(' ');
+const startInBackground = () => new Promise((resolve) => (installer ? startFromMenu() : spawn(node, [path.join(install, 'launcher.mjs'), '--background'], { env, stdio: 'inherit' })).on('exit', resolve));
 async function until(label, check) {
   for (let i = 0; i < 300; i += 1) {
     if (gone) throw new Error(`The launcher ended while waiting for ${label}`);
     const value = await status().then(check).catch(() => false);
     if (value) { console.log(`ok: ${label}`); return; }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+async function untilStopped(label) {
+  for (let i = 0; i < 100; i += 1) {
+    if (!await status().then(() => true, () => false)) {
+      // The launcher and Node.js itself take a moment longer.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      console.log(`ok: ${label}`);
+      return;
+    }
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   throw new Error(`Timed out waiting for ${label}`);
@@ -116,12 +130,27 @@ try {
   expect('starting it twice is harmless', await new Promise((resolve) => second.on('exit', resolve)), 0);
   expect('the first one is still up', (await status()).current, '99.0.0');
 
+  // Without a window: it outlives whatever started it, and what was saved is there the next time.
+  await stop();
+  expect('it starts in the background', await startInBackground(), 0);
+  expect('it is up as soon as that returns', (await (await call('GET', '/api/meta')).json()).background, true);
+  await call('POST', '/api/connections', { name: 'Kept', provider: 'custom', baseUrl: 'http://127.0.0.1:9/v1', capNoMore: 1, capStop: 2 });
+  await call('POST', '/api/quit');
+  await untilStopped('it quits');
+  expect('it starts again', await startInBackground(), 0);
+  expect('what was saved is still there', await connections(), 'Kept');
+
   if (installer) {
     expect('it is in the Start menu', fs.existsSync(shortcut), true);
     expect('the installer leaves a running app alone', runSetup(setup, `/D=${install}`), 2);
     expect('it still runs', (await status()).current, '99.0.0');
-    await stop();
+    await call('POST', '/api/quit');
+    await untilStopped('it quits for the installer');
     expect('installing again', runSetup(setup, `/D=${install}`), 0);
+    expect('it starts after installing again', await startInBackground(), 0);
+    expect('what was saved survives that too', await connections(), 'Kept');
+    await call('POST', '/api/quit');
+    await untilStopped('it quits for the uninstaller');
     expect('it replaces every version', versions(), version);
     expect('uninstalling', runSetup(path.join(install, 'uninstall.exe'), `_?=${install}`), 0);
     // Run this way the uninstaller stays in place, so it cannot delete itself.
@@ -130,6 +159,7 @@ try {
     expect('the data is kept', fs.readdirSync(path.join(temp, 'data')).length > 0, true);
   }
 } finally {
+  await call('POST', '/api/quit').then(() => untilStopped('stopped'), () => undefined);
   await stop();
   try { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (error) { console.warn(`Could not remove ${temp}: ${error.message}`); }
 }

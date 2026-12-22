@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 export async function api<T = any>(method: string, route: string, body?: unknown): Promise<T> {
   const response = await fetch(`/api${route}`, {
@@ -16,6 +16,13 @@ export async function api<T = any>(method: string, route: string, body?: unknown
 type Listener = (topics: string[]) => void;
 const listeners = new Set<Listener>();
 let source: EventSource | null = null;
+let connected = true;
+const connectionListeners = new Set<() => void>();
+function setConnected(next: boolean): void {
+  if (connected === next) return;
+  connected = next;
+  for (const listener of connectionListeners) listener();
+}
 
 function ensureStream(): void {
   if (source) return;
@@ -27,7 +34,25 @@ function ensureStream(): void {
     } catch { /* ignore malformed events */ }
   };
   // After a reconnect anything may have changed.
-  source.onopen = () => { for (const listener of listeners) listener(['*']); };
+  source.onopen = () => {
+    setConnected(true);
+    for (const listener of listeners) listener(['*']);
+  };
+  source.onerror = () => {
+    setConnected(false);
+    // The browser retries by itself unless it has given up.
+    if (source?.readyState !== EventSource.CLOSED) return;
+    source = null;
+    setTimeout(ensureStream, 3000);
+  };
+}
+
+/** False while the app does not answer, for example because it was quit. */
+export function useConnected(): boolean {
+  return useSyncExternalStore((listener) => {
+    connectionListeners.add(listener);
+    return () => { connectionListeners.delete(listener); };
+  }, () => connected);
 }
 
 /** Load a resource and keep it fresh: refetch whenever one of `topics` is reported changed. */

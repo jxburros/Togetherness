@@ -48,7 +48,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
       FileClose $0
       ${ExitDo}
     ${EndIf}
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Togetherness is running. Close its window, then choose Retry." /SD IDCANCEL IDRETRY +3
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Togetherness is running. Choose Quit on its Settings page (or close its window, if it has one), then choose Retry. Your data is kept." /SD IDCANCEL IDRETRY +3
     SetErrorLevel 2
     Quit
   ${Loop}
@@ -78,7 +78,7 @@ Section
   File /r "${STAGE}/*"
   File "/oname=icon.ico" "${ICON}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\Togetherness.lnk" "$INSTDIR\Togetherness.cmd" "" "$INSTDIR\icon.ico"
+  CreateShortcut "$SMPROGRAMS\Togetherness.lnk" "$INSTDIR\Togetherness.cmd" "" "$INSTDIR\icon.ico" 0 SW_SHOWMINIMIZED
   ; No DisplayVersion: in-app updates would leave it out of date.
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Togetherness"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\icon.ico"
@@ -100,6 +100,8 @@ Section "Uninstall"
   Delete "$INSTDIR\Togetherness.cmd"
   Delete "$INSTDIR\current.json"
   Delete "$INSTDIR\current.json.new"
+  Delete "$INSTDIR\togetherness.log"
+  Delete "$INSTDIR\start-error.txt"
   Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

@@ -8,12 +8,12 @@ Ideas for later versions are in [FUTURE-IDEAS.md](FUTURE-IDEAS.md).
 
 ## Install it
 
-**Windows** (64-bit, 10 or newer): download `Togetherness-Setup-<version>.exe` from the [latest release](https://github.com/jxburros/Togetherness/releases/latest) and run it. It installs for your user only, needs no administrator rights, and brings its own Node.js. Start the app from the Start menu; your browser opens on it. Close its window to stop it. The installer is not code-signed, so Windows may show "Windows protected your PC"; **More info → Run anyway** continues.
+**Windows** (64-bit, 10 or newer): download `Togetherness-Setup-<version>.exe` from the [latest release](https://github.com/jxburros/Togetherness/releases/latest) and run it. It installs for your user only, needs no administrator rights, and brings its own Node.js. Start the app from the Start menu; your browser opens on it. It has no window of its own and keeps running when you close the browser; open it from the Start menu to come back to it, and stop it with **Quit Togetherness** in **Settings**. What you set up is saved as you go and is there the next time. The installer is not code-signed, so Windows may show "Windows protected your PC"; **More info → Run anyway** continues.
 
 **Linux, or Windows without installing:** this needs [Node.js](https://nodejs.org) 22.13 or newer.
 
 1. Download `Togetherness-<version>.zip` from the same page and unpack it somewhere you can write to, not under `Program Files`.
-2. On Windows, double-click `Togetherness.cmd`. Elsewhere, run `node launcher.mjs` in that folder. Your browser opens on the app; close the window or press Ctrl+C to stop it.
+2. On Windows, double-click `Togetherness.cmd`. It runs in the background, as above. Elsewhere, run `node launcher.mjs` in that folder; your browser opens on the app, and closing the terminal or pressing Ctrl+C stops it. Add `--background` to have it keep running without the terminal.
 
 Uninstalling from Windows' **Installed apps** removes the program and keeps your data.
 
@@ -23,7 +23,7 @@ The app asks GitHub for its latest release when it starts and once a day after t
 
 The checksum shows that the download is the file on the release, not who made it: anyone who can publish a release in this repository can ship an update. Your connections, agents and runs are stored elsewhere and are not touched; see [Where things live](#where-things-live).
 
-Updates replace the app, not the Node.js that the Windows installer brought. To renew that as well, run a newer installer over the old one.
+Updates replace the app, not the Node.js that the Windows installer brought. To renew that as well, run a newer installer over the old one. The same goes for the part that starts the app: a copy from before 0.5.0 keeps its black window, and stops when that is closed, until you run a newer installer once.
 
 A copy run from source, as below, says when a new version is out but never changes itself.
 
