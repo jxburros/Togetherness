@@ -16,7 +16,8 @@ import { Ledger } from './usage.js';
 
 export interface AppOptions {
   dataDir?: string;
-  port?: number;
+  /** One port, or several to try in order. */
+  port?: number | number[];
   /** Folder with the built web UI, when there is one. */
   webDir?: string | null;
   /** Extra origins allowed to call the API (the Vite dev server). */
@@ -307,14 +308,27 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }
 
   const server = http.createServer(app);
-  const port = await new Promise<number>((resolve, reject) => {
+  const listen = (wanted: number) => new Promise<number>((resolve, reject) => {
     server.once('error', reject);
     // Loopback only: the app is never reachable from another machine.
-    server.listen(options.port ?? 0, '127.0.0.1', () => {
+    server.listen(wanted, '127.0.0.1', () => {
+      server.off('error', reject);
       const address = server.address();
       resolve(typeof address === 'object' && address ? address.port : 0);
     });
   });
+  const wanted = [options.port ?? 0].flat();
+  let port = 0;
+  for (const [index, candidate] of wanted.entries()) {
+    try {
+      port = await listen(candidate);
+      break;
+    } catch (error) {
+      // EACCES: Windows sets some ranges of ports aside for itself.
+      const taken = ['EADDRINUSE', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '');
+      if (!taken || index === wanted.length - 1) throw error;
+    }
+  }
 
   return {
     port,

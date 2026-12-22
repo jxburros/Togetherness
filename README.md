@@ -23,7 +23,7 @@ The app asks GitHub for its latest release when it starts and once a day after t
 
 The checksum shows that the download is the file on the release, not who made it: anyone who can publish a release in this repository can ship an update. Your connections, agents and runs are stored elsewhere and are not touched; see [Where things live](#where-things-live).
 
-Updates replace the app, not the Node.js that the Windows installer brought. To renew that as well, run a newer installer over the old one. The same goes for the part that starts the app: a copy from before 0.5.0 keeps its black window, and stops when that is closed, until you run a newer installer once.
+Updates replace the app, not the Node.js that the Windows installer brought. To renew that as well, run a newer installer over the old one.
 
 A copy run from source, as below, says when a new version is out but never changes itself.
 
@@ -41,7 +41,7 @@ npm run build
 npm start
 ```
 
-Then open http://127.0.0.1:4317. Set `TOGETHERNESS_PORT` to use another port.
+Then open the address it prints, normally http://127.0.0.1:47317. If that port is taken the app picks a free one and keeps using it; set `TOGETHERNESS_PORT` to insist on one.
 
 ### The first experiment
 

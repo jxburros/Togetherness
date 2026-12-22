@@ -9,6 +9,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -62,7 +63,7 @@ const real = globalThis.fetch;
 globalThis.fetch = async (url, init) => String(url).startsWith('http://127.0.0.1') ? real(url, init) : new Response(fs.readFileSync(temp + '/' + (String(url).startsWith('https://api.github.com/') ? 'release.json' : String(url).split('/').at(-1))));
 `);
 
-const port = 20_000 + Math.floor(Math.random() * 20_000);
+let port = 20_000 + Math.floor(Math.random() * 20_000);
 const env = { ...process.env, TOGETHERNESS_DATA_DIR: path.join(temp, 'data'), TOGETHERNESS_PORT: String(port), TOGETHERNESS_NO_OPEN: '1', NODE_OPTIONS: `--import=${pathToFileURL(stub).href}` };
 const launcher = spawn(node, [path.join(install, 'launcher.mjs')], { env, stdio: 'inherit' });
 let gone = false;
@@ -139,6 +140,22 @@ try {
   await untilStopped('it quits');
   expect('it starts again', await startInBackground(), 0);
   expect('what was saved is still there', await connections(), 'Kept');
+
+  // Another program on the port, one that says yes to everything as many development servers do.
+  await call('POST', '/api/quit');
+  await untilStopped('it quits again');
+  const squatter = http.createServer((_request, response) => response.end('<html></html>'));
+  await new Promise((resolve) => squatter.listen(port, '127.0.0.1', resolve));
+  const taken = port;
+  delete env.TOGETHERNESS_PORT;
+  const readPort = () => Number(fs.readFileSync(path.join(temp, 'data', 'port'), 'utf8'));
+  // Twice at once, like an impatient double click.
+  expect('it starts when its port is taken', (await Promise.all([startInBackground(), startInBackground()])).join(' '), '0 0');
+  port = readPort();
+  expect('it moved to another port', port !== taken, true);
+  expect('with everything still there', await connections(), 'Kept');
+  squatter.closeAllConnections();
+  await new Promise((resolve) => squatter.close(resolve));
 
   if (installer) {
     expect('it is in the Start menu', fs.existsSync(shortcut), true);

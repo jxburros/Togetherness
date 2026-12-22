@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { startApp, type RunningApp } from './app.js';
+import { answersOn, claimDataDir, lastPort, portsToTry, rememberPort } from './instance.js';
+import { ensureDataDir, resolveDataDir } from './paths.js';
 import { RESTART } from './updates.js';
 
 function findWebDir(): string | null {
@@ -15,9 +17,9 @@ function findWebDir(): string | null {
   return null;
 }
 
-const port = Number(process.env.TOGETHERNESS_PORT ?? 4317);
+const dataDir = ensureDataDir(resolveDataDir());
+const ports = portsToTry(dataDir, process.env.TOGETHERNESS_PORT);
 const webDir = findWebDir();
-const url = `http://127.0.0.1:${port}`;
 
 /** Tell the launcher, when there is one. */
 const tell = (message: { type: 'ready' | 'already-running'; url: string }) => new Promise<void>((resolve) => {
@@ -32,17 +34,29 @@ const shutdown = (code = 0) => {
   app.close().finally(() => process.exit(code));
 };
 
-// Look before opening the database: a second copy would mark the first one's run as interrupted.
-if (await fetch(`${url}/api/updates`, { signal: AbortSignal.timeout(3000) }).then((response) => response.ok, () => false)) {
-  console.log(`Togetherness is already running at ${url}`);
-  await tell({ type: 'already-running', url });
-  process.exit(0);
+// Before opening the database: a second copy would mark the first one's run as interrupted.
+// The other copy may still be starting, or closing, so give it a moment.
+const deadline = Date.now() + 20_000;
+while (!claimDataDir(dataDir)) {
+  const running = lastPort(dataDir);
+  if (running && await answersOn(running, dataDir)) {
+    const url = `http://127.0.0.1:${running}`;
+    console.log(`Togetherness is already running at ${url}`);
+    await tell({ type: 'already-running', url });
+    process.exit(0);
+  }
+  if (Date.now() > deadline) {
+    console.error('Togetherness is already running but does not answer. Restart the computer, or end its node.exe in Task Manager, and start it again.');
+    process.exit(1);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 200));
 }
 
 let app: RunningApp;
 try {
   app = await startApp({
-    port,
+    dataDir,
+    port: ports,
     webDir,
     updates: {
       installDir: process.env.TOGETHERNESS_INSTALL_DIR || null,
@@ -53,11 +67,12 @@ try {
     background: process.env.TOGETHERNESS_BACKGROUND === '1',
   });
 } catch (error) {
-  if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
-  console.error(`Port ${port} is in use by another program. Set TOGETHERNESS_PORT to use a different one.`);
+  if (!['EADDRINUSE', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+  console.error(`Port ${ports.at(-1)}, which TOGETHERNESS_PORT asks for, is in use by another program. Leave that variable out to have a free one chosen.`);
   process.exit(1);
 }
 
+rememberPort(dataDir, app.port);
 console.log(`Togetherness is running at ${app.url}`);
 if (!webDir) console.log('The web UI is not built. Run "npm run build", or use "npm run dev" and open http://127.0.0.1:5173');
 if (app.recovered > 0) console.log(`${app.recovered} run(s) were in progress when the app last stopped; they are marked interrupted.`);

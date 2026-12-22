@@ -15,13 +15,13 @@ export function Settings({ updates, runActive }: { updates: UpdateStatus | null;
   return (
     <>
       <h1>Settings</h1>
-      {info ? <Running info={info} updates={updates} runActive={runActive} /> : null}
+      {info ? <Running info={info} runActive={runActive} /> : null}
       <Updates status={updates} runActive={runActive} />
     </>
   );
 }
 
-function Running({ info, updates, runActive }: { info: AppInfo; updates: UpdateStatus | null; runActive: boolean }) {
+function Running({ info, runActive }: { info: AppInfo; runActive: boolean }) {
   const action = useAction();
   const connected = useConnected();
   const [asking, setAsking] = useState(false);
@@ -34,9 +34,6 @@ function Running({ info, updates, runActive }: { info: AppInfo; updates: UpdateS
       <h2>Your data</h2>
       <p>Connections, agents and runs are saved on this computer as you make them, in <code>{info.dataDir}</code>. Closing the browser, quitting and updating do not remove them.</p>
       {info.background ? <p>Togetherness keeps running when you close this page. To come back, {info.platform === 'win32' ? 'open it from the Start menu again' : 'start it again'}.</p> : null}
-      {!info.background && updates?.installed && info.platform === 'win32' ? (
-        <div className="notice"><span>This copy stops when its black window is closed. To have it run without one, <a href={updates.releasesPage} target="_blank" rel="noreferrer">download the installer</a> and run it once. Your data stays as it is.</span></div>
-      ) : null}
       {info.canQuit && connected ? (
         asking ? (
           <div className="row wrap">
