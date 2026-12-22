@@ -1,0 +1,250 @@
+import crypto from 'node:crypto';
+import { createTwoFilesPatch } from 'diff';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import Markdown from 'react-markdown';
+import remarkBreaks from 'remark-breaks';
+import remarkGfm from 'remark-gfm';
+import { formatFileRef, type PostView } from './board.js';
+import { parseJson, type Db } from './db.js';
+import type { RunManager } from './runner/manager.js';
+import { zip, type ZipEntry } from './zip.js';
+
+/**
+ * One run as a zip: a page that shows everything in the order it happened, the
+ * same thing as data, each agent's full transcript, every file change and the
+ * files as the run left them. The page is self-contained and loads nothing.
+ */
+
+type State = ReturnType<RunManager['state']>;
+
+interface ChangeRow { id: number; path: string; agent_name: string; op: string; rev_before: string | null; rev_after: string; before: string | null; after: string; ts: number }
+interface TranscriptRow { id: number; agent_id: string; turn: number; kind: string; content: string; ts: number }
+interface ActivityRow { id: number; ts: number; agent_name: string | null; kind: string; summary: string }
+interface RequestRow { agent_name: string | null; model: string; status: string; attempt: number; started_at: number; finished_at: number | null; prov_input: number | null; prov_output: number | null; prov_cached: number | null; error: string | null }
+interface Reply { text?: string; reasoning?: string; calls?: Array<{ name: string; arguments: unknown }>; truncated?: boolean }
+
+const OUTCOMES: Record<string, string> = {
+  handoff: 'Handoff approved by the team (files read, nothing run)',
+  idle: 'Ended idle', stopped: 'Stopped', limit: 'Ended at a limit', blocked: 'Ended blocked', interrupted: 'Interrupted',
+};
+/** Longest piece of text put on the page; the transcripts hold the whole of it. */
+const PAGE_TEXT_LIMIT = 6000;
+
+const escape = (text: unknown) => String(text ?? '').replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+const pad = (value: number, width = 2) => String(value).padStart(width, '0');
+const clock = (at: number) => { const d = new Date(at); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+const day = (at: number) => { const d = new Date(at); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const usd = (value: number) => `$${value.toFixed(value >= 1 ? 2 : 4)}`;
+const clip = (text: string) => (text.length > PAGE_TEXT_LIMIT ? `${text.slice(0, PAGE_TEXT_LIMIT)}\n[${text.length - PAGE_TEXT_LIMIT} more characters in the transcript]` : text);
+const fence = (text: string, language = '') => {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
+  const marks = '`'.repeat(longest + 1);
+  return `${marks}${language}\n${text}\n${marks}`;
+};
+const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'agent';
+
+/** Agents' Markdown as HTML. Raw HTML in it is dropped, and links and images are shown as text, so the page loads nothing. */
+function markdown(text: string): string {
+  return renderToStaticMarkup(createElement(Markdown, {
+    remarkPlugins: [remarkGfm, remarkBreaks],
+    components: {
+      a: ({ href, children }) => createElement('span', null, children, href && String(children) !== href ? ` (${href})` : ''),
+      img: ({ alt, src }) => createElement('span', null, `[image: ${alt || src || ''}]`),
+      input: ({ checked }) => createElement('span', null, checked ? '☑ ' : '☐ '),
+    },
+  }, text));
+}
+
+function patchOf(change: ChangeRow): string {
+  return createTwoFilesPatch(change.before === null ? '/dev/null' : `a/${change.path}`, change.op === 'delete' ? '/dev/null' : `b/${change.path}`, change.before ?? '', change.after, '', '', { context: 3 });
+}
+
+function diffHtml(patch: string): string {
+  const lines = patch.split('\n').slice(3);
+  return `<pre class="diff">${lines.map((line) => `<span class="${line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith('@') ? 'gap' : ''}">${escape(line) || ' '}</span>`).join('')}</pre>`;
+}
+
+function askLines(post: PostView): string[] {
+  const lines: string[] = [];
+  if (post.ask) lines.push(`${post.ask.choices.length ? `Question (${post.ask.choices.join(' / ')})` : 'Acknowledgement'} asked of ${post.ask.of.join(', ')}${post.ask.waitingOn.length ? `; no response from ${post.ask.waitingOn.join(', ')}` : ''}`);
+  for (const response of post.responses) lines.push(`${response.author}: ${response.choice ?? 'acknowledged'}${response.note ? ` (${response.note})` : ''}`);
+  return lines;
+}
+
+function postHeading(post: PostView): string {
+  return `#${post.id} ${post.author}${post.mentions.length ? ` to ${post.mentions.join(', ')}` : ''}${post.replyTo ? ` (reply to #${post.replyTo})` : ''}`;
+}
+
+function boardMarkdown(state: State): string {
+  return ['# Message board', ...state.posts.map((post) => [
+    `## ${postHeading(post)}`,
+    `_${clock(post.at)}_`,
+    // Posts have headings of their own; quoting keeps them inside this one.
+    post.body.split('\n').map((line) => `> ${line}`).join('\n'),
+    ...(post.files.length ? [`Files: ${post.files.map((ref) => `\`${formatFileRef(ref)}\``).join(', ')}`] : []),
+    ...(askLines(post).length ? [askLines(post).map((line) => `- ${line}`).join('\n')] : []),
+  ].join('\n\n'))].join('\n\n') + '\n';
+}
+
+const TOLD: Record<string, string> = { system: 'Standing instructions', briefing: 'Briefing', update: 'Shown mid-turn', notice: 'Runner notice' };
+
+function transcriptMarkdown(name: string, model: string, rows: TranscriptRow[]): string {
+  const parts = [`# ${name} (${model})`, 'Everything this agent was told, said and did, in order. Teammates never saw this.'];
+  if (!rows.length) parts.push('No transcript was recorded: the run was made before the app kept them, or the agent never got a turn.');
+  let turn = 0;
+  for (const row of rows) {
+    if (row.turn !== turn) {
+      turn = row.turn;
+      parts.push(`## Turn ${turn}`);
+    }
+    const content = parseJson<any>(row.content, '');
+    if (row.kind === 'reply') {
+      const reply = content as Reply;
+      parts.push(`### ${clock(row.ts)} ${name} replied${reply.truncated ? ' (cut off at the output limit)' : ''}`);
+      if (reply.reasoning) parts.push('**Reasoning the provider returned**', fence(reply.reasoning));
+      if (reply.text) parts.push('**Text (seen by nobody)**', fence(reply.text));
+      for (const call of reply.calls ?? []) parts.push(`**Tool call: ${call.name}**`, fence(typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments, null, 2), 'json'));
+    } else if (row.kind === 'results') {
+      for (const result of content as Array<{ name: string; result: string }>) parts.push(`**Result: ${result.name}**`, fence(result.result));
+    } else {
+      parts.push(`### ${clock(row.ts)} ${TOLD[row.kind] ?? row.kind}`, fence(String(content)));
+    }
+  }
+  return parts.join('\n\n') + '\n';
+}
+
+interface Item { at: number; order: number; who: string; kind: 'post' | 'file' | 'thought' | 'event'; html: string }
+
+const block = (title: string, inner: string) => `<details><summary>${escape(title)}</summary>${inner}</details>`;
+
+function timeline(state: State, changes: ChangeRow[], transcript: TranscriptRow[], activity: ActivityRow[]): Item[] {
+  const names = new Map(state.agents.map((agent) => [agent.id, agent.name]));
+  const items: Item[] = [];
+  const add = (at: number, who: string, kind: Item['kind'], html: string) => items.push({ at, order: items.length, who, kind, html });
+  // Pushed in the order they should appear within one millisecond.
+  for (const row of transcript) {
+    if (row.kind !== 'reply') continue;
+    const reply = parseJson<Reply>(row.content, {});
+    if (!reply.text?.trim() && !reply.reasoning?.trim()) continue;
+    const name = names.get(row.agent_id) ?? row.agent_id;
+    add(row.ts, name, 'thought', block(`${name}'s private ${reply.reasoning?.trim() ? 'reasoning' : 'text'}`,
+      `${reply.reasoning?.trim() ? `<pre>${escape(clip(reply.reasoning))}</pre>` : ''}${reply.text?.trim() ? `<pre>${escape(clip(reply.text))}</pre>` : ''}`));
+  }
+  for (const change of changes) {
+    const verb = change.op === 'create' ? 'created' : change.op === 'delete' ? 'deleted' : change.op === 'edit' ? 'edited' : 'rewrote';
+    add(change.ts, change.agent_name, 'file', block(`${change.agent_name} ${verb} ${change.path}`, diffHtml(patchOf(change))));
+  }
+  for (const post of state.posts) {
+    const extra = askLines(post);
+    add(post.at, post.author, 'post', `<article id="post-${post.id}"><h3>${escape(postHeading(post))}</h3><div class="md">${markdown(post.body)}</div>`
+      + `${post.files.length ? `<p class="refs">${post.files.map((ref) => `<code>${escape(formatFileRef(ref))}</code>`).join(' ')}</p>` : ''}`
+      + `${extra.length ? `<ul class="refs">${extra.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : ''}</article>`);
+  }
+  // Posts and writes are above in full; everything else the log noted goes in as one line.
+  for (const entry of activity) {
+    if (entry.kind === 'post' || (entry.kind === 'file' && !entry.summary.includes('(no change)'))) continue;
+    add(entry.ts, entry.agent_name ?? 'Runner', 'event', `<span class="${['error', 'conflict', 'boundary'].includes(entry.kind) ? 'bad' : ''}">${escape(entry.summary)}</span>`);
+  }
+  return items.sort((a, b) => a.at - b.at || a.order - b.order);
+}
+
+const STYLE = `
+:root{color-scheme:light dark;--bg:#f8f9f9;--panel:#e9eef3;--text:#1b2537;--muted:#566175;--rule:#cfd7e0;--bad:#a3261b;--add:#dcebe0;--del:#f6dedb}
+@media(prefers-color-scheme:dark){:root{--bg:#161d29;--panel:#232d3d;--text:#edf1f6;--muted:#a7b3c4;--rule:#3a475b;--bad:#ff9d8a;--add:#1f4034;--del:#532b2b}}
+*{box-sizing:border-box}body{margin:0 auto;max-width:60rem;padding:2rem 1.2rem 4rem;background:var(--bg);color:var(--text);font:17px/1.5 system-ui,sans-serif}
+h1{margin:0 0 .3rem;font-size:1.9rem}h2{margin:2.4rem 0 .8rem;border-top:2px solid var(--text);padding-top:1rem}h3{margin:0;font-size:1rem}
+.muted,time{color:var(--muted)}.bad{color:var(--bad)}code,pre{font-family:ui-monospace,Consolas,monospace;font-size:.86em;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;background:var(--panel);padding:.7rem;margin:.5rem 0;max-height:32rem;overflow:auto}.diff span{display:block}.diff .add{background:var(--add)}.diff .del{background:var(--del)}.diff .gap{color:var(--muted)}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.35rem .7rem .35rem 0;border-bottom:1px solid var(--rule);vertical-align:top}.scroll{overflow-x:auto}
+.quote,.md blockquote{background:var(--panel);padding:.8rem 1rem;margin:.5rem 0}.md>:first-child{margin-top:.2rem}.md>:last-child{margin-bottom:.2rem}.md h1,.md h2,.md h3,.md h4{font-size:1.05rem;border:0;padding:0;margin:.8rem 0 .3rem}.md ul,.md ol{padding-left:1.4rem}
+.refs{margin:.4rem 0 0;color:var(--muted);font-size:.93rem}summary{cursor:pointer}
+.filters{position:sticky;top:0;background:var(--bg);padding:.6rem 0;display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;border-bottom:1px solid var(--rule)}.filters label{white-space:nowrap}
+.item{display:grid;grid-template-columns:5rem minmax(0,1fr);gap:.8rem;padding:.35rem 0}.item.post{padding:.9rem 0}.item.post article{border-left:4px solid var(--rule);padding-left:.9rem}.item.event{font-size:.93rem;color:var(--muted)}time{font-size:.88rem;font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}@media print{.filters{display:none}pre{max-height:none}}
+`;
+
+const SCRIPT = `
+const boxes=[...document.querySelectorAll('.filters input')];
+const apply=()=>{const off=new Set(boxes.filter(b=>!b.checked).map(b=>b.dataset.group+':'+b.value));
+for(const item of document.querySelectorAll('.item'))item.hidden=off.has('kind:'+item.dataset.kind)||off.has('who:'+item.dataset.who)};
+for(const box of boxes)box.addEventListener('change',apply);apply();
+`;
+
+function page(state: State, items: Item[], hasTranscript: boolean): string {
+  const { run } = state;
+  const hash = crypto.createHash('sha256').update(SCRIPT).digest('base64');
+  const people = [...new Set(items.map((item) => item.who))];
+  const kinds: Array<[Item['kind'], string, boolean]> = [['post', 'Posts', true], ['file', 'File changes', true], ['thought', 'Private reasoning', true], ['event', 'Everything else', false]];
+  const total = state.usage.reduce((sum, entry) => sum + entry.usage.capTally, 0);
+  const reviews = (handoff: State['handoffs'][number]) => handoff.reviews.map((review) => `${review.name}: ${review.verdict}${review.issue ? ` (${review.issue})` : ''}`);
+  const latest = state.handoffs[0];
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${hash}'">
+<title>Run of ${escape(day(run.startedAt))}</title><style>${STYLE}</style></head><body>
+<h1>${escape(run.status === 'ended' ? OUTCOMES[run.outcome ?? ''] ?? run.outcome : `Run still ${run.status}`)}</h1>
+<p class="muted">Started ${escape(day(run.startedAt))} ${escape(clock(run.startedAt))} · ${Math.floor(run.activeMs / 60_000)}:${pad(Math.floor(run.activeMs / 1000) % 60)} active · ${run.callsUsed} of ${run.limits.maxCalls} model calls · ${usd(total)} counted</p>
+${run.reason ? `<p>${escape(run.reason)}</p>` : ''}
+<h2>Directive</h2><div class="quote md">${markdown(run.directive)}</div>
+<h2>Team</h2><div class="scroll"><table><tr><th>Agent</th><th>Model</th><th>Turns</th><th>Calls</th><th>Ended</th></tr>
+${state.agents.map((agent) => `<tr><td>${escape(agent.name)}</td><td>${escape(agent.connectionName)} · ${escape(agent.model)}</td><td>${agent.turns}</td><td>${agent.calls}</td><td class="${agent.state === 'blocked' ? 'bad' : ''}">${escape(agent.state)}${agent.detail ? `: ${escape(agent.detail)}` : ''}</td></tr>`).join('\n')}</table></div>
+<h2>Handoff</h2>${latest ? `<p class="muted">#${latest.id} by ${escape(latest.proposer)} · ${escape(latest.status)}</p><ul>${reviews(latest).map((line) => `<li>${escape(line)}</li>`).join('')}</ul><div class="quote md">${markdown(latest.body)}</div>` : '<p>None was proposed.</p>'}
+${state.handoffs.slice(1).map((handoff) => block(`Earlier proposal #${handoff.id} by ${handoff.proposer} (${handoff.status})`, `<ul>${reviews(handoff).map((line) => `<li>${escape(line)}</li>`).join('')}</ul><div class="quote md">${markdown(handoff.body)}</div>`)).join('')}
+<h2>Unresolved</h2>${state.unresolved.length ? `<ul>${state.unresolved.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : '<p>Nothing was left open.</p>'}
+<h2>Usage</h2><div class="scroll"><table><tr><th>Connection</th><th>Counted</th><th>Reported input</th><th>of it cached</th><th>Reported output</th><th>Requests</th></tr>
+${state.usage.map((entry) => `<tr><td>${escape(entry.connectionName)}</td><td>${usd(entry.usage.capTally)}</td><td>${entry.usage.provider.input.toLocaleString('en-US')}</td><td>${entry.usage.provider.cached.toLocaleString('en-US')}</td><td>${entry.usage.provider.output.toLocaleString('en-US')}</td><td>${entry.usage.requests}</td></tr>`).join('\n')}</table></div>
+<h2>Everything, in order</h2>
+${hasTranscript ? '' : '<p class="muted">This run was made before the app kept transcripts, so private replies and tool results are missing. Posts, file changes and the activity log are complete.</p>'}
+<div class="filters">${kinds.map(([kind, label, on]) => `<label><input type="checkbox" data-group="kind" value="${kind}"${on ? ' checked' : ''}> ${label}</label>`).join('')}</div>
+<div class="filters">${people.map((name) => `<label><input type="checkbox" data-group="who" value="${escape(name)}" checked> ${escape(name)}</label>`).join('')}</div>
+${items.map((item) => `<div class="item ${item.kind}" data-kind="${item.kind}" data-who="${escape(item.who)}"><time>${clock(item.at)}</time><div>${item.html}</div></div>`).join('\n')}
+<script>${SCRIPT}</script></body></html>
+`;
+}
+
+const README = `This is one Togetherness run.
+
+report.html     Start here. Everything the agents said and did, in order. Opens in any browser, offline.
+board.md        The message board on its own.
+transcripts/    One file per agent: what it was told, what it replied, every tool call and its result.
+changes/        Every file change as a patch, numbered in the order they were made.
+files/          The files as the run left them.
+run.json        The same record as data.
+
+It includes your directive, the agents' instructions and the contents of the files they read. It does not
+include API keys. Read it before you share it.
+`;
+
+export function buildExport(db: Db, runs: RunManager, id: string): { name: string; zip: Buffer } {
+  const state = runs.state(id);
+  const changes = db.all<ChangeRow>('SELECT id, path, agent_name, op, rev_before, rev_after, before, after, ts FROM file_changes WHERE run_id = ? ORDER BY id', id);
+  const transcript = db.all<TranscriptRow>('SELECT id, agent_id, turn, kind, content, ts FROM transcript WHERE run_id = ? ORDER BY id', id);
+  const activity = db.all<ActivityRow>('SELECT id, ts, agent_name, kind, summary FROM activity WHERE run_id = ? ORDER BY id', id);
+  const requests = db.all<RequestRow>('SELECT agent_name, model, status, attempt, started_at, finished_at, prov_input, prov_output, prov_cached, error FROM requests WHERE run_id = ? ORDER BY started_at, rowid', id);
+  const { quilt: _quilt, activity: _recent, files: _files, ...rest } = state;
+
+  const name = `togetherness-${day(state.run.startedAt)}-${clock(state.run.startedAt).replaceAll(':', '')}`;
+  const entries: ZipEntry[] = [
+    { name: 'README.txt', data: README },
+    { name: 'report.html', data: page(state, timeline(state, changes, transcript, activity), transcript.length > 0) },
+    { name: 'board.md', data: boardMarkdown(state) },
+    {
+      name: 'run.json',
+      data: JSON.stringify({
+        format: 'togetherness-run', version: 1, ...rest, activity, requests,
+        changes,
+        transcript: transcript.map((row) => ({ ...row, content: parseJson<unknown>(row.content, null) })),
+      }, null, 2),
+    },
+    ...state.agents.map((agent, index) => ({
+      name: `transcripts/${pad(index + 1)}-${slug(agent.name)}.md`,
+      data: transcriptMarkdown(agent.name, agent.model, transcript.filter((row) => row.agent_id === agent.id)),
+    })),
+    ...changes.map((change, index) => ({ name: `changes/${pad(index + 1, 4)}-${slug(change.agent_name)}-${slug(change.path)}.patch`, data: patchOf(change) })),
+  ];
+  // From the run's own records rather than the disk, which may have changed since. Paths were checked when written.
+  const final = new Map(changes.map((change) => [change.path, change]));
+  for (const change of final.values()) if (change.op !== 'delete') entries.push({ name: `files/${change.path}`, data: change.after });
+  return { name, zip: zip(entries.map((entry) => ({ ...entry, name: `${name}/${entry.name}` }))) };
+}

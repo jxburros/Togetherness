@@ -163,7 +163,7 @@ describe('OpenAI connections', () => {
     for (const { body } of calls) {
       expect(body.store).toBe(false);
       expect(body).not.toHaveProperty('reasoning');
-      expect(body.tools).toHaveLength(7);
+      expect(body.tools).toHaveLength(8);
       expect(body.tools.every((tool: any) => tool.type === 'function' && tool.strict === false)).toBe(true);
     }
     const write = calls[0]!.body.tools.find((tool: any) => tool.name === 'write_file');

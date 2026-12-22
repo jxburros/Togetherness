@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "apps": {
+    "togetherness": {
+      "title": "Togetherness",
+      "version": "0.2.0"
+    }
+  }
+}

@@ -56,27 +56,36 @@ export function Providers() {
   const meta = useLive<Meta>('/meta', ['providers']);
   const connections = useLive<ConnectionView[]>('/connections', ['providers', 'usage']);
   const [adding, setAdding] = useState(false);
+  // One connection is open at a time, so the page stays as long as the list.
+  const [open, setOpen] = useState<string | null>(null);
 
   return (
     <section>
       <div className="row between">
         <h1>Providers</h1>
-        <button className="btn primary" onClick={() => setAdding(true)}>Add connection</button>
+        <button className="btn primary" onClick={() => { setAdding(true); setOpen(null); }}>Add connection</button>
       </div>
-      <p className="muted">
-        A connection is one account or endpoint. Limits, usage and archives are kept per connection, and each connection has its own rates by model.
-        Credentials are stored on this computer in <code>{meta.data?.dataDir ?? '…'}</code> and are never sent to the browser.
-      </p>
-      {adding && meta.data ? <ConnectionForm meta={meta.data} onDone={() => setAdding(false)} /> : null}
+      <p className="muted">Each connection is one account or endpoint, with its own models, prices and spending caps.</p>
+      {adding && meta.data ? <ConnectionForm meta={meta.data} onDone={(id) => { setAdding(false); if (id) setOpen(id); }} /> : null}
       {connections.error ? <p className="error">{connections.error}</p> : null}
       {connections.data?.length === 0 && !adding ? <div className="empty">No connections yet. Add a managed provider or a local runtime to begin.</div> : null}
-      {connections.data?.map((connection) => <ConnectionCard key={connection.id} connection={connection} meta={meta.data} />)}
-      {meta.data ? <CatalogSettings url={meta.data.catalogUrl} /> : null}
+      {connections.data?.length ? (
+        <div className="conns">
+          {connections.data.map((connection) => (
+            <Connection key={connection.id} connection={connection} meta={meta.data} open={open === connection.id} onToggle={() => setOpen(open === connection.id ? null : connection.id)} />
+          ))}
+        </div>
+      ) : null}
+      <details className="page-foot">
+        <summary>Price catalog and where keys are kept</summary>
+        <p className="small muted">API keys are stored on this computer in <code>{meta.data?.dataDir ?? '…'}</code> and are never sent to the browser.</p>
+        {meta.data ? <CatalogSettings url={meta.data.catalogUrl} /> : null}
+      </details>
     </section>
   );
 }
 
-function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: ConnectionView; onDone: () => void }) {
+function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: ConnectionView; onDone: (id?: string) => void }) {
   const [provider, setProvider] = useState(existing?.provider ?? 'anthropic');
   const preset = meta.presets.find((candidate) => candidate.provider === provider) ?? meta.presets[0]!;
   const [name, setName] = useState(existing?.name ?? '');
@@ -87,6 +96,7 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
   const [maxConcurrent, setMaxConcurrent] = useState(String(existing?.maxConcurrent ?? (preset.local ? 1 : 3)));
   const [capNoMore, setCapNoMore] = useState(String(existing?.capNoMore ?? 5));
   const [capStop, setCapStop] = useState(String(existing?.capStop ?? 7.5));
+  const [saved, setSaved] = useState(false);
   const action = useAction();
 
   useEffect(() => {
@@ -108,13 +118,21 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
     };
     if (apiKey.trim()) body.apiKey = apiKey.trim();
     if (existing) await api('PATCH', `/connections/${existing.id}`, body);
-    else await api('POST', '/connections', body);
-    onDone();
+    const created = existing ? null : await api<{ id: string }>('POST', '/connections', body);
+    setApiKey('');
+    setSaved(true);
+    onDone(created?.id);
   });
 
+  const baseField = (
+    <label className="wide">Base URL {preset.needsBaseUrl ? '' : <span className="muted">(optional; default {preset.defaultBaseUrl})</span>}
+      <input value={baseUrl} placeholder={preset.defaultBaseUrl ?? 'https://…/v1'} onChange={(event) => setBaseUrl(event.target.value)} />
+    </label>
+  );
+
   return (
-    <div className="card form">
-      <h2>{existing ? `Edit ${existing.name}` : 'New connection'}</h2>
+    <div className={existing ? 'settings' : 'card form'}>
+      {existing ? null : <h2>New connection</h2>}
       <div className="fields">
         {!existing ? (
           <label>Provider
@@ -126,27 +144,9 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
         <label>Name
           <input value={name} placeholder={preset.label} onChange={(event) => setName(event.target.value)} />
         </label>
-        <label className="wide">Base URL {preset.needsBaseUrl ? '' : <span className="muted">(optional; default {preset.defaultBaseUrl})</span>}
-          <input value={baseUrl} placeholder={preset.defaultBaseUrl ?? 'https://…/v1'} onChange={(event) => setBaseUrl(event.target.value)} />
-        </label>
+        {preset.needsBaseUrl ? baseField : null}
         <label className="wide">API key {existing?.hasKey ? <span className="muted">(a key is stored; leave empty to keep it)</span> : preset.needsKey ? '' : <span className="muted">(optional)</span>}
           <input type="password" autoComplete="off" value={apiKey} placeholder="Stored on this computer only. $NAME reads an environment variable." onChange={(event) => setApiKey(event.target.value)} />
-        </label>
-        <label>Type
-          <select value={kind} onChange={(event) => setKind(event.target.value)}>
-            <option value="managed">Managed (billed)</option>
-            <option value="local">Local</option>
-          </select>
-        </label>
-        <label>Requests at once <span className="muted">(1 to 25)</span>
-          <input type="number" min={1} max={25} value={maxConcurrent} onChange={(event) => setMaxConcurrent(event.target.value)} />
-        </label>
-        <label>Tool calling
-          <select value={toolMode} onChange={(event) => setToolMode(event.target.value)}>
-            <option value="auto">Auto</option>
-            <option value="native">Native function calling</option>
-            <option value="promptJson">JSON in text (for models without tool support)</option>
-          </select>
         </label>
         <label>No More Requests cap ($)
           <input type="number" min={0} step="0.01" value={capNoMore} onChange={(event) => setCapNoMore(event.target.value)} />
@@ -155,6 +155,28 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
           <input type="number" min={0} step="0.01" value={capStop} onChange={(event) => setCapStop(event.target.value)} />
         </label>
       </div>
+      <details className="advanced">
+        <summary>More settings</summary>
+        <div className="fields">
+          {preset.needsBaseUrl ? null : baseField}
+          <label>Type
+            <select value={kind} onChange={(event) => setKind(event.target.value)}>
+              <option value="managed">Managed (billed)</option>
+              <option value="local">Local</option>
+            </select>
+          </label>
+          <label>Requests at once <span className="muted">(1 to 25)</span>
+            <input type="number" min={1} max={25} value={maxConcurrent} onChange={(event) => setMaxConcurrent(event.target.value)} />
+          </label>
+          <label>Tool calling
+            <select value={toolMode} onChange={(event) => setToolMode(event.target.value)}>
+              <option value="auto">Auto</option>
+              <option value="native">Native function calling</option>
+              <option value="promptJson">JSON in text (for models without tool support)</option>
+            </select>
+          </label>
+        </div>
+      </details>
       <p className="muted small">
         At the first cap no new calls or retries are sent on this connection; calls already in flight finish. At the second, in-flight calls are also canceled.
         A provider may still bill work it had accepted, and live counts are estimates until the provider reports.
@@ -162,69 +184,111 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
       {action.error ? <p className="error">{action.error}</p> : null}
       <div className="row">
         <button className="btn primary" disabled={action.busy} onClick={save}>Save</button>
-        <button className="btn" onClick={onDone}>Cancel</button>
+        {existing ? null : <button className="btn" onClick={() => onDone()}>Cancel</button>}
+        {saved && !action.busy ? <span className="small muted" role="status">Saved.</span> : null}
       </div>
     </div>
   );
 }
 
-function ConnectionCard({ connection, meta }: { connection: ConnectionView; meta: Meta | null }) {
-  const [editing, setEditing] = useState(false);
+type Tab = 'models' | 'usage' | 'settings';
+
+/** What stops a connection from being used, most basic first. */
+function problemWith(connection: ConnectionView, needsKey: boolean): string | null {
+  if (needsKey && !connection.hasKey) return 'No API key';
+  if (connection.lastTest && !connection.lastTest.ok) return 'Last test failed';
+  if (connection.cap.stop) return 'Stop Now cap reached';
+  if (connection.cap.noMore) return 'No More Requests cap reached';
+  if (connection.models.length === 0) return 'No models added';
+  const unpriced = connection.models.filter((model) => model.enabled && !model.runnable).length;
+  return unpriced ? `${unpriced} model${unpriced === 1 ? ' needs' : 's need'} a price` : null;
+}
+
+function Connection({ connection, meta, open, onToggle }: { connection: ConnectionView; meta: Meta | null; open: boolean; onToggle: () => void }) {
+  const preset = meta?.presets.find((candidate) => candidate.provider === connection.provider);
+  const problem = problemWith(connection, preset?.needsKey ?? false);
+  const enabled = connection.models.filter((model) => model.enabled).length;
+  const label = preset?.label ?? connection.provider;
+  const { tally, capStop, stop, noMore } = connection.cap;
+  const shortMoney = (value: number) => `${connection.currency === 'USD' ? '$' : `${connection.currency} `}${value.toFixed(2)}`;
+  return (
+    <div className={`conn ${open ? 'open' : ''}`}>
+      <button className="conn-row" aria-expanded={open} onClick={onToggle}>
+        <span className="conn-name">
+          <strong>{connection.name}</strong>
+          <span className="small muted">{label === connection.name ? '' : `${label} · `}{enabled} model{enabled === 1 ? '' : 's'}{enabled < connection.models.length ? `, ${connection.models.length - enabled} off` : ''}</span>
+        </span>
+        <span className={`small ${problem ? 'error' : 'muted'}`}>{problem ?? 'Ready'}</span>
+        <span className="conn-spend small">
+          <span>{shortMoney(tally)} of {shortMoney(capStop)} cap</span>
+          <span className="meter"><span className={stop ? 'stop' : noMore ? 'nomore' : ''} style={{ width: `${Math.min(100, (tally / (capStop || 1)) * 100)}%` }} /></span>
+        </span>
+        <span className="chevron" aria-hidden="true" />
+      </button>
+      {open ? <ConnectionBody connection={connection} meta={meta} label={label} noKey={!!preset?.needsKey && !connection.hasKey} /> : null}
+    </div>
+  );
+}
+
+function ConnectionBody({ connection, meta, label, noKey }: { connection: ConnectionView; meta: Meta | null; label: string; noKey: boolean }) {
+  // Without a key there is nothing to list yet, so start where the key goes.
+  const [tab, setTab] = useState<Tab>(noKey ? 'settings' : 'models');
   const [showArchive, setShowArchive] = useState(false);
   const action = useAction();
   const usage = connection.usage.current;
-  const label = meta?.presets.find((preset) => preset.provider === connection.provider)?.label ?? connection.provider;
-
-  if (editing && meta) return <ConnectionForm meta={meta} existing={connection} onDone={() => setEditing(false)} />;
-
+  const tabs: Array<[Tab, string]> = [['models', 'Models and prices'], ['usage', 'Usage'], ['settings', 'Settings']];
   return (
-    <div className="card">
-      <div className="row between">
-        <div>
-          <h2>{connection.name}</h2>
-          <div className="muted small">
-            {label} · {connection.kind} · {connection.effectiveBaseUrl ?? 'no base URL'} · {connection.maxConcurrent} request{connection.maxConcurrent === 1 ? '' : 's'} at once · tools: {connection.resolvedToolMode === 'native' ? 'native' : 'JSON in text'}
-            {' · '}{connection.hasKey ? 'key stored' : 'no key'}
-          </div>
+    <div className="conn-body">
+      <div className="row between wrap">
+        <div className="row" role="group" aria-label={`${connection.name} sections`}>
+          {tabs.map(([id, title]) => <button key={id} className={`btn chipbtn ${tab === id ? 'on' : ''}`} aria-pressed={tab === id} onClick={() => setTab(id)}>{title}</button>)}
         </div>
-        <div className="row">
-          <button className="btn" disabled={action.busy} onClick={() => action.run(() => api('POST', `/connections/${connection.id}/test`))}>Test</button>
-          <button className="btn" onClick={() => setEditing(true)}>Edit</button>
-          <button className="btn danger" onClick={() => { if (window.confirm(`Delete the connection "${connection.name}" and its stored key?`)) void action.run(() => api('DELETE', `/connections/${connection.id}`)); }}>Delete</button>
-        </div>
+        <button className="btn chipbtn" disabled={action.busy} onClick={() => action.run(() => api('POST', `/connections/${connection.id}/test`))}>Test connection</button>
       </div>
       {connection.lastTest ? (
-        <p className={connection.lastTest.ok ? 'ok small' : 'error small'}>
-          {connection.lastTest.ok ? 'Connection test passed' : 'Connection test failed'}: {connection.lastTest.message} <span className="muted">({dateTime(connection.lastTest.at)})</span>
+        <p className={connection.lastTest.ok ? 'muted small' : 'error small'}>
+          {connection.lastTest.ok ? 'Test passed' : 'Test failed'} {dateTime(connection.lastTest.at)}{connection.lastTest.message ? `: ${connection.lastTest.message}` : ''}
         </p>
       ) : null}
       {action.error ? <p className="error">{action.error}</p> : null}
 
-      <h3>Usage this cycle {usage ? <span className="muted small">since {dateTime(usage.startedAt)}</span> : null}</h3>
-      <CapBar connection={connection} />
-      {usage ? <UsageViews usage={usage} currency={connection.currency} /> : null}
-      <div className="row">
-        <button className="btn" disabled={action.busy} onClick={() => { if (window.confirm('Archive the current tally and start a new one at zero? Both caps stay as they are.')) void action.run(() => api('POST', `/connections/${connection.id}/archive`)); }}>Archive &amp; Reset</button>
-        {connection.usage.archived.length ? <button className="btn link" onClick={() => setShowArchive(!showArchive)}>{showArchive ? 'Hide' : 'Show'} {connection.usage.archived.length} archived</button> : null}
-      </div>
-      {showArchive ? (
-        <div className="scroll"><table className="table small">
-          <thead><tr><th>Cycle</th><th>Requests</th><th>App tally</th><th>Provider-reported</th><th>Counted against caps</th></tr></thead>
-          <tbody>
-            {connection.usage.archived.map((cycle) => (
-              <tr key={cycle.cycleId}>
-                <td>{dateTime(cycle.startedAt)} to {cycle.archivedAt ? dateTime(cycle.archivedAt) : '-'}</td>
-                <td>{cycle.requests}</td>
-                <td>{money(cycle.app.cost, connection.currency)}</td>
-                <td>{money(cycle.provider.cost, connection.currency)} ({cycle.provider.requestsReported} reported)</td>
-                <td>{money(cycle.capTally, connection.currency)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
+      {tab === 'models' ? <Models connection={connection} /> : null}
+
+      {tab === 'usage' ? (
+        <>
+          {usage ? <p className="small muted">Since {dateTime(usage.startedAt)}</p> : null}
+          <CapBar connection={connection} />
+          {usage ? <UsageViews usage={usage} currency={connection.currency} /> : null}
+          <div className="row">
+            <button className="btn" disabled={action.busy} onClick={() => { if (window.confirm('Archive the current tally and start a new one at zero? Both caps stay as they are.')) void action.run(() => api('POST', `/connections/${connection.id}/archive`)); }}>Archive &amp; Reset</button>
+            {connection.usage.archived.length ? <button className="btn link" onClick={() => setShowArchive(!showArchive)}>{showArchive ? 'Hide' : 'Show'} {connection.usage.archived.length} archived</button> : null}
+          </div>
+          {showArchive ? (
+            <div className="scroll"><table className="table small">
+              <thead><tr><th>Cycle</th><th>Requests</th><th>App tally</th><th>Provider-reported</th><th>Counted against caps</th></tr></thead>
+              <tbody>
+                {connection.usage.archived.map((cycle) => (
+                  <tr key={cycle.cycleId}>
+                    <td>{dateTime(cycle.startedAt)} to {cycle.archivedAt ? dateTime(cycle.archivedAt) : '-'}</td>
+                    <td>{cycle.requests}</td>
+                    <td>{money(cycle.app.cost, connection.currency)}</td>
+                    <td>{money(cycle.provider.cost, connection.currency)} ({cycle.provider.requestsReported} reported)</td>
+                    <td>{money(cycle.capTally, connection.currency)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table></div>
+          ) : null}
+        </>
       ) : null}
 
-      <Models connection={connection} />
+      {tab === 'settings' && meta ? (
+        <>
+          <p className="small muted">{label} · {connection.effectiveBaseUrl ?? 'no base URL'} · tools: {connection.resolvedToolMode === 'native' ? 'native' : 'JSON in text'}</p>
+          <ConnectionForm meta={meta} existing={connection} onDone={() => undefined} />
+          <button className="btn danger" disabled={action.busy} onClick={() => { if (window.confirm(`Delete the connection "${connection.name}" and its stored key?`)) void action.run(() => api('DELETE', `/connections/${connection.id}`)); }}>Delete connection</button>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -278,92 +342,109 @@ export function UsageViews({ usage, currency }: { usage: CycleUsage; currency: s
 }
 
 function Models({ connection }: { connection: ConnectionView }) {
-  const [available, setAvailable] = useState<string[] | null>(null);
-  const [custom, setCustom] = useState('');
+  const [adding, setAdding] = useState(connection.models.length === 0);
   const [updates, setUpdates] = useState<any | null>(null);
   const action = useAction();
-  const added = new Set(connection.models.map((model) => model.model));
-
-  const add = (model: string) => action.run(async () => {
-    await api('PUT', `/connections/${connection.id}/models`, { model });
-    setCustom('');
-  });
+  const models = [...connection.models].sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.model.localeCompare(b.model, undefined, { numeric: true }));
 
   return (
     <>
-      <div className="row between">
-        <h3>Models and rates <span className="muted small">per 1M tokens, {connection.currency}</span></h3>
-        <div className="row">
-          <button className="btn" disabled={action.busy} onClick={() => action.run(async () => setAvailable((await api('GET', `/connections/${connection.id}/available-models`)).models))}>List available models</button>
-          <button className="btn" disabled={action.busy} onClick={() => action.run(async () => setUpdates(await api('GET', `/connections/${connection.id}/price-updates`)))}>Check for Price Updates</button>
+      {models.length ? (
+        <div className="models">
+          <div className="model-row head small muted"><span>Model</span><span>Input</span><span>Output</span><span /></div>
+          {models.map((model) => <ModelRow key={model.model} connection={connection} model={model} />)}
         </div>
+      ) : <p className="muted small">No models added yet.</p>}
+      {models.length ? <p className="small muted">Prices are in {connection.currency} per million tokens.</p> : null}
+      <div className="row wrap">
+        <button className="btn" aria-expanded={adding} onClick={() => setAdding(!adding)}>{adding ? 'Done adding' : 'Add models'}</button>
+        {models.length ? <button className="btn link" disabled={action.busy} onClick={() => action.run(async () => setUpdates(await api('GET', `/connections/${connection.id}/price-updates`)))}>Check for price updates</button> : null}
       </div>
       {action.error ? <p className="error">{action.error}</p> : null}
-      {connection.models.length === 0 ? <p className="muted small">No models added yet. List the provider's models, or type a model id below.</p> : (
-        <div className="scroll"><table className="table small rates">
-          <thead>
-            <tr><th>Model</th><th>Input</th><th>Output</th><th>Cached input</th><th>Cache write</th><th>Max output tokens</th><th>Source</th><th></th></tr>
-          </thead>
-          <tbody>
-            {connection.models.map((model) => <ModelRow key={model.model} connection={connection} model={model} />)}
-          </tbody>
-        </table></div>
-      )}
       {updates ? <PriceUpdates connection={connection} updates={updates} onClose={() => setUpdates(null)} /> : null}
-      <div className="row wrap">
-        <input className="grow" value={custom} placeholder="Model id, e.g. claude-sonnet-5-6" onChange={(event) => setCustom(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && custom.trim()) void add(custom.trim()); }} />
-        <button className="btn" disabled={!custom.trim() || action.busy} onClick={() => add(custom.trim())}>Add model</button>
-      </div>
-      {available ? (
-        <div className="picker">
-          {available.length === 0 ? <span className="muted small">The provider returned no models.</span> : null}
-          {available.filter((model) => !added.has(model)).map((model) => <button key={model} className="btn chipbtn" onClick={() => add(model)}>+ {model}</button>)}
-        </div>
-      ) : null}
+      {adding ? <AddModels connection={connection} /> : null}
     </>
   );
 }
 
-function ModelRow({ connection, model }: { connection: ConnectionView; model: ModelView }) {
-  const initial = () => ({
-    inputRate: model.inputRate ?? '',
-    outputRate: model.outputRate ?? '',
-    cachedInputRate: model.cachedInputRate ?? '',
-    cacheWriteRate: model.cacheWriteRate ?? '',
-    maxOutputTokens: model.maxOutputTokens ?? '',
-  });
-  const [draft, setDraft] = useState<Record<string, string | number>>(initial);
+const SHOWN = 40;
+
+/** One box that searches the provider's list and also takes an id the list does not have. */
+function AddModels({ connection }: { connection: ConnectionView }) {
+  const [available, setAvailable] = useState<string[] | null>(null);
+  const [query, setQuery] = useState('');
   const action = useAction();
-  useEffect(() => { setDraft(initial()); }, [model.inputRate, model.outputRate, model.cachedInputRate, model.cacheWriteRate, model.maxOutputTokens]); // eslint-disable-line react-hooks/exhaustive-deps
-  const dirty = JSON.stringify(draft) !== JSON.stringify(initial());
-  const field = (key: string) => (
-    <input className="rate" inputMode="decimal" value={draft[key]} placeholder="-" onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />
-  );
-  const save = () => action.run(async () => {
-    const before = initial() as Record<string, string | number>;
-    const body: Record<string, unknown> = { model: model.model };
-    for (const key of Object.keys(draft)) if (String(draft[key]) !== String(before[key])) body[key] = draft[key] === '' ? null : Number(draft[key]);
-    await api('PUT', `/connections/${connection.id}/models`, body);
-  });
+  const listing = useAction();
+  const added = new Set(connection.models.map((model) => model.model));
+  const load = () => listing.run(async () => setAvailable((await api('GET', `/connections/${connection.id}/available-models`)).models));
+  useEffect(() => { void load(); }, [connection.id, connection.hasKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const wanted = query.trim();
+  const words = wanted.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (available ?? []).filter((model) => !added.has(model) && words.every((word) => model.toLowerCase().includes(word)));
+  const add = (model: string) => action.run(() => api('PUT', `/connections/${connection.id}/models`, { model }));
+  const exact = added.has(wanted) || (available ?? []).includes(wanted);
+
   return (
-    <tr className={model.enabled ? '' : 'off'}>
-      <td>
-        <code>{model.model}</code>
-        {!model.runnable ? <div className="error small">Needs input and output rates before it can run.</div> : null}
-        {action.error ? <div className="error small">{action.error}</div> : null}
-      </td>
-      <td>{field('inputRate')}</td>
-      <td>{field('outputRate')}</td>
-      <td>{field('cachedInputRate')}</td>
-      <td>{field('cacheWriteRate')}</td>
-      <td>{field('maxOutputTokens')}</td>
-      <td className="muted">{model.rateSource === 'catalog' ? `catalog ${model.catalogVersion ?? ''}` : model.rateSource === 'manual' ? `manual, ${model.effectiveDate ?? ''}` : model.rateSource ?? 'not set'}</td>
-      <td className="nowrap">
-        {dirty ? <button className="btn primary" disabled={action.busy} onClick={save}>Save</button> : null}
-        <button className="btn link" onClick={() => action.run(() => api('PUT', `/connections/${connection.id}/models`, { model: model.model, enabled: !model.enabled }))}>{model.enabled ? 'Disable' : 'Enable'}</button>
-        <button className="btn link" onClick={() => action.run(() => api('POST', `/connections/${connection.id}/models/remove`, { model: model.model }))}>Remove</button>
-      </td>
-    </tr>
+    <div className="panel">
+      <label>Find a model
+        <input value={query} placeholder="Type part of a name, or a full model id" onChange={(event) => setQuery(event.target.value)} />
+      </label>
+      {listing.busy ? <p className="small muted">Loading the provider's models…</p> : null}
+      {listing.error ? <p className="small error">{listing.error} You can still type a model id. <button className="btn link small" onClick={load}>Try again</button></p> : null}
+      <ul className="found">
+        {matches.slice(0, SHOWN).map((model) => (
+          <li key={model}><code>{model}</code><button className="btn chipbtn" aria-label={`Add ${model}`} disabled={action.busy} onClick={() => add(model)}>Add</button></li>
+        ))}
+        {wanted && !exact && !/\s/.test(wanted) ? <li><span>Use <code>{wanted}</code> as typed</span><button className="btn chipbtn" aria-label={`Add ${wanted}`} disabled={action.busy} onClick={() => add(wanted)}>Add</button></li> : null}
+      </ul>
+      {matches.length > SHOWN ? <p className="small muted">{matches.length - SHOWN} more. Type to narrow the list.</p> : null}
+      {available && !matches.length && !listing.busy && !wanted ? <p className="small muted">Every model this provider lists has been added.</p> : null}
+      {action.error ? <p className="error small">{action.error}</p> : null}
+    </div>
+  );
+}
+
+const RATE_FIELDS: Array<[string, string]> = [
+  ['inputRate', 'Input'], ['outputRate', 'Output'], ['cachedInputRate', 'Cached input'], ['cacheWriteRate', 'Cache write'], ['maxOutputTokens', 'Max output tokens'],
+];
+
+function ModelRow({ connection, model }: { connection: ConnectionView; model: ModelView }) {
+  const [editing, setEditing] = useState(false);
+  const initial = (): Record<string, string> => Object.fromEntries(RATE_FIELDS.map(([key]) => [key, String((model as unknown as Record<string, number | null>)[key] ?? '')]));
+  const [draft, setDraft] = useState(initial);
+  const action = useAction();
+  const before = initial();
+  const changed = Object.keys(draft).filter((key) => draft[key] !== before[key]);
+  const put = (body: Record<string, unknown>) => api('PUT', `/connections/${connection.id}/models`, { model: model.model, ...body });
+  const save = () => action.run(async () => {
+    await put(Object.fromEntries(changed.map((key) => [key, draft[key] === '' ? null : Number(draft[key])])));
+    setEditing(false);
+  });
+  const price = (rate: number | null) => (rate === null ? '-' : `${connection.currency === 'USD' ? '$' : ''}${rate}`);
+  const source = model.rateSource === 'catalog' ? `Prices from catalog ${model.catalogVersion ?? ''}` : model.rateSource === 'manual' ? `Prices set by hand ${model.effectiveDate ?? ''}` : 'No price source';
+  return (
+    <div className={`model ${model.enabled ? '' : 'off'}`}>
+      <div className="model-row">
+        <span><code>{model.model}</code>{model.enabled ? null : <span className="small muted"> off</span>}{model.enabled && !model.runnable ? <span className="error small"> needs a price to run</span> : null}</span>
+        <span>{price(model.inputRate)}</span>
+        <span>{price(model.outputRate)}</span>
+        <button className="btn link small" aria-expanded={editing} aria-label={`${editing ? 'Close' : 'Edit'} ${model.model}`} onClick={() => { setDraft(initial()); setEditing(!editing); }}>{editing ? 'Close' : 'Edit'}</button>
+      </div>
+      {editing ? (
+        <div className="panel">
+          <div className="fields rates">
+            {RATE_FIELDS.map(([key, title]) => <label key={key}>{title}<input inputMode="decimal" value={draft[key]} placeholder="not set" onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /></label>)}
+          </div>
+          <div className="row wrap">
+            <button className="btn primary" disabled={action.busy || !changed.length} onClick={save}>Save</button>
+            <button className="btn" disabled={action.busy} onClick={() => action.run(() => put({ enabled: !model.enabled }))}>{model.enabled ? 'Turn off' : 'Turn on'}</button>
+            <button className="btn danger" disabled={action.busy} onClick={() => action.run(() => api('POST', `/connections/${connection.id}/models/remove`, { model: model.model }))}>Remove</button>
+            <span className="small muted">{source}</span>
+          </div>
+        </div>
+      ) : null}
+      {action.error ? <p className="error small">{action.error}</p> : null}
+    </div>
   );
 }
 
@@ -407,9 +488,9 @@ function CatalogSettings({ url }: { url: string }) {
   const [value, setValue] = useState(url);
   const action = useAction();
   return (
-    <div className="card">
-      <h3>Rate catalog</h3>
-      <p className="small muted">Check for Price Updates reads a versioned rate catalog. With no URL it uses the one bundled with the app; set an https URL to use a maintained one. Prices are only ever applied when you choose to.</p>
+    <div>
+      <h3>Price catalog</h3>
+      <p className="small muted">Check for price updates reads a versioned price catalog. With no URL it uses the one bundled with the app; set an https URL to use a maintained one. Prices are only ever applied when you choose to.</p>
       <div className="row">
         <input className="grow" value={value} placeholder="https://… (optional)" onChange={(event) => setValue(event.target.value)} />
         <button className="btn" disabled={action.busy || value === url} onClick={() => action.run(() => api('PUT', '/settings', { catalogUrl: value }))}>Save</button>

@@ -153,9 +153,37 @@ CREATE TABLE IF NOT EXISTS posts (
   body TEXT NOT NULL,
   mentions TEXT NOT NULL DEFAULT '[]',
   file_refs TEXT NOT NULL DEFAULT '[]',
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  ask TEXT,
+  handoff_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS posts_run ON posts (run_id, id);
+
+-- Acknowledgements (choice is null) and answers to questions. One per person per post; a new one replaces it.
+CREATE TABLE IF NOT EXISTS responses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  post_id INTEGER NOT NULL,
+  author_id TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  choice TEXT,
+  note TEXT,
+  created_at INTEGER NOT NULL,
+  UNIQUE (post_id, author_id)
+);
+CREATE INDEX IF NOT EXISTS responses_run ON responses (run_id, post_id);
+
+-- What each agent was told, said and did, call by call. Only the export reads it.
+CREATE TABLE IF NOT EXISTS transcript (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  turn INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  content TEXT NOT NULL,
+  ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS transcript_run ON transcript (run_id, id);
 
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -163,7 +191,8 @@ CREATE TABLE IF NOT EXISTS notifications (
   agent_id TEXT NOT NULL,
   post_id INTEGER NOT NULL,
   reason TEXT NOT NULL,
-  delivered_at INTEGER
+  delivered_at INTEGER,
+  response_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS notifications_agent ON notifications (run_id, agent_id, delivered_at);
 
@@ -242,6 +271,9 @@ export class Db {
     const has = (table: string, column: string) => this.all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
     if (!has('runs', 'options')) this.raw.exec('ALTER TABLE runs ADD COLUMN options TEXT');
     if (!has('requests', 'app_cached')) this.raw.exec('ALTER TABLE requests ADD COLUMN app_cached INTEGER NOT NULL DEFAULT 0');
+    if (!has('posts', 'ask')) this.raw.exec('ALTER TABLE posts ADD COLUMN ask TEXT');
+    if (!has('posts', 'handoff_id')) this.raw.exec('ALTER TABLE posts ADD COLUMN handoff_id INTEGER');
+    if (!has('notifications', 'response_id')) this.raw.exec('ALTER TABLE notifications ADD COLUMN response_id INTEGER');
     if (!has('agents', 'look')) {
       this.raw.exec('ALTER TABLE agents ADD COLUMN look INTEGER NOT NULL DEFAULT 0');
       this.all<{ id: string }>('SELECT id FROM agents WHERE deleted_at IS NULL ORDER BY created_at, rowid')
