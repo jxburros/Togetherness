@@ -13,6 +13,9 @@ const finish = (action: string) => ({ name: 'finish_turn', arguments: { action }
 const by = (name: string) => h!.fake.requests.filter((request) => agentName(request) === name);
 const text = (request: FakeRequest) => request.messages[turnStart(request)]?.content ?? '';
 const everything = (name: string) => JSON.stringify(by(name).at(-1)!.messages);
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Resolves once this agent has sent its nth request: with one place at a time, that also means earlier places have passed. */
+const asked = (name: string, times = 1) => h!.waitFor(() => by(name).length >= times, `request ${times} from ${name}`);
 const posts = (state: any) => state.posts.filter((entry: any) => entry.kind === 'post').map((entry: any) => entry.body);
 const logged = (state: any, part: string) => state.activity.some((entry: any) => entry.summary.includes(part));
 
@@ -52,15 +55,20 @@ describe('opening round', () => {
   });
 
   it('moves on after the first-post time and gives a second chance at the end', async () => {
-    const brain: Brain = (request) => {
+    const brain: Brain = async (request) => {
       const me = agentName(request);
       const calls = callsMade(request).length;
-      if (me === 'Ada' && calls === 0) return { delayMs: 1600, toolCalls: [{ name: 'list_files', arguments: {} }] };
+      if (me === 'Ada' && calls === 0) {
+        await asked('Bo');
+        return { toolCalls: [{ name: 'list_files', arguments: {} }] };
+      }
       if (me === 'Ada' && calls === 1) return { toolCalls: [finish('wait')] };
       if (me === 'Ada' && calls === 2) return { toolCalls: [post('Ada at last'), finish('wait')] };
-      return { delayMs: me === 'Bo' ? 800 : 0, toolCalls: calls === 0 ? [post(`${me} here`), finish('wait')] : [finish('wait')] };
+      // Ada's turn has to be over before its second chance comes.
+      if (me === 'Bo' && calls === 0) await asked('Ada', 2).then(() => sleep(300));
+      return { toolCalls: calls === 0 ? [post(`${me} here`), finish('wait')] : [finish('wait')] };
     };
-    const id = await start(brain, ['Ada', 'Bo', 'Cy'], { openingSeconds: 1 });
+    const id = await start(brain, ['Ada', 'Bo', 'Cy'], { openingSeconds: 2 });
     const ended = await runEnded(h!, id);
     expect(posts(ended)).toEqual(['Bo here', 'Cy here', 'Ada at last']);
     expect(text(by('Bo')[0]!)).not.toContain('Ada');
@@ -69,15 +77,18 @@ describe('opening round', () => {
   });
 
   it('holds a late first post for the second chance, where it can be changed or left as it is', async () => {
-    const brain: Brain = (request) => {
+    const brain: Brain = async (request) => {
       const me = agentName(request);
       const calls = callsMade(request).length;
-      if (me === 'Cy') return { delayMs: calls === 0 ? 900 : 0, toolCalls: calls === 0 ? [post('Cy here'), finish('wait')] : [finish('wait')] };
-      if (calls === 0) return { delayMs: 1400, toolCalls: [post(`${me} late`), post(`${me} extra`)] };
+      // Both late posts have to be in before Cy's ends the first pass.
+      if (me === 'Cy' && calls === 0) await sleep(400);
+      if (me === 'Cy') return { toolCalls: calls === 0 ? [post('Cy here'), finish('wait')] : [finish('wait')] };
+      if (calls === 0) await asked(me === 'Ada' ? 'Bo' : 'Cy');
+      if (calls === 0) return { toolCalls: [post(`${me} late`), post(`${me} extra`)] };
       if (me === 'Ada' && calls === 2) return { toolCalls: [post('Ada changed'), finish('wait')] };
       return { toolCalls: [finish('continue')].map((call) => (calls > 2 ? finish('wait') : call)) };
     };
-    const id = await start(brain, ['Ada', 'Bo', 'Cy'], { openingSeconds: 1 });
+    const id = await start(brain, ['Ada', 'Bo', 'Cy'], { openingSeconds: 2 });
     const ended = await runEnded(h!, id);
     expect(posts(ended)).toEqual(['Cy here', 'Ada changed', 'Bo late']);
     expect(everything('Ada')).toContain('Your time to post had passed, so this post is being held');
@@ -91,10 +102,10 @@ describe('opening round', () => {
     const brain: Brain = (request) => {
       const me = agentName(request);
       const calls = callsMade(request).length;
-      if (me === 'Bo' && calls === 0) return { delayMs: 4000, toolCalls: [finish('wait')] };
+      if (me === 'Bo' && calls === 0) return { delayMs: 5500, toolCalls: [finish('wait')] };
       return { toolCalls: calls === 0 ? [post(`${me} here`), finish('wait')] : [finish('wait')] };
     };
-    const id = await start(brain, ['Ada', 'Bo', 'Cy'], { openingSeconds: 1, secondChanceSeconds: 1 });
+    const id = await start(brain, ['Ada', 'Bo', 'Cy'], { openingSeconds: 2, secondChanceSeconds: 1 });
     const ended = await runEnded(h!, id);
     expect(posts(ended)).toEqual(['Ada here', 'Cy here']);
     expect(logged(ended, 'Bo was given a second chance')).toBe(true);
