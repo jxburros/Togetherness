@@ -163,7 +163,7 @@ export type OpeningView =
 function openingText(view: OpeningView): string {
   if (view.stage === 'over') return 'This is your opening turn. Your teammates have already started.';
   if (view.stage === 'together') return 'This is your opening turn. Every agent is starting at this moment, so an empty board does not mean nobody has a plan.';
-  return `Every agent on the team has been given the same directive and will have an opportunity to make one opening post on the board, one at a time, capped at ${view.maxChars} characters. No agent will be able to make a second post, change files, or propose a handoff until every agent on the team has had an opportunity to post. You may read the existing files.`;
+  return `Every agent on the team has been given the same directive and will have an opportunity to make one opening post on the board, one at a time, capped at ${view.maxChars} characters. No agent will be able to make a second post, change files, or propose a handoff until every agent on the team has had an opportunity to post. You may read the existing files. It is now your turn to post.`;
 }
 
 export function briefing(input: Briefing): string {
