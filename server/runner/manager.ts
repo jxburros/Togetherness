@@ -6,6 +6,7 @@ import type { EventHub } from '../events.js';
 import { isInside } from '../paths.js';
 import { InputError, presets, reachesInternet, type Providers } from '../providers.js';
 import type { Ledger } from '../usage.js';
+import type { PageViewer, Step } from '../viewer.js';
 import { BoundaryError, FileError, Workspace } from '../workspace.js';
 import { FACTORY_DEFAULTS, limitsFromDefaults, mergeDefaults, mergeLimits, type Limits, type RunDefaults, type RunOptions } from './limits.js';
 import { RunController, type AgentSeed } from './run.js';
@@ -72,7 +73,7 @@ interface HandoffRow {
 export class RunManager {
   private active: RunController | null = null;
 
-  constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, private dataDir: string) {}
+  constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, private dataDir: string, private viewer: PageViewer | null = null) {}
 
   /**
    * Called once at startup. A run that was in progress when the app went away
@@ -181,7 +182,7 @@ export class RunManager {
         );
       }
     });
-    const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, directive, folder, limits, seeds, postingOrder);
+    const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, directive, folder, limits, seeds, postingOrder, this.viewer);
     this.active = controller;
     controller.start(() => {
       if (this.active === controller) this.active = null;
@@ -308,6 +309,7 @@ export class RunManager {
       files,
       usage: this.ledger.runUsage(id),
       connections,
+      looks: this.looks(id),
       unresolved,
     };
   }
@@ -325,6 +327,18 @@ export class RunManager {
        ) WHERE (n - 1) % ? = 0 ORDER BY n LIMIT ?`, id, unit, MAX_PATCHES,
     ).map((call) => ({ agentId: call.agent_id, live: call.status === 'in_flight' }));
     return { unit, size: Math.max(Math.ceil(maxCalls / unit), patches.length), patches };
+  }
+
+  /** What agents saw when they looked at pages, without the pictures themselves. */
+  looks(id: string) {
+    return this.db.all<{ id: number; agent_name: string; path: string; screen: string; steps: string; notes: string; ts: number }>(
+      'SELECT id, agent_name, path, screen, steps, notes, ts FROM looks WHERE run_id = ? ORDER BY id', id,
+    ).map((look) => ({ id: look.id, agent: look.agent_name, path: look.path, screen: look.screen, steps: parseJson<Step[]>(look.steps, []), notes: parseJson<string[]>(look.notes, []), at: look.ts }));
+  }
+
+  lookImage(id: string, look: number): Buffer | null {
+    const row = this.db.get<{ image: Uint8Array }>('SELECT image FROM looks WHERE run_id = ? AND id = ?', id, look);
+    return row ? Buffer.from(row.image) : null;
   }
 
   files(id: string) {

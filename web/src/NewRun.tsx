@@ -7,6 +7,7 @@ import type { ConnectionView } from './Providers';
 
 interface Meta {
   defaults: DefaultValues;
+  browser: string | null;
 }
 
 interface Listing {
@@ -123,6 +124,8 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
         </div>
         {browsing ? <FolderBrowser start={folder} onPick={(path) => { setFolder(path); setBrowsing(false); }} /> : null}
         <p className="small muted">Agents can only list, read and write text files inside this folder. Links that lead out of it, <code>.git</code> and <code>.env</code> files are off limits to them.</p>
+
+        {meta.data ? <p className="small muted">{meta.data.browser ? `Agents can also look at web pages in the folder. ${meta.data.browser} shows them, hidden and without internet.` : 'Agents cannot see web pages they make, because no Edge or Chrome was found on this computer.'}</p> : null}
 
         <h3>Limits</h3>
         <p className="small muted">

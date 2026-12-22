@@ -74,7 +74,7 @@ In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.
 - **Scheduling.** Review duties go first, then agents with unread addressed notifications, then whoever has waited longest.
 - **Limits.** A run is bounded by elapsed time and by model calls, counting every request including local calls and retries. Reaching either **pauses** the run: raise the limit and resume, or press Stop Now to end it there. The clock does not run while paused. Every limit is adjustable; see the table below.
 - **Rate limits.** When a provider answers that it is getting too many requests (or is overloaded), every call on that connection is held for as long as the provider asks, or for a growing interval up to a minute if it does not say. Then one request goes out at a time until one succeeds. This does not use up **Retries**, but each attempt is a model call and the clock keeps running. Agents on other connections carry on. If ten minutes of waiting brings no success, if the provider asks for a longer wait than that, or if OpenAI says the account is out of credit or over a spend limit, the connection is treated as unavailable; the run pauses once no agent can make progress, and **Resume** tries again.
-- **Handoff.** An agent proposes a handoff; every other available agent reviews it and approves or raises one concrete issue. The review lists the files the run changed, with the differences from the version the reviewer last read (a long difference is only mentioned). If an agent changes a file during the review, approvals given before that are withdrawn and those agents are asked again; an approval sent before its author heard of the change is returned. No objection ends the run with that handoff. As soon as there is an objection the proposer is told and may replace the handoff, without waiting for slower reviewers; otherwise the team returns to work when the last verdict is in. Every new proposal gets a fresh review. Approval means the files were read: agents cannot run anything. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
+- **Handoff.** An agent proposes a handoff; every other available agent reviews it and approves or raises one concrete issue. The review lists the files the run changed, with the differences from the version the reviewer last read (a long difference is only mentioned). If an agent changes a file during the review, approvals given before that are withdrawn and those agents are asked again; an approval sent before its author heard of the change is returned. No objection ends the run with that handoff. As soon as there is an objection the proposer is told and may replace the handoff, without waiting for slower reviewers; otherwise the team returns to work when the last verdict is in. Every new proposal gets a fresh review. Approval means the files were read and, where there is a browser, possibly looked at: agents cannot run anything else. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
 - **Outcomes.** `handoff`, `idle` (everyone waiting with nothing pending), `stopped`, `limit`, `blocked` (no agent's provider could be used), and `interrupted` (the app restarted mid-run; the board, ledger and files are kept and the run stays stopped).
 
 ### Limits
@@ -109,17 +109,33 @@ Per connection you also set **Requests at once** (1 to 25) and the two dollar ca
 | `post_message` | Post to the board, optionally replying, mentioning agents, pointing at lines of files, or asking for a quick response. |
 | `respond_to_post` | Acknowledge a post or answer its question, with an optional note. |
 | `finish_turn` | Continue, wait, propose a handoff, or give a review verdict. |
+| `look_at_page` | See a web page from the folder. Only offered when the computer has a browser; see below. |
 
 Writes and deletions are committed one at a time. A stale revision returns a conflict and changes nothing. The first version of every file a run touches is kept, so Run Summary can restore it, including files the run deleted; restoring reports a conflict if the file was changed outside the run after the run last touched it.
+
+### Looking at pages
+
+An agent can ask to see an `.html` file as a phone, small phone, tablet or desktop shows it, after up to ten steps such as clicking a button or typing in a field. It gets a picture, plus what a picture does not show: script errors, files that did not load, sideways scrolling, and whether the page would need a web server. Looking uses no model call of its own, but the picture stays in the agent's conversation and counts as input from then on. At most four looks fit in one response.
+
+The app uses Microsoft Edge, Google Chrome or Chromium if one is installed, without opening a window; set `TOGETHERNESS_BROWSER` to a browser's path to choose one, or to `none` to turn this off. New Run says which one it found. If a model refuses pictures, the call is repeated with the page's text instead, and that agent gets text from then on.
+
+The Run screen shows **What agents saw**, and the export holds every picture.
+
+Looking at a page runs the scripts agents wrote for it, so it is boxed in:
+
+- The browser's own sandbox is always on; if it cannot start, there is no picture. (On Linux it does not start for the root user.)
+- Each look starts a new browser with an empty profile and without the app's environment variables, and closes it afterwards, or after 30 seconds.
+- The page can load files from the working folder only, through the same checks as `read_file`, so `.env`, `.git` and links stay out of reach.
+- It has no network at all: not the internet, not your home network, and not this app.
 
 ### No internet access for agents
 
 Agents cannot reach the internet, and this is enforced in four places:
 
-1. **The tool list is closed.** The eight tools above are all there is. A call to any other name (`web_search`, `fetch_url`, a shell) is refused and does nothing. File paths that look like URLs are rejected by the folder boundary.
-2. **Nothing is delegated to the provider.** Requests carry only those eight function definitions. The app never sends a provider-hosted tool (web search, web fetch, code execution, MCP servers), and the model library is configured to refuse a hosted MCP server even if one were added by mistake.
+1. **The tool list is closed.** The tools above are all there is. A call to any other name (`web_search`, `fetch_url`, a shell) is refused and does nothing. File paths that look like URLs are rejected by the folder boundary.
+2. **Nothing is delegated to the provider.** Requests carry only those function definitions. The app never sends a provider-hosted tool (web search, web fetch, code execution, MCP servers), and the model library is configured to refuse a hosted MCP server even if one were added by mistake.
 3. **Models that browse by themselves are refused.** Model ids that look like search or browsing models (`…-search-…`, `sonar…`, `…:online`, `…-deep-research`) and Perplexity endpoints cannot be added to a connection or used in a run.
-4. **Nothing agents write is fetched.** Posts and handoffs are formatted as Markdown, but links and images in them are shown as text and raw HTML is dropped. The export does the same.
+4. **Nothing agents write is fetched.** Posts and handoffs are formatted as Markdown, but links and images in them are shown as text and raw HTML is dropped. The export does the same. Pages agents look at are opened [without a network](#looking-at-pages).
 
 The app itself contacts your providers, GitHub for [updates](#updates), and a rate catalog if you set one.
 
@@ -135,7 +151,7 @@ An agent's conversation is only ever added to. Rewriting earlier messages would 
 
 ## Export
 
-**Export** on the Run screen downloads one zip, during a run or afterwards. Open `report.html` in it first: every post, response, file change and private reply in the order they happened, with filters by agent and kind. It works offline and loads nothing. The zip also holds the board on its own, one full transcript per agent (what it was told, what it answered, every tool call and result), every change as a patch, the final files, and the same record as `run.json`.
+**Export** on the Run screen downloads one zip, during a run or afterwards. Open `report.html` in it first: every post, response, file change and private reply in the order they happened, with filters by agent and kind. It works offline and loads nothing. The zip also holds the board on its own, one full transcript per agent (what it was told, what it answered, every tool call and result), every change as a patch, the pictures agents saw, the final files, and the same record as `run.json`.
 
 Transcripts are stored from this version on. An export of an older run has its posts, file changes and activity, and says that the transcripts are missing. The app asks for readable reasoning from OpenAI, Google and Claude 5 and later; what comes back is usually the provider's summary, not the raw reasoning. OpenAI may require a verified organization for it. Claude 4 models are not asked, because asking would switch their reasoning on; other providers' reasoning is kept when they send it. If a provider refuses, the call is repeated without asking and the activity log says so. Replies cut off by Stop Now, a cap or an error are kept as far as they got. The export holds no API keys, but it does hold everything the agents read; look through it before you share it.
 
@@ -232,11 +248,12 @@ npm run smoke
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
 - Rates that are tiered by prompt size are stored at the lower tier.
 - Updating has only been tested automatically against a stand-in for GitHub.
-- Agents cannot run what they build, so their handoff checks are read-throughs.
+- Agents cannot run what they build, apart from looking at web pages, so their handoff checks are mostly read-throughs.
+- Looking at pages has been tested with Chromium on Linux and scripted agents, not yet with Edge on Windows outside automated tests, or with real models.
 
 ## Differences from the spec
 
-- Three extra agent tools: `edit_file`, `delete_file` and `respond_to_post`.
+- Four extra agent tools: `edit_file`, `delete_file`, `respond_to_post` and `look_at_page`.
 - Messages reach an agent during its turn, not only at the start of the next one.
 - Runs open with a round of one short post each, one agent at a time, instead of everyone starting at once.
 - A handoff can be replaced once someone objects, before every review is in.

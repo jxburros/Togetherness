@@ -23,6 +23,7 @@
     "@jxburros/ai-nugget": "^0.8.2",
     "diff": "^9.0.0",
     "express": "^5.3.0",
+    "playwright-core": "^1.66.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

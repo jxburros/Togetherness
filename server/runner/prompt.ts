@@ -35,7 +35,9 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     '## How the workspace works',
     '- The message board and the working folder are the only things you share with your teammates. Nobody on the team sees your plain-text replies or your reasoning.',
     "- You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.",
-    '- You cannot run code, open a browser or reach the internet.',
+    run.tools.some((tool) => tool.name === 'look_at_page')
+      ? '- You cannot run code or reach the internet. You can look at web pages in the working folder with look_at_page.'
+      : '- You cannot run code, open a browser or reach the internet.',
     '- A post wakes the agents it mentions. A reply also wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes wake nobody; you are told what teammates changed when you next act.',
     '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file changes during the review, agents who had already approved are asked again. State only what is true of the files as they are now.',
     '- If every agent is waiting and nothing is pending, the run ends.',

@@ -51,7 +51,7 @@ Most ideas in this document are things to turn on or off to see what changes. In
 | Shared spaces | Team space, library, persistent board and other memory |
 | Consequences | Personal budgets, feedback, scores |
 | Skills | Written know-how an agent can open when it is relevant |
-| Local tools | Running a command, taking a screenshot |
+| Local tools | Running a command, looking at a page |
 | Connectors | Links to outside services, such as MCP servers |
 
 Skills, local tools and connectors are listed from least to most risky, which is also the order to add them. Skills are only text, though they do steer behaviour. Connectors can bring in untrusted text and send information out, and would mean deliberately loosening the rule that agents have no internet access. They come last, one at a time.
@@ -292,7 +292,7 @@ It can be built and tried before any hardware is set up, against a virtual machi
 
 - **Missing packages.** Without internet access, `npm install` will not work. Preload common tools, and let agents ask the user for others.
 - **Runaway jobs.** Limit time, memory, disk space and output size.
-- **Seeing results.** A preinstalled browser would let agents take screenshots.
+- **Seeing results.** Agents can already look at plain web pages. A project that needs a build or its own server would have to be opened from inside the sandbox.
 - **Leaving the sandbox.** It protects the user only while the code stays there. Running a finished project on the main computer is a separate decision.
 
 ### More than one machine

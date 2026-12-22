@@ -185,6 +185,21 @@ CREATE TABLE IF NOT EXISTS transcript (
 );
 CREATE INDEX IF NOT EXISTS transcript_run ON transcript (run_id, id);
 
+-- What agents saw when they looked at a page they were building.
+CREATE TABLE IF NOT EXISTS looks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  path TEXT NOT NULL,
+  screen TEXT NOT NULL,
+  steps TEXT NOT NULL,
+  notes TEXT NOT NULL,
+  image BLOB NOT NULL,
+  ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS looks_run ON looks (run_id, id);
+
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL,

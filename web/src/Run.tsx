@@ -33,6 +33,7 @@ interface RunState {
   files: Array<{ path: string; created: boolean; deleted: boolean; disk: string; changes: Array<{ id: number; agent_name: string; op: string; ts: number }> }>;
   usage: Array<{ connectionId: string; connectionName: string; usage: any; byModel: Array<{ model: string; requests: number; cost: number }> }>;
   connections: Array<{ id: string; name: string; kind: string; currency: string; cap: CapView }>;
+  looks: Array<{ id: number; agent: string; path: string; screen: string; steps: Array<{ action: string; selector?: string; text?: string; key?: string }>; notes: string[]; at: number }>;
   unresolved: string[];
 }
 
@@ -70,6 +71,7 @@ export function Run({ runId }: { runId: string }) {
         </div>
         <div className="col side">
           <FilesPanel state={data} open={openFile} onOpen={setOpenFile} />
+          <LooksPanel state={data} />
           <UsagePanel state={data} />
           <ActivityPanel state={data} />
         </div>
@@ -120,7 +122,7 @@ function Controls({ state }: { state: RunState }) {
         </div>
       </div>
       {run.reason ? <p className="reason">{run.reason}</p> : null}
-      {run.outcome === 'handoff' ? <p className="notice">The approval means the reviewers read the files. Agents cannot run code or open a browser, so nothing has been tried out yet.</p> : null}
+      {run.outcome === 'handoff' ? <p className="notice">The approval means the reviewers read the files. {state.looks.length ? `Agents looked at the pages in a browser ${state.looks.length === 1 ? 'once' : `${state.looks.length} times`}, but could not run anything else, so try it yourself.` : 'Nobody has tried it out yet.'}</p> : null}
       {run.status !== 'ended' && (editing || (run.status === 'paused' && atLimit)) ? (
         <div className="limits-editor">
           <div className="small muted">Any limit can be changed while the run is going; empty fields stay as they are. Changes apply from the next model call.</div>
@@ -328,6 +330,29 @@ function FilesPanel({ state, open, onOpen }: { state: RunState; open: string | n
           <FileDiff key={opened.path} runId={state.run.id} path={opened.path} writes={opened.changes.length} />
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** The pictures agents were shown of the pages they are building, newest first. */
+function LooksPanel({ state }: { state: RunState }) {
+  const [all, setAll] = useState(false);
+  if (!state.looks.length) return null;
+  const newest = [...state.looks].reverse();
+  return (
+    <div>
+      <div className="row between">
+        <h2>What agents saw</h2>
+        {newest.length > 6 ? <button className="btn link small" onClick={() => setAll(!all)}>{all ? 'Show recent' : `Show all ${newest.length}`}</button> : null}
+      </div>
+      <div className="looks">
+        {(all ? newest : newest.slice(0, 6)).map((look) => (
+          <a key={look.id} href={`/api/runs/${state.run.id}/looks/${look.id}`} target="_blank" rel="noreferrer">
+            <img loading="lazy" src={`/api/runs/${state.run.id}/looks/${look.id}`} alt={`${look.path} on a ${look.screen.replace('_', ' ')} screen`} />
+            <strong>{look.agent}</strong> <span className="small muted">{timeOfDay(look.at)} · {look.path}, {look.screen.replace('_', ' ')}{look.steps.length ? `, after ${look.steps.length} step${look.steps.length === 1 ? '' : 's'}` : ''}{look.notes.length ? ` · ${look.notes.length} note${look.notes.length === 1 ? '' : 's'}` : ''}</span>
+          </a>
+        ))}
+      </div>
     </div>
   );
 }

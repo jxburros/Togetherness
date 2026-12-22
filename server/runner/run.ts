@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import type { AIError, ChatMessage, ToolCall, ToolSchema, Usage } from '@jxburros/ai-nugget';
+import type { AIError, ChatMessage, ContentPart, ToolCall, ToolSchema, Usage } from '@jxburros/ai-nugget';
 import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
 import { Board, BoardError, SYSTEM_ID, USER_ID, type PostView } from '../board.js';
 import type { Db } from '../db.js';
@@ -8,12 +8,13 @@ import type { EventHub } from '../events.js';
 import type { Providers } from '../providers.js';
 import { InputError } from '../providers.js';
 import { meteredFetch } from '../meter.js';
-import { estimateRequestTokens, type Ledger } from '../usage.js';
+import { estimateRequestTokens, IMAGE_TOKENS, type Ledger } from '../usage.js';
+import type { Look, PageViewer } from '../viewer.js';
 import { BoundaryError, ConflictError, FileError, Workspace } from '../workspace.js';
 import { FileAwareness } from './awareness.js';
 import { mergeLimits, type Limits } from './limits.js';
 import { briefing, midTurnUpdate, systemPrompt, type OpeningView, type ReviewRequest } from './prompt.js';
-import { TOOL_SCHEMAS, checkArguments } from './tools.js';
+import { LOOK_TOOL, TOOL_SCHEMAS, checkArguments, lookRequest } from './tools.js';
 
 export type { Limits };
 
@@ -70,6 +71,10 @@ interface AgentRt extends AgentSeed {
   compactAt: number;
   /** Ask the provider for readable reasoning; off once it has refused to give any. */
   askReasoning: boolean;
+  /** Whether the model takes pictures: unknown until it has answered a request that held one. */
+  seesPictures: boolean | null;
+  /** Pictures in the conversation, with the page's text to put in their place if they have to go. */
+  pictures: Array<{ message: ChatMessage; text: string }>;
   /** The team has been told this agent cannot continue. */
   announcedDown: boolean;
   /** Which file versions it has seen and which changes it has been told about. */
@@ -151,6 +156,16 @@ const ERROR_DETAIL_CHARS = 1000;
 /** Longest first post in the opening round. */
 const OPENING_POST_CHARS = 600;
 
+/** Each look takes a second or more and adds a picture to the conversation. */
+const LOOKS_PER_RESPONSE = 4;
+
+/**
+ * The provider would not take a picture. How they say so varies, so for a model
+ * that has never accepted one any refusal of the request counts.
+ */
+const isPictureRefusal = (failure: AIError, message: string, accepted: boolean) => !isThrottled(failure) && failure.kind !== 'context_length'
+  && (/image|picture|vision|multimodal|modalit/i.test(message) || (!accepted && (failure.kind === 'invalid_request' || failure.kind === 'not_found')));
+
 /** Claude signs its thinking against everything before it and refuses the conversation if that has changed. */
 const isSignatureMismatch = (failure: AIError) => failure.kind === 'invalid_request' && /signature|thinking.{0,40}block/i.test(String(failure.message ?? ''));
 
@@ -184,6 +199,8 @@ export class RunController {
   reason: string | null = null;
 
   private agents: AgentRt[];
+  /** Fixed for the run: providers cache the tool list along with the conversation. */
+  private tools: ToolSchema[];
   private waiters: Waiter[] = [];
   private seq = 0;
   private active = new Map<string, number>();
@@ -217,7 +234,10 @@ export class RunController {
     seeds: AgentSeed[],
     /** Agent ids in the order of their first posts, 'random', or null to start everyone at once. */
     postingOrder: string[] | 'random' | null = null,
+    /** Null when there is no browser on this computer; then agents are not offered the tool. */
+    private viewer: PageViewer | null = null,
   ) {
+    this.tools = viewer ? [...TOOL_SCHEMAS, LOOK_TOOL] : TOOL_SCHEMAS;
     this.workspace = new Workspace(db, id, folder);
     this.agents = seeds.map((seed) => {
       const row = this.providers.row(seed.connectionId);
@@ -244,6 +264,8 @@ export class RunController {
         // Local models are often short on context and cost nothing to re-read, so theirs is trimmed every turn.
         compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
         askReasoning: true,
+        seesPictures: null,
+        pictures: [],
         announcedDown: false,
         files: new FileAwareness(this.workspace, seed.id),
       };
@@ -864,7 +886,7 @@ export class RunController {
   /** The agent's standing instructions, built once: they must not vary between its requests. */
   private systemFor(agent: AgentRt): string {
     if (agent.system === null) {
-      agent.system = systemPrompt(agent, { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: TOOL_SCHEMAS });
+      agent.system = systemPrompt(agent, { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: this.tools });
       this.record(agent, 'system', agent.system);
     }
     return agent.system;
@@ -996,8 +1018,9 @@ export class RunController {
         }
 
         const results: ChatMessage[] = [];
+        const looks: Look[] = [];
         for (const call of reply.calls) {
-          const outcome = await this.executeCall(agent, turn, call);
+          const outcome = await this.executeCall(agent, turn, call, looks);
           results.push({ role: 'tool', toolCallId: call.id, name: call.name, content: JSON.stringify(outcome) });
         }
         // The assistant message and all of its results are added together so the transcript is never left half-answered.
@@ -1006,6 +1029,7 @@ export class RunController {
           : { role: 'assistant', content: reply.text, providerState: reply.providerState, toolCalls: reply.calls });
         agent.messages.push(...results);
         this.record(agent, 'results', results.map((result) => ({ name: result.name, result: result.content })));
+        this.showPictures(agent, looks);
         if (turn.fenced) throw new Halt('fenced');
         // Nothing more to do until the round is over, and the next agent may need this connection.
         if (!turn.finished && (this.opening?.posted.has(agent) || (this.opening?.held.has(agent) && this.opening.speaker !== agent))) {
@@ -1084,7 +1108,7 @@ export class RunController {
       const askReasoning = agent.askReasoning && row ? this.providers.reasoningOptions(row, agent.model) : undefined;
       try {
         if (!row) throw new Halt('blocked', { kind: 'unavailable', detail: `Connection ${agent.connectionName} no longer exists.` });
-        const tools: ToolSchema[] = TOOL_SCHEMAS;
+        const tools = this.tools;
         const history = agent.toolMode === 'promptJson' ? agent.messages.map(toPromptJsonMessage) : agent.messages;
         const messages: ChatMessage[] = [{ role: 'system', content: this.systemFor(agent) }, ...history];
         const model = this.providers.models(agent.connectionId).find((candidate) => candidate.model === agent.model);
@@ -1183,6 +1207,7 @@ export class RunController {
           this.schedulePump();
         }
       }
+      if (!failure && agent.pictures.length) agent.seesPictures = true;
       if (!failure) return { text, calls: truncated ? [] : calls, providerState, truncated, reasoning };
       if (this.status === 'ended') throw new Halt('ended');
       if (turn.fenced || failure.kind === 'canceled') throw new Halt('fenced');
@@ -1190,6 +1215,14 @@ export class RunController {
       const message = String(explanation ?? failure.message ?? failure.kind);
       if (isSignatureMismatch(failure) && this.forgetSigned(agent, true)) {
         this.log(agent, 'provider', `${agent.connectionName} would not accept ${agent.name}'s earlier reasoning; it was dropped and the call is being repeated.`);
+        continue;
+      }
+      // A model without vision refuses the whole request. Try once more without the picture; if that was not it, the same error comes back.
+      if (agent.pictures.length && isPictureRefusal(failure, message, agent.seesPictures === true)) {
+        const cannot = agent.seesPictures !== true;
+        if (cannot) agent.seesPictures = false;
+        this.dropPictures(agent, (page) => (cannot ? `(not shown: your model does not take pictures. This is the text on the page.)\n${page}` : '(picture removed)'));
+        this.log(agent, 'provider', `${agent.connectionName} would not take a picture for ${agent.model}; ${cannot ? `${agent.name} gets the page's text instead` : 'the pictures were removed'} and the call is being repeated. ${message.slice(0, 300)}`);
         continue;
       }
       if (askReasoning && (failure.status === 400 || failure.status === 403) && failure.kind !== 'context_length' && /thinking|thought|reasoning|summar/i.test(message)) {
@@ -1232,12 +1265,12 @@ export class RunController {
   // ---- tools -----------------------------------------------------------
 
   /** Validate and carry out one tool call. Every action an agent takes goes through here. */
-  private async executeCall(agent: AgentRt, turn: Turn, call: ToolCall): Promise<Record<string, unknown>> {
+  private async executeCall(agent: AgentRt, turn: Turn, call: ToolCall, looks: Look[]): Promise<Record<string, unknown>> {
     if (this.status === 'ended' || turn.fenced) {
       return { ok: false, error: 'Canceled: the run or this provider was stopped, so this action was not carried out.' };
     }
     if (turn.finished) return { ok: false, error: 'Ignored: finish_turn was already called in this response.' };
-    const checked = checkArguments(call);
+    const checked = checkArguments(call, this.tools);
     if (!checked.ok) {
       this.log(agent, 'error', `${agent.name}: ${checked.error}`);
       return { ok: false, error: checked.error };
@@ -1279,6 +1312,8 @@ export class RunController {
           this.reopenApprovals(agent, result.path);
           return { ok: true, path: result.path, deleted: true };
         }
+        case 'look_at_page':
+          return await this.lookAtPage(agent, turn, args, looks);
         case 'post_message':
           return this.refuseOpeningPost(agent, args) ?? this.publish(agent, args);
         case 'respond_to_post': {
@@ -1305,6 +1340,46 @@ export class RunController {
       if (error instanceof FileError || error instanceof BoardError) return { ok: false, error: error.message };
       throw error;
     }
+  }
+
+  /** The picture itself follows the tool results, in a message of its own: not every provider takes one inside a result. */
+  private async lookAtPage(agent: AgentRt, turn: Turn, args: Record<string, unknown>, looks: Look[]): Promise<Record<string, unknown>> {
+    if (looks.length >= LOOKS_PER_RESPONSE) return { ok: false, error: `At most ${LOOKS_PER_RESPONSE} looks in one response. Look again after you have seen these.` };
+    const checked = lookRequest(args);
+    if (!checked.ok) return checked;
+    const { request } = checked;
+    const look = await this.viewer!.look(this.workspace.root, request, this.stopSignal.signal);
+    // The run may have ended, or this agent's connection may have been stopped, while the page was loading.
+    if (!this.stillRunning() || turn.fenced) return { ok: false, error: 'Canceled: the run or this provider was stopped.' };
+    this.db.run('INSERT INTO looks (run_id, agent_id, agent_name, path, screen, steps, notes, image, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      this.id, agent.id, agent.name, look.path, request.screen, JSON.stringify(request.steps), JSON.stringify(look.notes), look.image, Date.now());
+    this.log(agent, 'look', `${agent.name} looked at ${look.path} on a ${request.screen.replace('_', ' ')} screen${request.steps.length ? ` after ${request.steps.length} step${request.steps.length === 1 ? '' : 's'}` : ''}.`);
+    const result = { ok: true, path: look.path, title: look.title, screen: `${look.width}x${look.height}`, notes: look.notes };
+    if (agent.seesPictures === false) return { ...result, picture: 'Not shown: your model does not take pictures. This is the text on the page.', text: look.text };
+    looks.push(look);
+    return { ...result, picture: 'In the next message.' };
+  }
+
+  private showPictures(agent: AgentRt, looks: Look[]): void {
+    for (const look of looks) {
+      const caption = `What ${look.path} looks like at ${look.width}x${look.height}:`;
+      const message: ChatMessage = { role: 'user', content: [{ type: 'text', text: caption }, { type: 'image', mimeType: 'image/jpeg', dataBase64: look.image.toString('base64') }] };
+      agent.messages.push(message);
+      agent.pictures.push({ message, text: look.text });
+      this.record(agent, 'notice', `${caption} [picture]`);
+    }
+  }
+
+  /** Replace pictures in the conversation with words. Returns true if there were any. */
+  private dropPictures(agent: AgentRt, replacement: (text: string) => string, before = Infinity): boolean {
+    const dropped = agent.pictures.filter(({ message }) => { const at = agent.messages.indexOf(message); return at >= 0 && at < before; });
+    for (const { message, text } of dropped) {
+      const caption = (message.content as ContentPart[])[0]!.text;
+      message.content = `${caption} ${replacement(text)}`;
+    }
+    agent.pictures = agent.pictures.filter((picture) => !dropped.includes(picture));
+    if (dropped.length) this.forgetSigned(agent);
+    return dropped.length > 0;
   }
 
   private finishTurn(agent: AgentRt, turn: Turn, args: Record<string, unknown>): Record<string, unknown> {
@@ -1480,6 +1555,7 @@ export class RunController {
         trimmed = true;
       }
     }
+    if (this.dropPictures(agent, () => '(older picture removed to save context; look again if you need it)', cutoff)) trimmed = true;
     if (trimmed) this.forgetSigned(agent);
     return trimmed;
   }
@@ -1509,6 +1585,7 @@ export class RunController {
     agent.turnStarts = [1];
     this.forgetSigned(agent);
     agent.files.forgetAll();
+    agent.pictures = agent.pictures.filter(({ message }) => agent.messages.includes(message));
   }
 
   // ---- persistence and views --------------------------------------------
@@ -1568,7 +1645,7 @@ function shuffled<T>(items: T[]): T[] {
 }
 
 function transcriptChars(messages: ChatMessage[]): number {
-  return messages.reduce((sum, message) => sum + (typeof message.content === 'string' ? message.content.length : 0) + (message.toolCalls ? JSON.stringify(message.toolCalls).length : 0), 0);
+  return messages.reduce((sum, message) => sum + (typeof message.content === 'string' ? message.content.length : message.content.reduce((chars, part) => chars + (part.type === 'image' ? IMAGE_TOKENS * 4 : part.text?.length ?? 0), 0)) + (message.toolCalls ? JSON.stringify(message.toolCalls).length : 0), 0);
 }
 
 function toPromptJsonMessage(message: ChatMessage): ChatMessage {

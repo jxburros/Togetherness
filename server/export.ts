@@ -25,7 +25,7 @@ interface RequestRow { agent_name: string | null; model: string; status: string;
 interface Reply { text?: string; reasoning?: string; calls?: Array<{ name: string; arguments: unknown }>; truncated?: boolean; failed?: string }
 
 const OUTCOMES: Record<string, string> = {
-  handoff: 'Handoff approved by the team (files read, nothing run)',
+  handoff: 'Handoff approved by the team',
   idle: 'Ended idle', stopped: 'Stopped', limit: 'Ended at a limit', blocked: 'Ended blocked', interrupted: 'Interrupted',
 };
 /** Longest piece of text put on the page; the transcripts hold the whole of it. */
@@ -114,11 +114,15 @@ function transcriptMarkdown(name: string, model: string, rows: TranscriptRow[]):
   return parts.join('\n\n') + '\n';
 }
 
-interface Item { at: number; order: number; who: string; kind: 'post' | 'file' | 'thought' | 'event'; html: string }
+interface Item { at: number; order: number; who: string; kind: 'post' | 'file' | 'look' | 'thought' | 'event'; html: string }
+
+interface Picture { id: number; name: string; data: Buffer }
+
+const stepText = (step: State['looks'][number]['steps'][number]) => [step.action, step.selector, step.text ? `"${step.text}"` : '', step.key].filter(Boolean).join(' ');
 
 const block = (title: string, inner: string) => `<details><summary>${escape(title)}</summary>${inner}</details>`;
 
-function timeline(state: State, changes: ChangeRow[], transcript: TranscriptRow[], activity: ActivityRow[]): Item[] {
+function timeline(state: State, pictures: Picture[], changes: ChangeRow[], transcript: TranscriptRow[], activity: ActivityRow[]): Item[] {
   const names = new Map(state.agents.map((agent) => [agent.id, agent.name]));
   const items: Item[] = [];
   const add = (at: number, who: string, kind: Item['kind'], html: string) => items.push({ at, order: items.length, who, kind, html });
@@ -135,6 +139,13 @@ function timeline(state: State, changes: ChangeRow[], transcript: TranscriptRow[
     const verb = change.op === 'create' ? 'created' : change.op === 'delete' ? 'deleted' : change.op === 'edit' ? 'edited' : 'rewrote';
     add(change.ts, change.agent_name, 'file', block(`${change.agent_name} ${verb} ${change.path}`, diffHtml(patchOf(change))));
   }
+  for (const look of state.looks) {
+    const picture = pictures.find((entry) => entry.id === look.id);
+    const about = [...(look.steps.length ? [`After: ${look.steps.map(stepText).join('; ')}`] : []), ...look.notes];
+    add(look.at, look.agent, 'look', `<figure><figcaption>${escape(look.agent)} looked at ${escape(look.path)} (${escape(look.screen.replace('_', ' '))})</figcaption>`
+      + `${about.length ? `<ul class="refs">${about.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : ''}`
+      + `${picture ? `<img loading="lazy" alt="${escape(look.path)} as ${escape(look.agent)} saw it" src="data:image/jpeg;base64,${picture.data.toString('base64')}">` : ''}</figure>`);
+  }
   for (const post of state.posts) {
     const extra = askLines(post);
     add(post.at, post.author, 'post', `<article id="post-${post.id}"><h3>${escape(postHeading(post))}</h3><div class="md">${markdown(post.body)}</div>`
@@ -143,7 +154,7 @@ function timeline(state: State, changes: ChangeRow[], transcript: TranscriptRow[
   }
   // Posts and writes are above in full; everything else the log noted goes in as one line.
   for (const entry of activity) {
-    if (entry.kind === 'post' || (entry.kind === 'file' && !entry.summary.includes('(no change)'))) continue;
+    if (entry.kind === 'post' || entry.kind === 'look' || (entry.kind === 'file' && !entry.summary.includes('(no change)'))) continue;
     add(entry.ts, entry.agent_name ?? 'Runner', 'event', `<span class="${['error', 'conflict', 'boundary'].includes(entry.kind) ? 'bad' : ''}">${escape(entry.summary)}</span>`);
   }
   return items.sort((a, b) => a.at - b.at || a.order - b.order);
@@ -161,6 +172,7 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.35rem .
 .refs{margin:.4rem 0 0;color:var(--muted);font-size:.93rem}summary{cursor:pointer}
 .filters{position:sticky;top:0;background:var(--bg);padding:.6rem 0;display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;border-bottom:1px solid var(--rule)}.filters label{white-space:nowrap}
 .item{display:grid;grid-template-columns:5rem minmax(0,1fr);gap:.8rem;padding:.35rem 0}.item.post{padding:.9rem 0}.item.post article{border-left:4px solid var(--rule);padding-left:.9rem}.item.event{font-size:.93rem;color:var(--muted)}time{font-size:.88rem;font-variant-numeric:tabular-nums}
+figure{margin:0}figure img{display:block;max-width:100%;max-height:32rem;border:1px solid var(--rule);margin-top:.5rem}
 [hidden]{display:none!important}@media print{.filters{display:none}pre{max-height:none}}
 `;
 
@@ -175,13 +187,13 @@ function page(state: State, items: Item[], hasTranscript: boolean): string {
   const { run } = state;
   const hash = crypto.createHash('sha256').update(SCRIPT).digest('base64');
   const people = [...new Set(items.map((item) => item.who))];
-  const kinds: Array<[Item['kind'], string, boolean]> = [['post', 'Posts', true], ['file', 'File changes', true], ['thought', 'Private reasoning', true], ['event', 'Everything else', false]];
+  const kinds: Array<[Item['kind'], string, boolean]> = [['post', 'Posts', true], ['file', 'File changes', true], ['look', 'What agents saw', true], ['thought', 'Private reasoning', true], ['event', 'Everything else', false]];
   const total = state.usage.reduce((sum, entry) => sum + entry.usage.capTally, 0);
   const reviews = (handoff: State['handoffs'][number]) => handoff.reviews.map((review) => `${review.name}: ${review.verdict}${review.issue ? ` (${review.issue})` : ''}`);
   const latest = state.handoffs[0];
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${hash}'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-${hash}'">
 <title>Run of ${escape(day(run.startedAt))}</title><style>${STYLE}</style></head><body>
 <h1>${escape(run.status === 'ended' ? OUTCOMES[run.outcome ?? ''] ?? run.outcome : `Run still ${run.status}`)}</h1>
 <p class="muted">Started ${escape(day(run.startedAt))} ${escape(clock(run.startedAt))} · ${Math.floor(run.activeMs / 60_000)}:${pad(Math.floor(run.activeMs / 1000) % 60)} active · ${run.callsUsed} of ${run.limits.maxCalls} model calls · ${usd(total)} counted</p>
@@ -210,6 +222,7 @@ board.md        The message board on its own.
 transcripts/    One file per agent: what it was told, what it replied, every tool call and its result.
 changes/        Every file change as a patch, numbered in the order they were made.
 files/          The files as the run left them.
+looks/          The pictures agents saw when they looked at a page, if they did.
 run.json        The same record as data.
 
 It includes your directive, the agents' instructions and the contents of the files they read. It does not
@@ -222,17 +235,19 @@ export function buildExport(db: Db, runs: RunManager, id: string): { name: strin
   const transcript = db.all<TranscriptRow>('SELECT id, agent_id, turn, kind, content, ts FROM transcript WHERE run_id = ? ORDER BY id', id);
   const activity = db.all<ActivityRow>('SELECT id, ts, agent_name, kind, summary FROM activity WHERE run_id = ? ORDER BY id', id);
   const requests = db.all<RequestRow>('SELECT agent_name, model, status, attempt, started_at, finished_at, prov_input, prov_output, prov_cached, error FROM requests WHERE run_id = ? ORDER BY started_at, rowid', id);
+  const pictures: Picture[] = state.looks.map((look, index) => ({ id: look.id, name: `looks/${pad(index + 1, 4)}-${slug(look.agent)}-${slug(look.path)}-${slug(look.screen)}.jpg`, data: runs.lookImage(id, look.id)! }));
   const { quilt: _quilt, activity: _recent, files: _files, ...rest } = state;
 
   const name = `togetherness-${day(state.run.startedAt)}-${clock(state.run.startedAt).replaceAll(':', '')}`;
   const entries: ZipEntry[] = [
     { name: 'README.txt', data: README },
-    { name: 'report.html', data: page(state, timeline(state, changes, transcript, activity), transcript.length > 0) },
+    { name: 'report.html', data: page(state, timeline(state, pictures, changes, transcript, activity), transcript.length > 0) },
     { name: 'board.md', data: boardMarkdown(state) },
     {
       name: 'run.json',
       data: JSON.stringify({
         format: 'togetherness-run', version: 1, ...rest, activity, requests,
+        looks: state.looks.map((look, index) => ({ ...look, file: pictures[index]!.name })),
         changes,
         transcript: transcript.map((row) => ({ ...row, content: parseJson<unknown>(row.content, null) })),
       }, null, 2),
@@ -243,6 +258,7 @@ export function buildExport(db: Db, runs: RunManager, id: string): { name: strin
     })),
     ...changes.map((change, index) => ({ name: `changes/${pad(index + 1, 4)}-${slug(change.agent_name)}-${slug(change.path)}.patch`, data: patchOf(change) })),
   ];
+  entries.push(...pictures.map(({ name: file, data }) => ({ name: file, data })));
   // From the run's own records rather than the disk, which may have changed since. Paths were checked when written.
   const final = new Map(changes.map((change) => [change.path, change]));
   for (const change of final.values()) if (change.op !== 'delete') entries.push({ name: `files/${change.path}`, data: change.after });
