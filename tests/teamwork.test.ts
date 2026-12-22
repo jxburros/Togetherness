@@ -262,6 +262,21 @@ describe('file changes by teammates', () => {
     expect(seen.join('\n')).not.toContain('app.js');
   });
 
+  it('are not reported to someone who has since changed or deleted the file', async () => {
+    h = await harness({ brain: script({
+      Ada: [{ toolCalls: [write('a.md', 'one\n'), write('b.md', 'one\n')] }, { delayMs: 500, toolCalls: [finish('wait')] }],
+      Bo: [
+        { delayMs: 200, toolCalls: [call('read_file', { path: 'a.md' }), call('read_file', { path: 'b.md' })] },
+        (request) => ({ toolCalls: [edit(request, 'a.md', 'one', 'two'), call('delete_file', { path: 'b.md', base_revision: revisionIn(request, 'b.md') })] }),
+        { toolCalls: [finish('wait')] },
+      ],
+    }) });
+    await runEnded(h, await start(['Ada', 'Bo']));
+    const news = (name: string) => h!.fake.requests.filter((request) => agentName(request) === name).some((request) => heard(request, 'Files your teammates changed'));
+    expect(fs.readdirSync(h.folder)).toEqual(['a.md']);
+    expect(news('Bo')).toBe(false);
+  });
+
   it('withdraw approvals given before them, and show the reviewer the difference', async () => {
     let again = '';
     h = await harness({ brain: (request) => {

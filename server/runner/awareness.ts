@@ -29,6 +29,8 @@ export interface FileNews {
  */
 export class FileAwareness {
   private known = new Map<string, { revision: string; content: string }>();
+  /** The run's latest change when the agent last saw, wrote or deleted a file. Nothing up to then is news about that file. */
+  private seenAt = new Map<string, number>();
   private told = 0;
 
   constructor(private workspace: Workspace, private agentId: string) {}
@@ -36,11 +38,18 @@ export class FileAwareness {
   /** The agent has just read or written this file. */
   saw(path: string): void {
     const { path: rel, revision, content } = this.workspace.read(path);
-    this.known.set(rel, { revision, content });
+    this.know(rel, revision, content);
   }
 
+  private know(path: string, revision: string, content: string): void {
+    this.known.set(path, { revision, content });
+    this.seenAt.set(path, this.workspace.lastChangeId());
+  }
+
+  /** The agent has just deleted this file. */
   forget(path: string): void {
     this.known.delete(path);
+    this.seenAt.set(path, this.workspace.lastChangeId());
   }
 
   /** The agent's conversation was cut, so it no longer has what it read. */
@@ -52,11 +61,8 @@ export class FileAwareness {
   private unheard(): Map<string, FileChange[]> {
     const files = new Map<string, FileChange[]>();
     for (const change of this.workspace.changesAfter(this.told)) {
-      if (change.agent_id === this.agentId) continue;
+      if (change.agent_id === this.agentId || change.id <= (this.seenAt.get(change.path) ?? 0)) continue;
       files.set(change.path, [...(files.get(change.path) ?? []), change]);
-    }
-    for (const [path, changes] of files) {
-      if (this.known.has(path) && this.known.get(path)!.revision === changes.at(-1)!.rev_after) files.delete(path);
     }
     return files;
   }
@@ -93,7 +99,7 @@ export class FileAwareness {
         if (hunks !== null) {
           room -= hunks.length;
           entry.diff = hunks;
-          this.known.set(path, { revision: changes.at(-1)!.rev_after, content: after });
+          this.know(path, changes.at(-1)!.rev_after, after);
         }
       }
       view.push(entry);
@@ -114,7 +120,7 @@ export class FileAwareness {
     if (before === null) return null;
     const diff = changedParts(current.path, before, current.content, MAX_FILE_DIFF_CHARS);
     if (diff === null) return null;
-    this.known.set(current.path, { revision: current.revision, content: current.content });
+    this.know(current.path, current.revision, current.content);
     return { revision: current.revision, diff };
   }
 
