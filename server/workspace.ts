@@ -405,6 +405,13 @@ export class Workspace {
     return this.db.get<{ id: number | null }>('SELECT MAX(id) AS id FROM file_changes WHERE run_id = ?', this.runId)?.id ?? 0;
   }
 
+  /** A file as it was at a revision this run has on record. */
+  contentAt(path: string, revision: string): string | null {
+    return this.db.get<{ content: string }>('SELECT after AS content FROM file_changes WHERE run_id = ? AND path = ? AND rev_after = ? LIMIT 1', this.runId, path, revision)?.content
+      ?? this.db.get<{ content: string }>('SELECT content FROM file_originals WHERE run_id = ? AND path = ? AND hash = ? AND content IS NOT NULL', this.runId, path, revision)?.content
+      ?? null;
+  }
+
   /** A file's content as a recorded change left it. */
   contentAfter(changeId: number): string {
     return this.db.get<{ after: string }>('SELECT after FROM file_changes WHERE run_id = ? AND id = ?', this.runId, changeId)?.after ?? '';

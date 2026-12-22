@@ -29,7 +29,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: 'write_file',
-    description: 'Create a file, or replace the whole content of an existing file. To replace an existing file pass the revision you last read as base_revision; a stale revision returns a conflict and changes nothing.',
+    description: 'Create a text file, or replace the whole content of an existing one. Images and other binary files cannot be made, but an SVG drawing is text. To replace an existing file pass the revision you last read as base_revision; a stale revision returns a conflict and changes nothing.',
     parameters: {
       type: 'object',
       properties: {
@@ -42,7 +42,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: 'edit_file',
-    description: 'Change part of an existing file by replacing exact text, without resending the whole file. All edits apply together or not at all. A stale base_revision returns a conflict.',
+    description: 'Change part of an existing file by replacing exact text, without resending the whole file. All edits apply together or not at all. A stale base_revision changes nothing and returns what changed since.',
     parameters: {
       type: 'object',
       properties: {

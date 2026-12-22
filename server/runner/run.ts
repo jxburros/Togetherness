@@ -986,6 +986,8 @@ export class RunController {
       turnSteps: this.limits.turnSteps,
       callsLeft: Math.max(0, this.limits.maxCalls - this.callsUsed),
       minutesLeft: (this.limits.maxMinutes * 60_000 - this.activeMs()) / 60_000,
+      maxFileKb: this.limits.maxFileKb,
+      maxPostChars: this.limits.maxPostChars,
       note: agent.note,
       review,
       opening,
@@ -1331,6 +1333,16 @@ export class RunController {
     } catch (error) {
       if (error instanceof ConflictError) {
         this.log(agent, 'conflict', `${agent.name}: ${error.message}`);
+        const missed = error.currentRevision && typeof args.base_revision === 'string' ? agent.files.catchUp(args.path, args.base_revision.trim()) : null;
+        if (missed) {
+          return {
+            ok: false,
+            conflict: true,
+            error: 'The file changed since the revision you gave, so nothing was done. changes_since shows the difference from that revision to the current one. Decide how to proceed, using current_revision.',
+            changes_since: missed.diff,
+            current_revision: missed.revision,
+          };
+        }
         return { ok: false, conflict: true, error: error.message, current_revision: error.currentRevision };
       }
       if (error instanceof BoundaryError) {

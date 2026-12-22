@@ -5,6 +5,13 @@ import type { FileChange, Workspace } from '../workspace.js';
 const MAX_FILE_DIFF_CHARS = 6000;
 const MAX_TOTAL_DIFF_CHARS = 20_000;
 
+/** The changed parts, without the file header; null when they are longer than `max`. */
+function changedParts(path: string, before: string, after: string, max: number): string | null {
+  const patch = createTwoFilesPatch(path, path, before, after, '', '', { context: 3 });
+  const hunks = patch.slice(Math.max(0, patch.indexOf('@@'))).trimEnd();
+  return hunks.length <= max ? hunks : null;
+}
+
 /** One changed file, as told to an agent. */
 export interface FileNews {
   path: string;
@@ -82,11 +89,10 @@ export class FileAwareness {
       const before = this.known.get(path);
       if (entry.standing === 'older' && before) {
         const after = this.workspace.contentAfter(changes.at(-1)!.id);
-        const patch = createTwoFilesPatch(path, path, before.content, after, '', '', { context: 3 });
-        const hunks = patch.slice(Math.max(0, patch.indexOf('@@')));
-        if (hunks.length <= Math.min(MAX_FILE_DIFF_CHARS, room)) {
+        const hunks = changedParts(path, before.content, after, Math.min(MAX_FILE_DIFF_CHARS, room));
+        if (hunks !== null) {
           room -= hunks.length;
-          entry.diff = hunks.trimEnd();
+          entry.diff = hunks;
           this.known.set(path, { revision: changes.at(-1)!.rev_after, content: after });
         }
       }
@@ -94,6 +100,22 @@ export class FileAwareness {
     }
     this.told = this.workspace.lastChangeId();
     return view;
+  }
+
+  /**
+   * After an edit against an outdated revision: what changed since that
+   * revision, so the agent can redo the edit without reading the file again.
+   * Null when the old version is not on record or the difference is too long.
+   */
+  catchUp(input: unknown, base: string): { revision: string; diff: string } | null {
+    const current = this.workspace.read(input);
+    const seen = this.known.get(current.path);
+    const before = seen?.revision === base ? seen.content : this.workspace.contentAt(current.path, base);
+    if (before === null) return null;
+    const diff = changedParts(current.path, before, current.content, MAX_FILE_DIFF_CHARS);
+    if (diff === null) return null;
+    this.known.set(current.path, { revision: current.revision, content: current.content });
+    return { revision: current.revision, diff };
   }
 
   private describe(path: string, changes: FileChange[]): FileNews {

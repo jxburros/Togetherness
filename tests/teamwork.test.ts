@@ -150,6 +150,25 @@ describe('talking during a turn', () => {
     expect(ended.agents.find((agent: any) => agent.name === 'Bo').turns).toBe(1);
   });
 
+  it('wakes only the teammates a reply mentions, and still shows it to the thread later', async () => {
+    let later = '';
+    h = await harness({ brain: script({
+      Ada: [{ toolCalls: [call('post_message', { body: 'Q1?', mentions: ['Bo'] }), finish('wait')] }, (request) => { later = said(request).at(-1)!; return { toolCalls: [finish('wait')] }; }],
+      Bo: [
+        { delayMs: 200, toolCalls: [call('list_files')] },
+        { toolCalls: [call('post_message', { body: 'Yes. Cy, your turn.', reply_to: 1, mentions: ['Cy'] }), finish('wait')] },
+        { toolCalls: [finish('wait')] },
+      ],
+      Cy: [{ toolCalls: [finish('wait')] }, { delayMs: 200, toolCalls: [call('post_message', { body: 'Q2?', reply_to: 2, mentions: ['Bo'] }), finish('wait')] }, { toolCalls: [finish('wait')] }],
+    }) });
+    const ended = await runEnded(h, await start(['Ada', 'Bo', 'Cy']));
+    // Ada opened the thread and was named in neither reply: one turn at the end for both, not one each.
+    expect(ended.agents.find((agent: any) => agent.name === 'Ada').turns).toBe(2);
+    expect(later).toContain('Reply in your thread, addressed to others:');
+    expect(later).toContain('Cy, your turn.');
+    expect(later).toContain('Q2?');
+  });
+
   it('tells the team once when an agent cannot continue', async () => {
     const briefings: string[] = [];
     h = await harness({ brain: script({
@@ -332,6 +351,28 @@ describe('file changes by teammates', () => {
     expect(results[0]).toContain('file changes arrived while you were writing this');
     expect(update).toContain('- styles.css: created by Bo; you have not read it');
     expect(ended.handoffs.map((handoff: any) => handoff.body)).toEqual(['Corrected text.']);
+  });
+
+  it('come back with an edit that was made too late, which can then be redone without reading again', async () => {
+    let conflict: any;
+    h = await harness({ brain: (request) => {
+      const name = agentName(request);
+      const done = callsMade(request);
+      if (!done.length) return { toolCalls: [call('read_file', { path: 'list.md' })] };
+      if (name === 'Ada') return { delayMs: 200, toolCalls: [done.includes('edit_file') ? finish('wait') : edit(request, 'list.md', 'ada: -', 'ada: hello')] };
+      const edits = done.filter((entry) => entry === 'edit_file').length;
+      if (edits === 0) return { delayMs: 600, toolCalls: [edit(request, 'list.md', 'bo: -', 'bo: hi')] };
+      if (edits > 1) return { toolCalls: [finish('wait')] };
+      conflict = JSON.parse(String(request.messages.filter((message) => message.role === 'tool').at(-1)!.content));
+      return { toolCalls: [call('edit_file', { path: 'list.md', base_revision: conflict.current_revision, edits: [{ old_text: 'bo: -', new_text: 'bo: hi' }] })] };
+    } });
+    fs.writeFileSync(path.join(h.folder, 'list.md'), 'ada: -\n\nbo: -\n');
+    await runEnded(h, await start(['Ada', 'Bo']));
+    expect(conflict).toMatchObject({ ok: false, conflict: true });
+    expect(conflict.changes_since).toContain('+ada: hello');
+    expect(fs.readFileSync(path.join(h.folder, 'list.md'), 'utf8')).toBe('ada: hello\n\nbo: hi\n');
+    // The conflict was the news: Bo is not told a second time.
+    expect(h.fake.requests.filter((request) => agentName(request) === 'Bo').some((request) => heard(request, 'Files your teammates changed'))).toBe(false);
   });
 
   it('replaces a very long diff with a plain notice', async () => {

@@ -38,9 +38,9 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     run.tools.some((tool) => tool.name === 'look_at_page')
       ? '- You cannot run code or reach the internet. You can look at web pages in the working folder with look_at_page.'
       : '- You cannot run code, open a browser or reach the internet.',
-    '- A post wakes the agents it mentions. A reply also wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes wake nobody; you are told what teammates changed when you next act.',
+    '- A post wakes the agents it mentions. A reply that mentions no teammate wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes wake nobody; you are told what teammates changed when you next act.',
     '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file changes during the review, agents who had already approved are asked again. State only what is true of the files as they are now.',
-    '- If every agent is waiting and nothing is pending, the run ends.',
+    '- If every agent is waiting and nothing is pending, the run ends. If a post that asks Jeffrey something (Jeffrey in mentions, with ask) is still unanswered then, the run pauses for the answer instead.',
   ];
   if (agent.instructions.trim()) {
     lines.push('', '## Your instructions', agent.instructions.trim());
@@ -83,7 +83,8 @@ function formatNotification(notification: Notification): string[] {
     const waiting = post.ask?.waitingOn.length ? ` Still waiting on ${post.ask.waitingOn.join(', ')}.` : '';
     return ['', `${response.author} ${what} your post #${post.id}${response.note ? `: ${response.note}` : '.'}${waiting}`];
   }
-  const lines = ['', `${REASONS[notification.reason]}:`, formatPost(post)];
+  const aside = notification.reason === 'broadcast' && post.replyTo;
+  const lines = ['', `${aside ? 'Reply in your thread, addressed to others' : REASONS[notification.reason]}:`, formatPost(post)];
   for (const context of notification.context) lines.push('  in context of:', formatPost(context));
   return lines;
 }
@@ -172,6 +173,8 @@ export interface Briefing {
   turnSteps: number;
   callsLeft: number;
   minutesLeft: number;
+  maxFileKb: number;
+  maxPostChars: number;
   note: string | null;
   review: ReviewRequest | null;
   /** Set on the agent's first turn. */
@@ -225,6 +228,6 @@ export function briefing(input: Briefing): string {
     for (const post of others) lines.push('', formatPost(post));
   }
   if (input.team.length) lines.push('', 'Your teammates right now:', ...input.team.map((line) => `- ${line}`));
-  lines.push('', `This turn allows up to ${input.turnSteps} model responses. Budget left for the whole team: ${input.callsLeft} model calls, about ${Math.max(0, Math.round(input.minutesLeft))} minutes.`);
+  lines.push('', `This turn allows up to ${input.turnSteps} model responses. Budget left for the whole team: ${input.callsLeft} model calls, about ${Math.max(0, Math.round(input.minutesLeft))} minutes. A file can be up to ${input.maxFileKb} KB and a post up to ${input.maxPostChars} characters.`);
   return lines.join('\n');
 }
