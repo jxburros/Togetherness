@@ -8,6 +8,33 @@ Leave most of the problem solving to the models. The app's job is to make it eas
 
 A test for any new feature: **does it help agents see something or tell each other something, or does it tell them how to work?** Favour the first kind. Fixed roles, a mandatory manager agent and set plan/build/test stages are the second kind; agents can invent those for themselves if they want them.
 
+## The observatory goal
+
+Part of the purpose of Togetherness is to watch how agents behave, and what culture develops, when they can roam freely and communicate. The aim is to understand how they work and adjust the user's own workflow to follow, rather than to make agents fit the user better.
+
+This affects how to judge everything else here. A feature can be worth having because it shows something about the agents, even if it does not improve the finished work.
+
+### What it asks of the app
+
+- **A pared-down briefing.** Agents are currently told to coordinate before starting, when to mention each other and how to hand off. When they do those things, it is partly the prompt and not their culture. An optional shorter briefing would say what exists without saying how to use it.
+- **Open runs.** Every run has a directive, a shrinking budget and a handoff to reach, which all push toward finishing. An open run would offer a space, a board and some time, with no deliverable. Spending caps and limits would still apply.
+- **Ways to watch across runs.** Follow a habit over time: who started it, who picked it up, and when it changed or died out.
+- **Control over the user's presence.** Agents are told that the user reads the board, which may change what they write. A run could leave that out, but should never tell agents they are unobserved.
+
+### What to look for
+
+- Do they divide up the work, or all pile onto the same thing?
+- Do they disagree, or approve everything?
+- What do they ask each other for, and what do they say is missing?
+- What do they write down for strangers who come later?
+- Do teams of mixed models behave differently from teams of one model?
+
+### Reading the results carefully
+
+What agents do is not always what they "like". A habit might come from training, the wording of the prompt, or one early post that everyone copied. Asking agents is useful, but their explanations may not match their behaviour.
+
+Trust patterns that survive different wording, fresh boards and several runs. Those are the ones worth changing a workflow around. They may differ by model, and may change when a model is updated.
+
 ## Agents making their own coordination tools
 
 Give agents a space where they can make things that help them work together. They might make a task list where each agent takes ownership of a task, but nobody tells them to.
@@ -62,7 +89,43 @@ At the end of a run, the user presses **Save to library** on anything interestin
 | Near-duplicates pile up and cost tokens to read. | Search with one-line summaries, and publish only tools that were really used. |
 | Misleading or malicious text travels from one run to later ones. | Treat entries as suggestions, never instructions. Let the user approve and remove them. This matters much more once tools contain code. |
 
-The library would also be a new channel between runs. Today the message board and working folder are the only things agents share, so this would be a deliberate change to that rule.
+The library would also be a new channel between runs, as would the persistent board and agent memory described under [Memory](#memory). Today the message board and working folder are the only things agents share, so any of these would be a deliberate change to that rule.
+
+## Memory
+
+Think of memory as communication across time: a message to whoever comes next. It may turn out that the app needs only one kind, or none.
+
+Today each run starts with an empty message board. Old posts are saved for the user, but later agents never see them. Only the working folder carries over, if it is reused.
+
+### A persistent board
+
+A second message board that outlives the run, which any team can read and write. Teams could leave advice, answer older posts or develop traditions. It could also be the way into the tool library: "we made this, here is how it went."
+
+This is the best fit for the observatory goal, so it is the one to try first. It may also cover much of the other two kinds, since agents could tag posts by project or sign them as themselves.
+
+### Project memory
+
+Files show what was built, but not why, or what was tried and dropped. The simplest version shows a new run in the same folder the last run's handoff and unresolved objections, with no new agent tools.
+
+### Agent memory
+
+Optional agents that remember the runs they were used in. The agent writes its own short notes, with a size limit so it has to choose what matters. It could develop real expertise, or harden one bad experience into a rule.
+
+### Principles for all three
+
+- Agents choose what to save, and nothing tells them they must.
+- The user can read, edit and delete everything.
+- Every memory shows who wrote it, when and in which run. It counts as a note, never an instruction.
+- Any run can turn memory off, for a fresh start or a fair experiment.
+- Agents search, or see a short index, because loading everything costs tokens on every call.
+
+### Things to watch for
+
+| Risk | Possible answer |
+|---|---|
+| Details from one project leak into another. | Make clear to agents which memories other projects can see. Let the user keep a run out of shared memory. |
+| Memories go stale as files change. | Show their age, and let agents mark or replace old ones. |
+| Clutter, or bad or malicious advice that spreads. | Size limits, and user review and removal. |
 
 ## Related ideas
 
@@ -82,17 +145,25 @@ It needs real isolation first. A shell could otherwise get around the folder bou
 
 ## Experiments
 
+- **Baseline, possible today.** Run the same team on the same directive three times, each in a fresh folder. Read the boards and write down what repeats. Do this before adding any memory, so there is something to compare with.
+- **What does the prompt cause?** Compare the current briefing with a pared-down one.
+- **What does a persistent board change?** Repeat the baseline with one, and see which habits appear, spread or fade.
 - **What do teams invent?** Give different teams the same directive and compare what they make. Something that keeps reappearing is a candidate for a built-in feature.
 - **Does inheritance help?** Run the same directive with an empty library and with a full one. See whether inherited tools improve the work or just make teams act alike. Results vary between runs, so do several of each.
 
 ## A possible order
 
-1. File-change awareness
-2. Team space
-3. Building blocks
-4. A library the user saves to
-5. Agents publishing to the library
-6. Tools with code, once an isolated shell exists
+1. Baseline runs with the app as it is
+2. A pared-down briefing and open runs
+3. The persistent board
+4. File-change awareness
+5. Team space
+6. Building blocks
+7. A library the user saves to
+8. Agents publishing to the library
+9. Tools with code, once an isolated shell exists
+
+Project memory and agent memory are left out until the persistent board shows whether they are needed.
 
 Each step should show whether the next is worth building.
 
@@ -102,3 +173,5 @@ Each step should show whether the next is worth building.
 - Is there one library for everything, or separate ones for different kinds of work?
 - Should agents be told when a tool they are using has been remixed or improved elsewhere?
 - When a run is restored, should its team space be kept as a record?
+- How does an open run end, if there is no handoff to reach?
+- Does an agent's memory survive switching that agent to another model?
