@@ -8,7 +8,7 @@ import { useUpdates } from './Updates';
 
 interface RunList {
   runs: Array<{ id: string; directive: string; folder: string; status: string; outcome: string | null; startedAt: number; agents: string[] }>;
-  activeRunId: string | null;
+  activeRunIds: string[];
 }
 
 export function App() {
@@ -16,7 +16,8 @@ export function App() {
   const runs = useLive<RunList>('/runs', ['runs']);
   const updates = useUpdates();
   const connected = useConnected();
-  const active = runs.data?.activeRunId ?? null;
+  const activeRuns = (runs.data?.runs ?? []).filter((run) => runs.data!.activeRunIds.includes(run.id));
+  const active = activeRuns[0]?.id ?? null;
   const latest = runs.data?.runs[0]?.id ?? null;
   const runTarget = active ?? latest;
   const first = route.split('/')[1] || (runTarget ? 'run' : 'providers');
@@ -28,7 +29,7 @@ export function App() {
     ['providers', 'Providers', '/providers'],
     ['agents', 'Agents', '/agents'],
     ['new', 'New Run', '/new'],
-    ['run', active ? 'Run' : 'Run Summary', runTarget ? `/run/${runTarget}` : '/runs'],
+    ['run', activeRuns.length > 1 ? `Runs (${activeRuns.length})` : active ? 'Run' : 'Run Summary', runTarget ? `/run/${runTarget}` : '/runs'],
     ['runs', 'History', '/runs'],
     ['settings', 'Settings', '/settings'],
   ];
@@ -36,11 +37,11 @@ export function App() {
   let page;
   if (section === 'providers') page = <Providers />;
   else if (section === 'agents') page = <Agents />;
-  else if (section === 'new') page = <NewRun activeRunId={active} onStarted={(id) => go(`/run/${id}`)} />;
+  else if (section === 'new') page = <NewRun activeRuns={activeRuns.length} onStarted={(id) => go(`/run/${id}`)} />;
   else if (section === 'run') {
     const id = route.split('/')[2] ?? runTarget;
-    page = id ? <Run key={id} runId={id} /> : <History runs={runs.data} />;
-  } else if (section === 'settings') page = <Settings updates={updates} runActive={!!active} />;
+    page = id ? <>{activeRuns.some((run) => run.id !== id) ? <Going runs={activeRuns} shown={id} /> : null}<Run key={id} runId={id} /></> : <History runs={runs.data} />;
+  } else if (section === 'settings') page = <Settings updates={updates} activeRuns={activeRuns.length} />;
   else page = <History runs={runs.data} />;
 
   return (
@@ -51,7 +52,7 @@ export function App() {
           {tabs.map(([key, label, href]) => (
             <a key={key} href={`#${href}`} className={section === key ? 'tab on' : 'tab'}>
               {label}
-              {key === 'run' && active ? <span className="dot live" title="A run is active" /> : null}
+              {key === 'run' && active ? <span className="dot live" title={activeRuns.length === 1 ? 'A run is active' : `${activeRuns.length} runs are active`} /> : null}
               {key === 'settings' && updateReady ? <span className="chip live" title={`Version ${updateReady} is available`}>Update</span> : null}
             </a>
           ))}
@@ -65,6 +66,20 @@ export function App() {
       </main>
       {updates ? <footer className="foot small"><a href="#/settings">Version {updates.current}{updateReady ? `, ${updateReady} available` : ''}</a></footer> : null}
     </div>
+  );
+}
+
+/** Every run in progress, to move between them. */
+function Going({ runs, shown }: { runs: RunList['runs']; shown: string }) {
+  return (
+    <nav className="going" aria-label="Runs in progress">
+      {runs.map((run) => (
+        <a key={run.id} href={`#/run/${run.id}`} className={run.id === shown ? 'on' : ''} aria-current={run.id === shown ? 'page' : undefined}>
+          <span className="going-title">{run.directive}</span>
+          <span className="small">{run.status === 'paused' ? 'Paused' : 'Running'} · {run.agents.join(', ')}</span>
+        </a>
+      ))}
+    </nav>
   );
 }
 

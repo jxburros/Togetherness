@@ -75,7 +75,7 @@ function capabilityLines(agent: PromptAgent, run: PromptRun): string[] {
   return lines;
 }
 
-function formatPost(post: PostView): string {
+export function formatPost(post: PostView): string {
   const parts = [`#${post.id} ${post.author}`];
   if (post.replyTo) parts.push(`(reply to #${post.replyTo}, thread #${post.threadId})`);
   if (post.mentions.length) parts.push(`[to: ${post.mentions.join(', ')}]`);
@@ -167,10 +167,11 @@ function reviewSection(review: ReviewRequest): string[] {
 }
 
 /** What reached an agent in the middle of its turn. Follows the results of its latest tool calls. */
-export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null, files: FileNews[] = []): string {
+export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null, files: FileNews[] = [], providers: string[] = []): string {
   const lines = ['This arrived while you were working. Take it into account before you continue.'];
   if (note) lines.push('', note);
   if (review) lines.push(...reviewSection(review));
+  if (providers.length) lines.push('', ...providers);
   lines.push(...newsSection(files));
   for (const notification of notifications) lines.push(...formatNotification(notification));
   return lines.join('\n');
@@ -182,6 +183,8 @@ export interface Briefing {
   recent: PostView[];
   /** Teammates' file changes this agent has not been told about. Empty when a review lists the files. */
   files: FileNews[];
+  /** Changes in whether teammates' providers let them work, since this agent was last told. */
+  providers: string[];
   /** One line per teammate: working, waiting, or unable to continue. */
   team: string[];
   /** Posts that still wait for a response from this agent and are not among the notifications. */
@@ -233,6 +236,7 @@ export function briefing(input: Briefing): string {
   } else {
     lines.push('', 'No new notifications.');
   }
+  if (input.providers.length) lines.push('', ...input.providers);
   lines.push(...newsSection(input.files));
   if (input.owed.length) {
     lines.push('', 'Still waiting for your response:');

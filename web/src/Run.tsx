@@ -62,6 +62,7 @@ export function Run({ runId }: { runId: string }) {
       <Controls state={data} />
       <Quilt quilt={data.quilt} agents={data.agents} />
       <Team state={data} />
+      {ended ? <BringBack state={data} /> : null}
       {ended ? <Summary state={data} onOpenFile={setOpenFile} onView={view} /> : null}
       <details className="directive" open={!ended && data.posts.length === 0}>
         <summary>Directive · <code>{data.run.folder}</code></summary>
@@ -145,6 +146,47 @@ function Controls({ state }: { state: RunState }) {
       ) : null}
       {action.error ? <p className="error">{action.error}</p> : null}
     </>
+  );
+}
+
+/** Ask a finished team something, or give it more to do. */
+function BringBack({ state }: { state: RunState }) {
+  const meta = useLive<{ defaults: { callsPerAgent: number; minutes: number } }>('/meta', []);
+  const [open, setOpen] = useState(false);
+  const [body, setBody] = useState('');
+  const [to, setTo] = useState('');
+  const [limits, setLimits] = useState<Record<string, string>>({});
+  const action = useAction();
+  const defaults = meta.data?.defaults;
+  if (!open) return <div className="bring-back"><button className="btn primary" onClick={() => setOpen(true)}>Bring the team back</button> <span className="muted">to ask about the project or have something changed.</span></div>;
+  return (
+    <div className="card form">
+      <h2>Bring the team back</h2>
+      <p className="muted">The same agents return to this board and folder, with a record of what they did. If they only answer you, the handoff stands.</p>
+      <label className="full">Your message
+        <textarea rows={4} value={body} onChange={(event) => setBody(event.target.value)} placeholder="Ask a question, or describe what should change" />
+      </label>
+      <div className="fields">
+        <label>For
+          <select value={to} onChange={(event) => setTo(event.target.value)}>
+            <option value="">Everyone</option>
+            {state.agents.map((agent) => <option key={agent.id} value={agent.name}>{agent.name}</option>)}
+          </select>
+          <span className="muted small">{to ? `Only ${to} starts; ${to} can call on the others.` : 'Everyone starts, which uses at least one call each.'}</span>
+        </label>
+        <label>Model calls for this
+          <input inputMode="numeric" value={limits.maxCalls ?? ''} placeholder={defaults ? String(defaults.callsPerAgent * state.agents.length) : ''} onChange={(event) => setLimits({ ...limits, maxCalls: event.target.value })} />
+        </label>
+        <label>Minutes for this
+          <input inputMode="decimal" value={limits.maxMinutes ?? ''} placeholder={defaults ? String(defaults.minutes) : ''} onChange={(event) => setLimits({ ...limits, maxMinutes: event.target.value })} />
+        </label>
+      </div>
+      {action.error ? <p className="error">{action.error}</p> : null}
+      <div className="row">
+        <button className="btn primary" disabled={action.busy || !body.trim()} onClick={() => action.run(() => api('POST', `/runs/${state.run.id}/reassemble`, { body, mentions: to ? [to] : [], ...filled(limits) }))}>Send</button>
+        <button className="btn" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </div>
   );
 }
 

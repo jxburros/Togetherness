@@ -58,7 +58,7 @@ export function Updates({ status, runActive }: { status: UpdateStatus | null; ru
                 <button className="btn primary" disabled={working || action.busy || runActive} onClick={() => action.run(() => api('POST', '/updates/install'))}>Update and restart</button>
                 <span className="small muted">{(available.size / 1e6).toFixed(1)} MB. Your connections, agents and runs stay as they are.</span>
               </div>
-              {runActive ? <p className="small">A run is in progress. Finish or stop it first, because updating restarts the app.</p> : null}
+              {runActive ? <p className="small">A run is in progress. Finish or stop every run first, because updating restarts the app.</p> : null}
             </>
           ) : (
             <div className="notice">

@@ -10,23 +10,23 @@ interface AppInfo {
 }
 
 /** Settings for the app as a whole. A provider's, an agent's and a run's own settings are on their pages. */
-export function Settings({ updates, runActive }: { updates: UpdateStatus | null; runActive: boolean }) {
+export function Settings({ updates, activeRuns }: { updates: UpdateStatus | null; activeRuns: number }) {
   const info = useLive<AppInfo>('/meta', []).data;
   return (
     <>
       <h1>Settings</h1>
-      {info ? <Running info={info} runActive={runActive} /> : null}
-      <Updates status={updates} runActive={runActive} />
+      {info ? <Running info={info} activeRuns={activeRuns} /> : null}
+      <Updates status={updates} runActive={activeRuns > 0} />
     </>
   );
 }
 
-function Running({ info, runActive }: { info: AppInfo; runActive: boolean }) {
+function Running({ info, activeRuns }: { info: AppInfo; activeRuns: number }) {
   const action = useAction();
   const connected = useConnected();
   const [asking, setAsking] = useState(false);
   const quit = () => action.run(async () => {
-    await api('POST', '/quit', { stopRun: runActive });
+    await api('POST', '/quit', { stopRun: activeRuns > 0 });
     setAsking(false);
   });
   return (
@@ -37,11 +37,11 @@ function Running({ info, runActive }: { info: AppInfo; runActive: boolean }) {
       {info.canQuit && connected ? (
         asking ? (
           <div className="row wrap">
-            <span>A run is in progress. Quitting ends it, and it cannot be continued.</span>
-            <button className="btn danger" disabled={action.busy} onClick={quit}>End the run and quit</button>
+            <span>{activeRuns === 1 ? 'A run is in progress. Quitting ends it.' : `${activeRuns} runs are in progress. Quitting ends them.`} You can bring a team back later, but work in progress is lost.</span>
+            <button className="btn danger" disabled={action.busy} onClick={quit}>{activeRuns === 1 ? 'End the run and quit' : 'End the runs and quit'}</button>
             <button className="btn" onClick={() => setAsking(false)}>Cancel</button>
           </div>
-        ) : <button className="btn" disabled={action.busy} onClick={() => { if (runActive) setAsking(true); else void quit(); }}>Quit Togetherness</button>
+        ) : <button className="btn" disabled={action.busy} onClick={() => { if (activeRuns) setAsking(true); else void quit(); }}>Quit Togetherness</button>
       ) : null}
       {action.error ? <p className="error">{action.error}</p> : null}
     </section>

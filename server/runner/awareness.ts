@@ -67,6 +67,11 @@ export class FileAwareness {
     return files;
   }
 
+  /** Count every change so far as told, for an agent that is given the list another way. */
+  startHere(): void {
+    this.told = this.workspace.lastChangeId();
+  }
+
   hasNews(): boolean {
     return this.unheard().size > 0;
   }

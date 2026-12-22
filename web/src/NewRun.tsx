@@ -22,7 +22,7 @@ interface Listing {
 
 const STORAGE_KEY = 'togetherness.newRun';
 
-export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null; onStarted: (id: string) => void }) {
+export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarted: (id: string) => void }) {
   const meta = useLive<Meta>('/meta', ['providers']);
   const agents = useLive<AgentView[]>('/agents', ['agents']);
   const connections = useLive<ConnectionView[]>('/connections', ['providers', 'usage']);
@@ -87,7 +87,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
   return (
     <section>
       <h1>New Run</h1>
-      {activeRunId ? <div className="notice">A run is active. <a href={`#/run/${activeRunId}`}>Open it</a>; only one run can be active at a time.</div> : null}
+      {activeRuns ? <div className="notice">{activeRuns === 1 ? 'A run is' : `${activeRuns} runs are`} already going, and this one will work alongside. Runs share each provider's spending caps and its "Requests at once", and each needs its own folder.</div> : null}
       <div className="card form">
         <label className="full">Directive <span className="muted">(shared by every agent on the run)</span>
           <textarea rows={7} value={directive} onChange={(event) => setDirective(event.target.value)} placeholder="What should the team deliver?" />
@@ -196,7 +196,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
           </table>
         )}
         {action.error ? <p className="error">{action.error}</p> : null}
-        <button className="btn primary big" disabled={action.busy || !!activeRunId || chosen.length === 0 || !directive.trim() || !folder.trim()} onClick={start}>Start</button>
+        <button className="btn primary big" disabled={action.busy || chosen.length === 0 || !directive.trim() || !folder.trim()} onClick={start}>Start</button>
       </div>
     </section>
   );

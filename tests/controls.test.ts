@@ -402,7 +402,7 @@ describe('restart recovery', () => {
       const view = app.runs.state(runId);
       expect(view.run).toMatchObject({ status: 'ended', outcome: 'interrupted' });
       expect(view.run.reason).toMatch(/restarted/);
-      expect(app.runs.activeRun()).toBeNull();
+      expect(app.runs.activeRuns()).toEqual([]);
       expect(view.posts[0]?.body).toBe('hello from before the crash');
       // The interrupted request keeps its latest tally and can still be reconciled.
       expect(view.usage[0]?.usage).toMatchObject({ requests: 1, inFlight: 0 });
@@ -443,7 +443,7 @@ describe('local-only API', () => {
     expect(conn).toMatch(/^conn_/);
   });
 
-  it('refuses a working folder that overlaps the app data folder, and a second active run', async () => {
+  it('refuses a working folder that overlaps the app data folder, and a folder another run is using', async () => {
     const brain: Brain = () => ({ delayMs: 200, toolCalls: [finish('continue')] });
     h = await harness({ brain });
     const conn = await h.addConnection('Fake');
@@ -451,7 +451,7 @@ describe('local-only API', () => {
     await expect(h.api('POST', '/runs', { directive: 'x', agentIds: [agent], folder: h.dataDir })).rejects.toThrow(/data folder/);
     await expect(h.api('POST', '/runs', { directive: 'x', agentIds: [agent], folder: path.dirname(h.dataDir) })).rejects.toThrow(/data folder/);
     const { id } = await h.api('POST', '/runs', { directive: 'x', agentIds: [agent], folder: h.folder });
-    await expect(h.api('POST', '/runs', { directive: 'y', agentIds: [agent], folder: h.folder })).rejects.toThrow(/already active/);
+    await expect(h.api('POST', '/runs', { directive: 'y', agentIds: [agent], folder: h.folder })).rejects.toThrow(/Another run is working in that folder/);
     await h.api('POST', `/runs/${id}/stop`);
   });
 });

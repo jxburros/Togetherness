@@ -9,6 +9,7 @@ import { InputError, presets, reachesInternet, type Providers } from '../provide
 import type { Ledger } from '../usage.js';
 import type { PageViewer, Step } from '../viewer.js';
 import { BoundaryError, FileError, Workspace } from '../workspace.js';
+import { ProviderGate } from './gate.js';
 import { FACTORY_DEFAULTS, limitsFromDefaults, mergeDefaults, mergeLimits, type Limits, type RunDefaults, type RunOptions } from './limits.js';
 import { RunController, type AgentSeed } from './run.js';
 
@@ -74,9 +75,10 @@ interface HandoffRow {
   resolved_at: number | null;
 }
 
-/** Owns the single active run and answers questions about any run, live or finished. */
+/** Owns the runs in progress and answers questions about any run, live or finished. */
 export class RunManager {
-  private active: RunController | null = null;
+  private active = new Map<string, RunController>();
+  private gate = new ProviderGate();
 
   constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, private dataDir: string, private viewer: PageViewer | null = null) {}
 
@@ -103,13 +105,20 @@ export class RunManager {
     return next;
   }
 
-  activeRun(): RunController | null {
-    return this.active;
+  /** Runs in progress, paused ones included, oldest first. */
+  activeRuns(): RunController[] {
+    return [...this.active.values()];
+  }
+
+  /** Something about a connection changed that may let it work again. */
+  retryConnection(id: string): void {
+    this.gate.retry(id, true);
   }
 
   controller(id: string): RunController {
-    if (!this.active || this.active.id !== id) throw new InputError('That run is not active.');
-    return this.active;
+    const run = this.active.get(id);
+    if (!run) throw new InputError('That run is not active.');
+    return run;
   }
 
   /** Check the folder and return its real path. App state must never sit inside a working folder, or the other way round. */
@@ -132,31 +141,24 @@ export class RunManager {
   }
 
   create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; postingOrder?: unknown; capabilityView?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
-    if (this.active && this.active.status !== 'ended') throw new InputError('A run is already active. Stop it before starting another.');
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
     if (ids.length === 0) throw new InputError('Select at least one agent.');
     const folder = this.checkFolder(input.folder);
+    this.checkFree(folder);
     const capabilityView = input.capabilityView ?? 'hidden';
     if (!isCapabilityView(capabilityView)) throw new InputError('Choose who knows what the agents can do: hidden, own or all.');
 
     const seeds: Array<AgentSeed & { look: number; picture: string | null }> = [];
-    const known = presets();
     for (const [position, id] of ids.entries()) {
       const agent = this.db.get<{ id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null }>(
         'SELECT * FROM agents WHERE id = ? AND deleted_at IS NULL', id,
       );
       if (!agent) throw new InputError('One of the selected agents no longer exists.');
-      const conn = this.providers.row(agent.connection_id);
-      if (!conn) throw new InputError(`${agent.name}'s provider connection no longer exists.`);
-      const model = this.providers.models(conn.id).find((candidate) => candidate.model === agent.model);
-      if (!model || !model.enabled) throw new InputError(`${agent.name} uses ${agent.model}, which is not enabled on ${conn.name}.`);
-      const online = reachesInternet(conn.provider, agent.model, conn.base_url);
-      if (online) throw new InputError(`${agent.name} cannot run: ${online} Agents may not reach the internet.`);
-      if (!this.ledger.ratesFor(conn.id, agent.model)) throw new InputError(`${agent.model} on ${conn.name} needs an input and output rate before it can run against the dollar caps.`);
-      const needsKey = known.find((preset) => preset.provider === conn.provider)?.needsKey;
-      if (needsKey && !this.providers.hasKey(conn.id)) throw new InputError(`${conn.name} has no API key.`);
+      const problem = this.problemWith(agent.name, agent.connection_id, agent.model);
+      if (problem) throw new InputError(problem);
+      const conn = this.providers.row(agent.connection_id)!;
       seeds.push({ id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, look: agent.look, picture: agent.picture, capabilities: { ...this.providers.capabilitiesOf(conn.id, agent.model), ...storedCapabilities(agent.capabilities) } });
     }
     const names = seeds.map((seed) => seed.name.toLowerCase());
@@ -189,13 +191,69 @@ export class RunManager {
         );
       }
     });
-    const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, directive, folder, limits, seeds, postingOrder, this.viewer, capabilityView);
-    this.active = controller;
-    controller.start(() => {
-      if (this.active === controller) this.active = null;
-    });
+    const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, directive, folder, limits, seeds, postingOrder, this.viewer, capabilityView, this.gate);
+    this.active.set(id, controller);
+    controller.start(() => this.active.delete(id));
     this.hub.emit('runs');
     return id;
+  }
+
+  /** Two teams in one folder would undo each other's work without being able to talk about it. */
+  private checkFree(folder: string): void {
+    if (this.activeRuns().some((run) => isInside(run.folder, folder) || isInside(folder, run.folder))) {
+      throw new InputError('Another run is working in that folder, or in one inside or around it. Choose a different folder, or stop that run first.');
+    }
+  }
+
+  /** Why an agent cannot take part in a run, if it cannot. */
+  private problemWith(name: string, connectionId: string, modelId: string): string | null {
+    const conn = this.providers.row(connectionId);
+    if (!conn) return `${name}'s provider connection no longer exists.`;
+    const model = this.providers.models(conn.id).find((candidate) => candidate.model === modelId);
+    if (!model || !model.enabled) return `${name} uses ${modelId}, which is not enabled on ${conn.name}.`;
+    const online = reachesInternet(conn.provider, modelId, conn.base_url);
+    if (online) return `${name} cannot run: ${online} Agents may not reach the internet.`;
+    if (!this.ledger.ratesFor(conn.id, modelId)) return `${modelId} on ${conn.name} needs an input and output rate before it can run against the dollar caps.`;
+    const needsKey = presets().find((preset) => preset.provider === conn.provider)?.needsKey;
+    return needsKey && !this.providers.hasKey(conn.id) ? `${conn.name} has no API key.` : null;
+  }
+
+  /**
+   * Bring the team of a finished run back with a message from the user: the
+   * same agents as they were in that run, on the same board and folder. The
+   * call and time limits are what they may use on top of what the run has used.
+   */
+  reassemble(id: string, input: { body?: unknown; mentions?: unknown; maxCalls?: unknown; maxMinutes?: unknown }): void {
+    const row = this.row(id);
+    if (this.active.has(id) || row.status !== 'ended') throw new InputError('This run is still going. Post on its board instead.');
+    const folder = this.checkFolder(row.folder);
+    this.checkFree(folder);
+    const agents = this.db.all<RunAgentRow>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', id);
+    const seeds: AgentSeed[] = agents.map((agent) => ({
+      id: agent.agent_id, position: agent.position, name: agent.name, connectionId: agent.connection_id, connectionName: agent.connection_name, model: agent.model, instructions: agent.instructions,
+      capabilities: storedCapabilities(agent.capabilities),
+      earlier: { turns: agent.turns, calls: agent.calls, absent: this.problemWith(agent.name, agent.connection_id, agent.model) },
+    }));
+    if (seeds.every((seed) => seed.earlier!.absent)) throw new InputError(`Nobody on this team can work now. ${seeds.map((seed) => seed.earlier!.absent).join(' ')}`);
+    const asked = Array.isArray(input.mentions) ? input.mentions.map(String) : [];
+    const gone = seeds.find((seed) => seed.earlier!.absent && asked.includes(seed.name));
+    if (gone) throw new InputError(gone.earlier!.absent!);
+
+    const more = mergeLimits(limitsFromDefaults(this.defaults(), seeds.length), { maxCalls: input.maxCalls, maxMinutes: input.maxMinutes });
+    const limits = { ...storedLimits(row), maxCalls: row.calls_used + more.maxCalls, maxMinutes: Math.ceil(row.active_ms / 60_000) + more.maxMinutes };
+    const handoff = row.outcome === 'handoff' ? this.db.get<{ id: number }>("SELECT id FROM handoffs WHERE run_id = ? AND status = 'accepted' ORDER BY id DESC LIMIT 1", id) : undefined;
+    // Undelivered messages are in the recap.
+    this.db.run('UPDATE notifications SET delivered_at = ? WHERE run_id = ? AND delivered_at IS NULL', Date.now(), id);
+    const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
+      { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.id ?? null });
+    // A message the board refuses leaves the run as it was.
+    controller.userPost({ body: input.body, mentions: asked });
+    this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, max_calls = ?, max_minutes = ? WHERE id = ?", limits.maxCalls, limits.maxMinutes, id);
+    for (const seed of seeds) this.db.run('UPDATE run_agents SET state = ?, state_detail = ? WHERE run_id = ? AND agent_id = ?', seed.earlier!.absent ? 'blocked' : 'ready', seed.earlier!.absent, id, seed.id);
+    this.active.set(id, controller);
+    controller.start(() => this.active.delete(id));
+    this.hub.emit('runs');
+    this.hub.emit(`run:${id}`);
   }
 
   list() {
@@ -218,14 +276,13 @@ export class RunManager {
   }
 
   workspace(id: string): Workspace {
-    if (this.active?.id === id) return this.active.workspace;
-    return new Workspace(this.db, id, this.row(id).folder);
+    return this.active.get(id)?.workspace ?? new Workspace(this.db, id, this.row(id).folder);
   }
 
   /** Everything the Run and Run Summary screens show, for a live or a finished run. */
   state(id: string) {
     const row = this.row(id);
-    const live = this.active?.id === id ? this.active : null;
+    const live = this.active.get(id) ?? null;
     const agentRows = this.db.all<RunAgentRow>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', id);
     const liveAgents = new Map((live?.liveAgents() ?? []).map((agent) => [agent.id, agent]));
     const counters = live?.liveCounters();
