@@ -91,8 +91,18 @@ CREATE TABLE IF NOT EXISTS agents (
   connection_id TEXT NOT NULL,
   model TEXT NOT NULL,
   instructions TEXT NOT NULL DEFAULT '',
+  look INTEGER NOT NULL DEFAULT 0,
+  picture TEXT,
   created_at INTEGER NOT NULL,
   deleted_at INTEGER
+);
+
+-- Agent pictures, by the hash of their bytes. Past runs keep the one they started with.
+CREATE TABLE IF NOT EXISTS pictures (
+  id TEXT PRIMARY KEY,
+  mime TEXT NOT NULL,
+  data BLOB NOT NULL,
+  created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -122,6 +132,8 @@ CREATE TABLE IF NOT EXISTS run_agents (
   connection_name TEXT NOT NULL,
   model TEXT NOT NULL,
   instructions TEXT NOT NULL,
+  look INTEGER,
+  picture TEXT,
   state TEXT NOT NULL DEFAULT 'ready',
   state_detail TEXT,
   turns INTEGER NOT NULL DEFAULT 0,
@@ -228,6 +240,14 @@ export class Db {
   private migrate(): void {
     const has = (table: string, column: string) => this.all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
     if (!has('runs', 'options')) this.raw.exec('ALTER TABLE runs ADD COLUMN options TEXT');
+    if (!has('agents', 'look')) {
+      this.raw.exec('ALTER TABLE agents ADD COLUMN look INTEGER NOT NULL DEFAULT 0');
+      this.all<{ id: string }>('SELECT id FROM agents WHERE deleted_at IS NULL ORDER BY created_at, rowid')
+        .forEach((agent, index) => this.run('UPDATE agents SET look = ? WHERE id = ?', index, agent.id));
+    }
+    if (!has('agents', 'picture')) this.raw.exec('ALTER TABLE agents ADD COLUMN picture TEXT');
+    if (!has('run_agents', 'look')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN look INTEGER');
+    if (!has('run_agents', 'picture')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN picture TEXT');
     this.raw.exec('DROP TABLE IF EXISTS usage_refreshes');
   }
 

@@ -10,6 +10,9 @@ import { Workspace } from '../workspace.js';
 import { FACTORY_DEFAULTS, limitsFromDefaults, mergeDefaults, mergeLimits, type Limits, type RunDefaults, type RunOptions } from './limits.js';
 import { RunController, type AgentSeed } from './run.js';
 
+/** Most patches a run's quilt is drawn with. */
+const MAX_PATCHES = 480;
+
 export { FACTORY_DEFAULTS };
 export type { RunDefaults };
 
@@ -45,6 +48,9 @@ interface RunAgentRow {
   connection_name: string;
   model: string;
   instructions: string;
+  /** Null on runs made before agents had a look. */
+  look: number | null;
+  picture: string | null;
   state: string;
   state_detail: string | null;
   turns: number;
@@ -127,10 +133,10 @@ export class RunManager {
     if (ids.length === 0) throw new InputError('Select at least one agent.');
     const folder = this.checkFolder(input.folder);
 
-    const seeds: AgentSeed[] = [];
+    const seeds: Array<AgentSeed & { look: number; picture: string | null }> = [];
     const known = presets();
     for (const [position, id] of ids.entries()) {
-      const agent = this.db.get<{ id: string; name: string; connection_id: string; model: string; instructions: string }>(
+      const agent = this.db.get<{ id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null }>(
         'SELECT * FROM agents WHERE id = ? AND deleted_at IS NULL', id,
       );
       if (!agent) throw new InputError('One of the selected agents no longer exists.');
@@ -143,7 +149,7 @@ export class RunManager {
       if (!this.ledger.ratesFor(conn.id, agent.model)) throw new InputError(`${agent.model} on ${conn.name} needs an input and output rate before it can run against the dollar caps.`);
       const needsKey = known.find((preset) => preset.provider === conn.provider)?.needsKey;
       if (needsKey && !this.providers.hasKey(conn.id)) throw new InputError(`${conn.name} has no API key.`);
-      seeds.push({ id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions });
+      seeds.push({ id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, look: agent.look, picture: agent.picture });
     }
     const names = seeds.map((seed) => seed.name.toLowerCase());
     if (new Set(names).size !== names.length) throw new InputError('Agents on one run need different names, because they address each other by name.');
@@ -161,8 +167,8 @@ export class RunManager {
       );
       for (const seed of seeds) {
         this.db.run(
-          'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-          id, seed.id, seed.position, seed.name, seed.connectionId, seed.connectionName, seed.model, seed.instructions,
+          'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions, look, picture) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          id, seed.id, seed.position, seed.name, seed.connectionId, seed.connectionName, seed.model, seed.instructions, seed.look, seed.picture,
         );
       }
     });
@@ -246,6 +252,7 @@ export class RunManager {
     for (const agent of agentRows) if (agent.state === 'blocked' && agent.state_detail) unresolved.push(`${agent.name} was blocked: ${agent.state_detail}`);
     for (const file of files) if (file.disk === 'changed_outside') unresolved.push(`${file.path} was changed outside the run after the run last touched it.`);
 
+    const limits = live ? live.getLimits() : storedLimits(row);
     return {
       run: {
         id: row.id,
@@ -255,7 +262,7 @@ export class RunManager {
         pauseReason: live ? live.pauseReason : row.pause_reason,
         outcome: live ? live.outcome : row.outcome,
         reason: live ? live.reason : row.reason,
-        limits: live ? live.getLimits() : storedLimits(row),
+        limits,
         callsUsed: counters?.callsUsed ?? row.calls_used,
         activeMs: counters?.activeMs ?? row.active_ms,
         inFlight: counters?.inFlight ?? 0,
@@ -270,6 +277,8 @@ export class RunManager {
         connectionId: agent.connection_id,
         connectionName: agent.connection_name,
         instructions: agent.instructions,
+        look: agent.look ?? agent.position,
+        picture: agent.picture,
         state: agent.state,
         detail: agent.state_detail,
         turns: liveAgents.get(agent.agent_id)?.turns ?? agent.turns,
@@ -279,6 +288,7 @@ export class RunManager {
         unread: liveAgents.get(agent.agent_id)?.unread ?? 0,
         reviewing: liveAgents.get(agent.agent_id)?.reviewing ?? false,
       })),
+      quilt: this.quilt(id, limits.maxCalls),
       posts: board.all(),
       activity: this.db.all<{ id: number; ts: number; agent_name: string | null; kind: string; summary: string }>(
         'SELECT id, ts, agent_name, kind, summary FROM (SELECT * FROM activity WHERE run_id = ? ORDER BY id DESC LIMIT 500) ORDER BY id', id,
@@ -289,6 +299,21 @@ export class RunManager {
       connections,
       unresolved,
     };
+  }
+
+  /**
+   * The run's model calls in the order they were sent, one patch each. A run
+   * with a very high limit is sampled so the picture stays small: each patch
+   * then stands for `unit` calls and shows whoever made the first of them.
+   */
+  private quilt(id: string, maxCalls: number) {
+    const unit = Math.ceil(maxCalls / MAX_PATCHES);
+    const patches = this.db.all<{ agent_id: string | null; status: string }>(
+      `SELECT agent_id, status FROM (
+         SELECT agent_id, status, ROW_NUMBER() OVER (ORDER BY started_at, rowid) AS n FROM requests WHERE run_id = ?
+       ) WHERE (n - 1) % ? = 0 ORDER BY n LIMIT ?`, id, unit, MAX_PATCHES,
+    ).map((call) => ({ agentId: call.agent_id, live: call.status === 'in_flight' }));
+    return { unit, size: Math.max(Math.ceil(maxCalls / unit), patches.length), patches };
   }
 
   files(id: string) {

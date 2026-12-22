@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, clock, dateTime, money, timeOfDay, tokens, useAction, useLive } from './api';
+import { AgentIcon, FileBlock, Quilt, type Look, type QuiltData } from './Blocks';
 import { Diff } from './Diff';
 import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits';
 import { CapBar, type CapView } from './Providers';
@@ -34,7 +35,8 @@ interface RunState {
     startedAt: number;
     endedAt: number | null;
   };
-  agents: Array<{ id: string; name: string; model: string; connectionName: string; instructions: string; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean }>;
+  quilt: QuiltData;
+  agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean }>;
   posts: Post[];
   activity: Array<{ id: number; at: number; agent: string | null; kind: string; summary: string }>;
   handoffs: Array<{ id: number; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ name: string; verdict: string; issue?: string }>; createdAt: number }>;
@@ -63,6 +65,8 @@ export function Run({ runId }: { runId: string }) {
   return (
     <section className="run">
       <Controls state={data} />
+      <Quilt quilt={data.quilt} agents={data.agents} />
+      <Team state={data} />
       {ended ? <Summary state={data} onOpenFile={setOpenFile} /> : null}
       <details className="directive" open={!ended && data.posts.length === 0}>
         <summary>Directive · <code>{data.run.folder}</code></summary>
@@ -73,9 +77,8 @@ export function Run({ runId }: { runId: string }) {
           <BoardPanel state={data} onOpenFile={setOpenFile} />
         </div>
         <div className="col side">
-          <AgentsPanel state={data} />
-          <UsagePanel state={data} />
           <FilesPanel state={data} open={openFile} onOpen={setOpenFile} />
+          <UsagePanel state={data} />
           <ActivityPanel state={data} />
         </div>
       </div>
@@ -100,23 +103,24 @@ function Controls({ state }: { state: RunState }) {
   const elapsed = run.status === 'running' ? anchor.ms + Math.max(0, now - anchor.at) : run.activeMs;
   const post = (path: string, body?: unknown) => action.run(() => api('POST', `/runs/${run.id}/${path}`, body));
   const atLimit = run.pauseReason === 'limit_calls' || run.pauseReason === 'limit_time';
-  const label = run.status === 'ended' ? OUTCOMES[run.outcome ?? ''] ?? run.outcome : run.status === 'paused' ? 'Paused' : 'Running';
+  const sewn = `${run.callsUsed} of ${run.limits.maxCalls} calls sewn in`;
+  const title = run.status === 'ended' ? OUTCOMES[run.outcome ?? ''] ?? run.outcome : run.status === 'paused' ? `Paused with ${sewn}` : sewn;
 
   return (
-    <div className={`controls ${run.status}`}>
-      <div className="row between wrap">
-        <div className="row wrap">
-          <span className={`chip status ${run.status === 'ended' ? run.outcome : run.status}`}>{label}</span>
-          <span className="meter">Time <strong>{clock(elapsed)}</strong> of {run.limits.maxMinutes} min</span>
-          <span className="meter">Model calls <strong>{run.callsUsed}</strong> of {run.limits.maxCalls}</span>
-          {run.status !== 'ended' ? <span className="meter muted">{run.inFlight} in flight · {run.queued} queued</span> : <span className="meter muted">{dateTime(run.startedAt)}</span>}
+    <>
+      <div className="controls">
+        <div>
+          <h1>{title}</h1>
+          {run.status === 'ended'
+            ? <p>{sewn} over {clock(elapsed)}. Started {dateTime(run.startedAt)}.</p>
+            : <p>{run.status === 'paused' ? 'Stopped the clock at' : 'Running for'} {clock(elapsed)} of {run.limits.maxMinutes} minutes. {run.inFlight} call{run.inFlight === 1 ? '' : 's'} in flight, {run.queued} queued.</p>}
         </div>
         {run.status !== 'ended' ? (
-          <div className="row">
+          <div className="row wrap">
             {run.status === 'running'
               ? <button className="btn" disabled={action.busy} onClick={() => post('pause')}>Pause</button>
               : <button className="btn primary" disabled={action.busy} onClick={() => post('resume')}>Resume</button>}
-            <button className="btn" onClick={() => setEditing(!editing)}>{editing ? 'Close limits' : 'Limits'}</button>
+            <button className="btn" aria-expanded={editing} onClick={() => setEditing(!editing)}>{editing ? 'Close limits' : 'Limits'}</button>
             <button className="btn stopnow" disabled={action.busy} onClick={() => post('stop')}>Stop Now</button>
           </div>
         ) : null}
@@ -141,7 +145,7 @@ function Controls({ state }: { state: RunState }) {
         </div>
       ) : null}
       {action.error ? <p className="error">{action.error}</p> : null}
-    </div>
+    </>
   );
 }
 
@@ -150,7 +154,7 @@ function Summary({ state, onOpenFile }: { state: RunState; onOpenFile: (path: st
   const earlier = state.handoffs.slice(1);
   return (
     <div className="card summary">
-      <h1>Run Summary</h1>
+      <h2>Run Summary</h2>
       <h3>Handoff</h3>
       {handoff ? (
         <>
@@ -190,7 +194,7 @@ function Restore({ state, onOpenFile }: { state: RunState; onOpenFile: (path: st
   const conflicts = results?.filter((result) => result.status === 'conflict') ?? [];
   return (
     <>
-      <table className="table small">
+      <div className="scroll"><table className="table small">
         <thead><tr><th>File</th><th>Change</th><th>On disk now</th><th></th></tr></thead>
         <tbody>
           {state.files.map((file) => (
@@ -202,7 +206,7 @@ function Restore({ state, onOpenFile }: { state: RunState; onOpenFile: (path: st
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
       <div className="row">
         <button className="btn" disabled={action.busy} onClick={() => { if (window.confirm('Put every file back to how it was before this run? Files the run created are removed.')) void restore(null); }}>Restore all</button>
       </div>
@@ -257,6 +261,7 @@ function BoardPanel({ state, onOpenFile }: { state: RunState; onOpenFile: (path:
     }
     return [...map.values()];
   }, [state.posts]);
+  const agents = new Map(state.agents.map((agent) => [agent.id, agent]));
   const changed = new Set(state.files.map((file) => file.path));
   const send = () => action.run(async () => {
     await api('POST', `/runs/${state.run.id}/posts`, { body, replyTo: replyTo ?? undefined, mentions });
@@ -266,47 +271,52 @@ function BoardPanel({ state, onOpenFile }: { state: RunState; onOpenFile: (path:
   });
 
   return (
-    <div className="card board">
+    <div className="board">
       <h2>Message board</h2>
       {threads.length === 0 ? <p className="muted">No posts yet.</p> : null}
       {threads.map((thread) => (
         <div className="thread" key={thread[0]!.threadId}>
           {thread.map((post, index) => (
             <div key={post.id} className={`post ${index ? 'reply' : ''} ${post.kind === 'system' ? 'system' : ''} ${post.authorId === 'user' ? 'user' : ''}`}>
-              <div className="post-head">
-                <strong>{post.author}</strong>
-                <span className="muted small">#{post.id}{post.replyTo ? ` → #${post.replyTo}` : ''} · {timeOfDay(post.at)}</span>
-                {post.mentions.map((name) => <span key={name} className="chip mention">@{name}</span>)}
-                {state.run.status !== 'ended' ? <button className="btn link small" onClick={() => setReplyTo(post.id)}>Reply</button> : null}
-              </div>
-              <div className="pre">{post.body}</div>
-              {post.files.length ? (
-                <div className="row wrap">
-                  {post.files.map((file) => (changed.has(file)
-                    ? <button key={file} className="btn chipbtn" onClick={() => onOpenFile(file)}>{file}</button>
-                    : <span key={file} className="chip">{file}</span>))}
+              {agents.has(post.authorId) ? <AgentIcon agent={agents.get(post.authorId)!} size={index ? 36 : 40} /> : null}
+              <div>
+                <div className="post-head">
+                  <strong>{post.authorId === 'user' ? 'You' : post.author}</strong>
+                  <span className="muted small">
+                    {post.mentions.length ? `to ${post.mentions.join(', ')}, ` : ''}#{post.id}{post.replyTo ? `, reply to #${post.replyTo}` : ''}, {timeOfDay(post.at)}
+                  </span>
+                  {state.run.status !== 'ended' ? <button className="btn link small" onClick={() => setReplyTo(post.id)}>Reply</button> : null}
                 </div>
-              ) : null}
+                <div className="pre">{post.body}</div>
+                {post.files.length ? (
+                  <div className="row wrap">
+                    {post.files.map((file) => (changed.has(file)
+                      ? <button key={file} className="btn chipbtn" onClick={() => onOpenFile(file)}>{file}</button>
+                      : <span key={file} className="chip">{file}</span>))}
+                  </div>
+                ) : null}
+              </div>
             </div>
           ))}
         </div>
       ))}
       {state.run.status !== 'ended' ? (
         <div className="composer">
+          <label htmlFor="composer">Post to the team</label>
           <div className="small muted">
-            Post as Jeffrey{replyTo ? <> · replying to #{replyTo} <button className="btn link small" onClick={() => setReplyTo(null)}>cancel</button></> : null}. With nobody ticked, every agent is notified.
+            {replyTo ? <>Replying to #{replyTo} <button className="btn link small" onClick={() => setReplyTo(null)}>cancel</button>. </> : null}With nobody ticked, every agent is notified.
           </div>
-          <textarea rows={3} value={body} placeholder="Redirect the team, answer a question, or add context." onChange={(event) => setBody(event.target.value)} />
+          <textarea id="composer" rows={3} value={body} placeholder="Redirect the team, answer a question, or add context." onChange={(event) => setBody(event.target.value)} />
           <div className="row between wrap">
             <div className="row wrap">
               {state.agents.map((agent) => (
                 <label key={agent.id} className="check small">
                   <input type="checkbox" checked={mentions.includes(agent.name)} onChange={(event) => setMentions(event.target.checked ? [...mentions, agent.name] : mentions.filter((name) => name !== agent.name))} />
-                  @{agent.name}
+                  {agent.name}
                 </label>
               ))}
             </div>
-            <button className="btn primary" disabled={!body.trim() || action.busy} onClick={send}>Post</button>
+            <button className="btn primary" disabled={!body.trim() || action.busy} onClick={send}>Post to {mentions.length ? mentions.join(', ') : 'everyone'}</button>
           </div>
           {action.error ? <p className="error">{action.error}</p> : null}
         </div>
@@ -315,32 +325,31 @@ function BoardPanel({ state, onOpenFile }: { state: RunState; onOpenFile: (path:
   );
 }
 
-const STATES: Record<string, string> = { ready: 'ready', working: 'working', waiting: 'waiting', blocked: 'blocked' };
+const STATES: Record<string, string> = { ready: 'Ready', working: 'Working', waiting: 'Waiting', blocked: 'Blocked' };
 
-function AgentsPanel({ state }: { state: RunState }) {
+function Team({ state }: { state: RunState }) {
   const live = state.run.status !== 'ended';
   return (
-    <div className="card">
-      <h2>Agents</h2>
+    <div className="team">
       {state.agents.map((agent) => {
-        const what = !live ? STATES[agent.state] ?? agent.state
-          : agent.inFlight ? 'model responding'
-          : agent.queued ? 'queued for a call'
-          : STATES[agent.state] ?? agent.state;
+        const what = live && agent.inFlight ? 'Model responding' : live && agent.queued ? 'Queued for a call' : STATES[agent.state] ?? agent.state;
         return (
-          <div className="agent" key={agent.id}>
-            <div className="row between">
-              <strong>{agent.name}</strong>
-              <span className={`chip agent-${agent.inFlight && live ? 'working' : agent.state}`}>{what}{agent.reviewing && live ? ' · reviewing' : ''}</span>
+          <div className="member" key={agent.id}>
+            <AgentIcon agent={agent} size={64} />
+            <div>
+              <div className="agent-name">{agent.name}</div>
+              <div className={agent.state === 'blocked' ? 'error' : ''}>
+                {what}{agent.reviewing && live ? ', reviewing' : ''}{agent.unread ? `, ${agent.unread} unread` : ''}, {agent.calls} call{agent.calls === 1 ? '' : 's'}
+              </div>
+              <div className="small muted">{agent.connectionName} · {agent.model} · {agent.turns} turn{agent.turns === 1 ? '' : 's'}</div>
+              {agent.detail ? <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>{agent.detail}</div> : null}
+              {agent.instructions ? (
+                <details className="small">
+                  <summary className="muted">Instructions for this run</summary>
+                  <p className="pre">{agent.instructions}</p>
+                </details>
+              ) : null}
             </div>
-            <div className="small muted">{agent.connectionName} · {agent.model} · {agent.turns} turn{agent.turns === 1 ? '' : 's'}, {agent.calls} call{agent.calls === 1 ? '' : 's'}{agent.unread ? ` · ${agent.unread} unread` : ''}</div>
-            {agent.detail ? <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>{agent.detail}</div> : null}
-            {agent.instructions ? (
-              <details className="small">
-                <summary className="muted">Instructions as snapshotted for this run</summary>
-                <p className="pre">{agent.instructions}</p>
-              </details>
-            ) : null}
           </div>
         );
       })}
@@ -351,7 +360,7 @@ function AgentsPanel({ state }: { state: RunState }) {
 function UsagePanel({ state }: { state: RunState }) {
   const byConnection = new Map(state.usage.map((entry) => [entry.connectionId, entry]));
   return (
-    <div className="card">
+    <div>
       <h2>Usage</h2>
       {state.connections.map((connection) => {
         const entry = byConnection.get(connection.id);
@@ -377,19 +386,30 @@ function UsagePanel({ state }: { state: RunState }) {
 }
 
 function FilesPanel({ state, open, onOpen }: { state: RunState; open: string | null; onOpen: (path: string | null) => void }) {
+  const looks = new Map(state.agents.map((agent) => [agent.name, agent.look]));
+  const opened = state.files.find((file) => file.path === open);
   return (
-    <div className="card">
+    <div>
       <h2>Files changed</h2>
       {state.files.length === 0 ? <p className="muted small">No file changes yet.</p> : null}
-      {state.files.map((file) => (
-        <div key={file.path} className="file">
-          <button className="btn link" onClick={() => onOpen(open === file.path ? null : file.path)}>
-            <code>{file.path}</code>
-          </button>
-          <span className="small muted"> {changeKind(file)} · {file.changes.length} change{file.changes.length === 1 ? '' : 's'} · {[...new Set(file.changes.map((change) => change.agent_name))].join(', ')}</span>
-          {open === file.path ? <FileDiff runId={state.run.id} path={file.path} writes={file.changes.length} /> : null}
+      <div className={state.files.length > 9 ? 'files many' : 'files'}>
+        {state.files.map((file) => {
+          const names = [...new Set(file.changes.map((change) => change.agent_name))];
+          return (
+            <button key={file.path} className="file-tile" aria-expanded={open === file.path} onClick={() => onOpen(open === file.path ? null : file.path)}>
+              <FileBlock looks={names.map((name) => looks.get(name) ?? 0)} />
+              <strong>{file.path}</strong>
+              <span className="small muted">{names.join(', ')}{file.deleted ? ' (deleted)' : ''}</span>
+            </button>
+          );
+        })}
+      </div>
+      {opened ? (
+        <div className="filediff">
+          <div><strong>{opened.path}</strong> <span className="small muted">{changeKind(opened)}, {opened.changes.length} change{opened.changes.length === 1 ? '' : 's'}</span></div>
+          <FileDiff key={opened.path} runId={state.run.id} path={opened.path} writes={opened.changes.length} />
         </div>
-      ))}
+      ) : null}
     </div>
   );
 }
@@ -407,7 +427,7 @@ function FileDiff({ runId, path, writes }: { runId: string; path: string; writes
   if (!files) return <div className="muted small">Loading…</div>;
   if (!file) return <div className="muted small">No recorded change.</div>;
   return (
-    <div className="filediff">
+    <div>
       <div className="row wrap small">
         <button className={`btn chipbtn ${changeId === null ? 'on' : ''}`} onClick={() => setChangeId(null)}>Whole run</button>
         {file.changes.map((entry, index) => (
@@ -425,7 +445,7 @@ function ActivityPanel({ state }: { state: RunState }) {
   const [all, setAll] = useState(false);
   const entries = all ? state.activity : state.activity.slice(-40);
   return (
-    <div className="card">
+    <div>
       <div className="row between">
         <h2>Activity</h2>
         {state.activity.length > 40 ? <button className="btn link small" onClick={() => setAll(!all)}>{all ? 'Show recent' : `Show all ${state.activity.length}`}</button> : null}
@@ -434,7 +454,7 @@ function ActivityPanel({ state }: { state: RunState }) {
       <div className="activity">
         {[...entries].reverse().map((entry) => (
           <div key={entry.id} className={`act ${entry.kind}`}>
-            <span className="muted">{timeOfDay(entry.at)}</span> {entry.summary}
+            <span className="muted">{timeOfDay(entry.at)}</span><span>{entry.summary}</span>
           </div>
         ))}
       </div>
