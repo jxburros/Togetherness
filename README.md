@@ -119,6 +119,7 @@ runs the suite against the scripted provider. It covers each row of the spec's a
 ## What has not been verified
 
 - **No run has been made against a real provider.** Everything above was exercised with the scripted provider, which speaks the OpenAI chat-completions protocol. Anthropic, Google and the other engines go through AI Nugget but have not been called from this app.
+- The Moonshot balance lookup behind Refresh Usage follows Moonshot's documented endpoint but has not been called with a real key.
 - Streamed output counts move with answer text and reasoning. Tool-call arguments (where file contents travel) are only counted while streaming on engines that report argument deltas; elsewhere they are counted when the call completes.
 - Rates that are tiered by prompt size are stored at the lower tier.
 - Agents cannot run what they build, so their handoff checks are read-throughs.
