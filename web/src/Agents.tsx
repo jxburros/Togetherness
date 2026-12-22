@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { api, useAction, useLive } from './api';
+import { AgentIcon, type Look } from './Blocks';
+import { squarePicture } from './picture';
 import type { ConnectionView } from './Providers';
 
-export interface AgentView {
+export interface AgentView extends Look {
   id: string;
   name: string;
   connectionId: string;
@@ -25,7 +27,7 @@ export function Agents() {
       </div>
       <p className="muted">An agent is a name, a model, and one free-form instructions field for context, role or personality. A run takes its own copy of these when it starts.</p>
       {connections.data && !connections.data.some((connection) => connection.models.length) ? <div className="empty">Add a provider connection with at least one model first.</div> : null}
-      {editing && connections.data ? <AgentForm agent={editing === 'new' ? null : editing} connections={connections.data} onDone={() => setEditing(null)} /> : null}
+      {editing && connections.data ? <AgentForm agent={editing === 'new' ? null : editing} agents={agents.data ?? []} connections={connections.data} onDone={() => setEditing(null)} /> : null}
       {action.error ? <p className="error">{action.error}</p> : null}
       {agents.data?.length === 0 && !editing ? <div className="empty">No agents yet.</div> : null}
       <div className="cards">
@@ -34,13 +36,18 @@ export function Agents() {
           return (
             <div className="card" key={agent.id}>
               <div className="row between">
-                <h2>{agent.name}</h2>
+                <div className="row">
+                  <AgentIcon agent={agent} size={64} />
+                  <div>
+                    <div className="agent-name">{agent.name}</div>
+                    <div className="muted small">{connection?.name ?? 'missing connection'} · <code>{agent.model}</code></div>
+                  </div>
+                </div>
                 <div className="row">
                   <button className="btn" onClick={() => setEditing(agent)}>Edit</button>
                   <button className="btn danger" onClick={() => { if (window.confirm(`Delete ${agent.name}?`)) void action.run(() => api('DELETE', `/agents/${agent.id}`)); }}>Delete</button>
                 </div>
               </div>
-              <div className="muted small">{connection?.name ?? 'missing connection'} · <code>{agent.model}</code></div>
               <p className="pre">{agent.instructions || <span className="muted">No instructions.</span>}</p>
             </div>
           );
@@ -50,18 +57,24 @@ export function Agents() {
   );
 }
 
-function AgentForm({ agent, connections, onDone }: { agent: AgentView | null; connections: ConnectionView[]; onDone: () => void }) {
+function AgentForm({ agent, agents, connections, onDone }: { agent: AgentView | null; agents: AgentView[]; connections: ConnectionView[]; onDone: () => void }) {
   const usable = connections.filter((connection) => connection.models.length > 0);
   const [name, setName] = useState(agent?.name ?? '');
   const [connectionId, setConnectionId] = useState(agent?.connectionId ?? usable[0]?.id ?? '');
   const models = connections.find((connection) => connection.id === connectionId)?.models.filter((model) => model.enabled) ?? [];
   const [model, setModel] = useState(agent?.model ?? models[0]?.model ?? '');
   const [instructions, setInstructions] = useState(agent?.instructions ?? '');
+  // undefined leaves the saved picture alone, null goes back to the default block.
+  const [picture, setPicture] = useState<string | null | undefined>(undefined);
   const action = useAction();
+  // The server gives a new agent the first block nobody has; show the same one here.
+  let look = agent?.look ?? 0;
+  if (!agent) while (agents.some((other) => other.look === look)) look += 1;
+  const hasPicture = picture === undefined ? !!agent?.picture : picture !== null;
   const chosenModel = models.some((candidate) => candidate.model === model) ? model : models[0]?.model ?? '';
 
   const save = () => action.run(async () => {
-    const body = { name, connectionId, model: chosenModel, instructions };
+    const body = { name, connectionId, model: chosenModel, instructions, picture };
     if (agent) await api('PATCH', `/agents/${agent.id}`, body);
     else await api('POST', '/agents', body);
     onDone();
@@ -70,6 +83,28 @@ function AgentForm({ agent, connections, onDone }: { agent: AgentView | null; co
   return (
     <div className="card form">
       <h2>{agent ? `Edit ${agent.name}` : 'New agent'}</h2>
+      <div className="picture-field">
+        <AgentIcon agent={{ look, picture: agent?.picture ?? null }} src={picture} size={88} />
+        <div>
+          <div className="row wrap">
+            <label className="btn upload">
+              {hasPicture ? 'Change picture' : 'Upload a picture'}
+              <input
+                type="file"
+                accept="image/*"
+                aria-describedby="picture-hint"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) void action.run(async () => setPicture(await squarePicture(file)));
+                }}
+              />
+            </label>
+            {hasPicture ? <button className="btn" onClick={() => setPicture(null)}>Use the default block</button> : null}
+          </div>
+          <p id="picture-hint" className="hint">Optional. Any image, cropped to a square. The agent keeps its block's colours around the picture and in the quilt. Only you see it; it is never sent to a model.</p>
+        </div>
+      </div>
       <div className="fields">
         <label>Name
           <input value={name} onChange={(event) => setName(event.target.value)} placeholder="How teammates address this agent" />

@@ -58,7 +58,7 @@ function History({ runs }: { runs: RunList | null }) {
   return (
     <section>
       <h1>History</h1>
-      <table className="table">
+      <div className="scroll"><table className="table">
         <thead>
           <tr><th>Started</th><th>Directive</th><th>Agents</th><th>Outcome</th></tr>
         </thead>
@@ -72,7 +72,7 @@ function History({ runs }: { runs: RunList | null }) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
     </section>
   );
 }

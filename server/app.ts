@@ -5,6 +5,7 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { Db, newId } from './db.js';
 import { EventHub } from './events.js';
+import { nextLook, prunePictures, readPicture, savePicture } from './pictures.js';
 import { ensureDataDir, resolveDataDir } from './paths.js';
 import { InputError, presets, Providers } from './providers.js';
 import { applyCatalogRates, priceCandidates } from './rates.js';
@@ -160,8 +161,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
 
   // ---- agents ----
-  const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string }) =>
-    ({ id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions });
+  const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null }) =>
+    ({ id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions, look: row.look, picture: row.picture });
   const agentInput = (body: Record<string, unknown>) => {
     const name = String(body.name ?? '').trim();
     if (!name) throw new InputError('Give the agent a name.');
@@ -176,20 +177,49 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.post('/agents', wrap((req) => {
     const fields = agentInput(req.body ?? {});
     const id = newId('agent');
-    db.run('INSERT INTO agents (id, name, connection_id, model, instructions, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, fields.name, fields.connectionId, fields.model, fields.instructions, Date.now());
+    db.tx(() => {
+      const picture = req.body.picture ? savePicture(db, req.body.picture) : null;
+      db.run('INSERT INTO agents (id, name, connection_id, model, instructions, look, picture, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        id, fields.name, fields.connectionId, fields.model, fields.instructions, nextLook(db), picture, Date.now());
+    });
     hub.emit('agents');
     return { id };
   }));
   api.patch('/agents/:id', wrap((req) => {
+    const id = param(req, 'id');
     const fields = agentInput(req.body ?? {});
-    const changed = db.run('UPDATE agents SET name = ?, connection_id = ?, model = ?, instructions = ? WHERE id = ? AND deleted_at IS NULL',
-      fields.name, fields.connectionId, fields.model, fields.instructions, param(req, 'id')).changes;
-    if (!changed) throw new InputError('Unknown agent.');
+    db.tx(() => {
+      const changed = db.run('UPDATE agents SET name = ?, connection_id = ?, model = ?, instructions = ? WHERE id = ? AND deleted_at IS NULL',
+        fields.name, fields.connectionId, fields.model, fields.instructions, id).changes;
+      if (!changed) throw new InputError('Unknown agent.');
+      // Leaving `picture` out keeps the current one; null goes back to the default block.
+      if (req.body.picture !== undefined) {
+        db.run('UPDATE agents SET picture = ? WHERE id = ?', req.body.picture === null ? null : savePicture(db, req.body.picture), id);
+        prunePictures(db);
+      }
+    });
     hub.emit('agents');
   }));
   api.delete('/agents/:id', wrap((req) => {
     db.run('UPDATE agents SET deleted_at = ? WHERE id = ?', Date.now(), param(req, 'id'));
+    prunePictures(db);
     hub.emit('agents');
+  }));
+  api.get('/pictures/:id', wrap((req, res) => {
+    const picture = readPicture(db, param(req, 'id'));
+    if (!picture) {
+      res.status(404).json({ error: 'Not found.' });
+      return;
+    }
+    res.set({
+      'Content-Type': picture.mime,
+      // The id is the hash of the bytes, so a picture never changes under its address.
+      'Cache-Control': 'private, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Content-Security-Policy': "default-src 'none'",
+    });
+    res.end(picture.data);
   }));
 
   // ---- folder picker ----
