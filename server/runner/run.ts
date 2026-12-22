@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import type { AIError, ChatMessage, ToolCall, ToolSchema, Usage } from '@jxburros/ai-nugget';
 import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
 import { Board, BoardError, SYSTEM_ID, USER_ID, type PostView } from '../board.js';
@@ -10,7 +11,7 @@ import { meteredFetch } from '../meter.js';
 import { estimateRequestTokens, type Ledger } from '../usage.js';
 import { BoundaryError, ConflictError, FileError, Workspace } from '../workspace.js';
 import { mergeLimits, type Limits } from './limits.js';
-import { briefing, midTurnUpdate, systemPrompt, type ReviewRequest } from './prompt.js';
+import { briefing, midTurnUpdate, systemPrompt, type OpeningView, type ReviewRequest } from './prompt.js';
 import { TOOL_SCHEMAS, checkArguments } from './tools.js';
 
 export type { Limits };
@@ -75,6 +76,27 @@ interface Review {
   verdicts: Array<{ agentId: string; name: string; verdict: 'approve' | 'object' | 'abstain'; issue?: string }>;
 }
 
+/**
+ * The opening round. One agent posts first while the others have not started;
+ * then everyone starts, and nobody posts twice until everyone has posted once.
+ */
+interface Opening {
+  /** Agents who can still be picked to go first, in order. */
+  queue: AgentRt[];
+  /** Whoever was picked most recently. */
+  speaker: AgentRt;
+  pickedBy: 'user' | 'random';
+  /** Agents who were picked and have not posted. */
+  passed: AgentRt[];
+  /** False until the first post, or until there is nobody left to pick. */
+  released: boolean;
+  /** Agents the round is still waiting for. */
+  waitingOn: Set<AgentRt>;
+  posted: Set<AgentRt>;
+  /** Active run time when the round last moved on. */
+  since: number;
+}
+
 interface Waiter {
   agent: AgentRt;
   turn: Turn;
@@ -116,6 +138,8 @@ const TRIM_OVER_CHARS = 1200;
 const COMPACT_AT_CHARS = Number(process.env.TOGETHERNESS_COMPACT_AT_CHARS ?? 400_000);
 /** Enough of a provider's error to include its suggested fix. */
 const ERROR_DETAIL_CHARS = 1000;
+/** Longest first post in the opening round. */
+const OPENING_POST_CHARS = 600;
 
 /** Claude signs its thinking against everything before it and refuses the conversation if that has changed. */
 const isSignatureMismatch = (failure: AIError) => failure.kind === 'invalid_request' && /signature|thinking.{0,40}block/i.test(String(failure.message ?? ''));
@@ -157,6 +181,9 @@ export class RunController {
   private unavailable = new Map<string, string>();
   private throttles = new Map<string, Throttle>();
   private review: Review | null = null;
+  /** Null when there is no opening round, or once it is over. */
+  private opening: Opening | null = null;
+  private hadOpening = false;
   private callsUsed = 0;
   private accumulatedMs = 0;
   private resumedAt = Date.now();
@@ -178,6 +205,8 @@ export class RunController {
     readonly folder: string,
     private limits: Limits,
     seeds: AgentSeed[],
+    /** An agent's id, 'random', or null to start everyone at once. */
+    firstSpeaker: string | null = null,
   ) {
     this.agents = seeds.map((seed) => {
       const row = this.providers.row(seed.connectionId);
@@ -212,11 +241,18 @@ export class RunController {
       try { return this.workspace.read(file).revision; } catch { return null; }
     };
     this.applyLimits();
+    if (firstSpeaker !== null && this.agents.length > 1) {
+      const queue = shuffled(this.agents);
+      const chosen = queue.find((agent) => agent.id === firstSpeaker);
+      if (chosen) queue.unshift(...queue.splice(queue.indexOf(chosen), 1));
+      this.opening = { queue, speaker: queue.shift()!, pickedBy: chosen ? 'user' : 'random', passed: [], released: false, waitingOn: new Set(this.agents), posted: new Set(), since: 0 };
+      this.hadOpening = true;
+    }
     this.board.setNotifier((agentId) => {
       if (this.status === 'ended') return;
       const agent = this.agents.find((candidate) => candidate.id === agentId);
       // An agent that is mid-turn keeps the message in its inbox; it is shown after its next tool calls.
-      if (agent && !agent.inTurn) agent.wantsTurn = true;
+      if (agent && !agent.inTurn && !this.opening?.posted.has(agent)) agent.wantsTurn = true;
       this.schedulePump();
     });
   }
@@ -228,6 +264,11 @@ export class RunController {
     this.ticker = setInterval(() => this.tick(), 1000);
     this.ticker.unref?.();
     this.log(null, 'run', `Run started with ${this.agents.map((agent) => agent.name).join(', ')}.`);
+    if (this.opening) {
+      const { speaker, pickedBy } = this.opening;
+      for (const agent of this.agents) if (agent !== speaker) this.setState(agent, 'ready', 'Starts after the first post.');
+      this.log(speaker, 'run', `${speaker.name} was picked ${pickedBy === 'user' ? 'by Jeffrey' : 'at random'} to post first.`);
+    }
     this.schedulePump();
   }
 
@@ -244,7 +285,7 @@ export class RunController {
       this.pause('limit_time');
       return;
     }
-    if (this.deliverDigests(false)) this.schedulePump();
+    if (this.deliverDigests(false) || this.opening) this.schedulePump();
     this.hub.emit(`run:${this.id}`);
   }
 
@@ -263,6 +304,8 @@ export class RunController {
    * idle with posts nobody has read.
    */
   private deliverDigests(now: boolean): boolean {
+    // The end of the opening round hands everyone the posts made in it.
+    if (this.opening) return false;
     const due: string[] = [];
     for (const agent of this.agents) {
       if (agent.inTurn || agent.wantsTurn || agent.blocked) continue;
@@ -470,6 +513,100 @@ export class RunController {
     return details.join(' ');
   }
 
+  // ---- opening round ---------------------------------------------------
+
+  /** Move the opening round past anyone who will not post. Returns true if that changed who can go. */
+  private advanceOpening(): boolean {
+    const opening = this.opening;
+    if (!opening) return false;
+    const late = this.activeMs() - opening.since >= this.limits.openingSeconds * 1000;
+    // Out of the round: cannot run, or ended a turn without posting and has nothing more to do.
+    const out = (agent: AgentRt) => !!agent.blocked || (agent.turns > 0 && !agent.inTurn && !agent.wantsTurn);
+    if (!opening.released) {
+      if (!late && !out(opening.speaker)) return false;
+      const previous = opening.speaker;
+      opening.passed.push(previous);
+      const next = opening.queue.shift();
+      opening.since = this.activeMs();
+      if (next) {
+        opening.speaker = next;
+        opening.pickedBy = 'random';
+        this.setState(next, 'ready', null);
+        this.log(next, 'run', `${previous.name} has not posted; ${next.name} was picked at random to post first.`);
+      } else {
+        this.log(null, 'run', 'Nobody made the first post; the opening round goes on without one.');
+        this.releaseTeam(opening);
+      }
+      return true;
+    }
+    const missing = [...opening.waitingOn];
+    for (const agent of missing) if (late || out(agent)) opening.waitingOn.delete(agent);
+    if (opening.waitingOn.size > 0) return false;
+    this.endOpening(opening, missing, null);
+    return true;
+  }
+
+  private releaseTeam(opening: Opening): void {
+    opening.released = true;
+    for (const agent of this.agents) if (agent.turns === 0 && !agent.blocked) this.setState(agent, 'ready', null);
+  }
+
+  /** Counts an agent's first post. What it returns is added to the tool result. */
+  private openingPosted(agent: AgentRt): Record<string, unknown> {
+    const opening = this.opening;
+    if (!opening) return {};
+    opening.posted.add(agent);
+    opening.waitingOn.delete(agent);
+    opening.since = this.activeMs();
+    if (!opening.released) {
+      opening.speaker = agent;
+      opening.passed = opening.passed.filter((other) => other !== agent);
+      this.releaseTeam(opening);
+    }
+    if (opening.waitingOn.size === 0) {
+      this.endOpening(opening, [], agent);
+      return { opening_round: 'Everyone has made their first post. Anyone can post again.' };
+    }
+    this.schedulePump();
+    return { opening_round: `Still to make their first post: ${this.namesOf(opening.waitingOn)}. You will be told when anyone can post again.` };
+  }
+
+  /** `last` is the agent whose post completed the round; its tool result already says so. */
+  private endOpening(opening: Opening, missing: AgentRt[], last: AgentRt | null): void {
+    this.opening = null;
+    const absent = missing.filter((agent) => !opening.posted.has(agent));
+    const text = absent.length
+      ? `The opening round is over; ${this.namesOf(absent)} did not post in it. Anyone can post again.`
+      : 'Everyone has made their first post. Anyone can post again.';
+    this.log(null, 'run', text);
+    for (const agent of this.agents) {
+      if (agent.blocked || agent.turns === 0) continue;
+      if (agent === last && this.board.unreadCount(agent.id) === 0) continue;
+      agent.note = agent.note ? `${agent.note} ${text}` : text;
+      if (!agent.inTurn) agent.wantsTurn = true;
+    }
+    this.schedulePump();
+  }
+
+  private namesOf(agents: Iterable<AgentRt>): string {
+    return [...agents].map((agent) => agent.name).join(', ');
+  }
+
+  private openingView(agent: AgentRt): OpeningView {
+    const opening = this.opening;
+    if (!opening) return { stage: this.hadOpening ? 'over' : 'together' };
+    return {
+      stage: 'round',
+      speaking: !opening.released && opening.speaker === agent,
+      first: opening.speaker.name,
+      pickedBy: opening.pickedBy,
+      passed: opening.passed.map((other) => other.name),
+      posted: opening.posted.size > 0,
+      seconds: Math.round(this.limits.openingSeconds),
+      maxChars: Math.min(OPENING_POST_CHARS, this.limits.maxPostChars),
+    };
+  }
+
   // ---- scheduling ------------------------------------------------------
 
   private schedulePump(): void {
@@ -510,6 +647,7 @@ export class RunController {
       return;
     }
 
+    this.advanceOpening();
     const queue = [...this.waiters].sort((a, b) => this.priority(a.agent) - this.priority(b.agent) || a.seq - b.seq);
     for (const waiter of queue) {
       if (this.callsUsed >= this.limits.maxCalls) {
@@ -533,6 +671,8 @@ export class RunController {
 
     const ready = this.agents
       .filter((agent) => agent.wantsTurn && !agent.inTurn)
+      // Before the first post, only agents who have been picked to make it take turns.
+      .filter((agent) => !this.opening || this.opening.released || agent === this.opening.speaker || agent.turns > 0)
       .sort((a, b) => this.priority(a) - this.priority(b) || a.lastTurnEndedAt - b.lastTurnEndedAt || a.position - b.position);
     for (const agent of ready) {
       const block = this.blockFor(agent);
@@ -549,7 +689,9 @@ export class RunController {
       this.startTurn(agent);
     }
 
-    if (this.agents.some((agent) => agent.inTurn) || this.waiters.length > 0 || this.inflight.size > 0) {
+    // An agent found blocked just now may have been the one the round was waiting for.
+    if (this.advanceOpening()) this.schedulePump();
+    if (this.pumpQueued || this.agents.some((agent) => agent.inTurn) || this.waiters.length > 0 || this.inflight.size > 0) {
       this.persistRun();
       return;
     }
@@ -646,7 +788,7 @@ export class RunController {
         const minutes = Math.floor((Date.now() - agent.turn.startedAt) / 60_000);
         return `${agent.name}: working, on turn ${agent.turns}${minutes >= 1 ? ` for ${minutes} minute${minutes === 1 ? '' : 's'}` : ''}${agent.reviewDuty !== null ? ', still owes a handoff review' : ''}`;
       }
-      if (agent.turns === 0) return `${agent.name}: about to start`;
+      if (agent.turns === 0) return `${agent.name}: ${this.opening && !this.opening.released ? 'starts after the first post' : 'about to start'}`;
       return `${agent.name}: ${agent.wantsTurn ? 'about to take a turn' : 'waiting for a message'}`;
     });
   }
@@ -685,8 +827,11 @@ export class RunController {
     // A review needs a call to look at the files and one to give the verdict.
     const review = this.limits.turnSteps - turn.steps >= 2 ? this.takeReview(agent, turn) : null;
     const notifications = this.board.takeNotifications(agent.id);
+    const note = agent.note;
+    agent.note = null;
+    if (!review && !notifications.length && !note) return;
+    this.tell(agent, 'update', midTurnUpdate(notifications, review, note));
     if (!review && !notifications.length) return;
-    this.tell(agent, 'update', midTurnUpdate(notifications, review));
     this.log(agent, 'turn', `${agent.name} was shown ${[review ? `handoff #${review.id} to review` : '', notifications.length ? `${notifications.length} new notification${notifications.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')} mid-turn.`);
   }
 
@@ -726,7 +871,7 @@ export class RunController {
 
   private async runTurn(agent: AgentRt, turn: Turn): Promise<void> {
     this.compact(agent);
-    const opening = agent.turns === 0;
+    const opening = agent.turns === 0 ? this.openingView(agent) : null;
     agent.turns += 1;
     const notifications = this.board.takeNotifications(agent.id);
     const recent = this.limits.boardWindow > 0 ? this.board.recent(this.limits.boardWindow, agent.lastSeenPostId) : [];
@@ -831,7 +976,8 @@ export class RunController {
       this.setState(agent, 'ready', finished.note ?? null);
     } else {
       // Messages that arrived during the turn are pending work: the agent goes again rather than idling.
-      agent.wantsTurn = this.board.hasUnread(agent.id) || agent.reviewDuty !== null;
+      // During the opening round, an agent that has posted rests until the round is over.
+      agent.wantsTurn = agent.note !== null || (!this.opening?.posted.has(agent) && this.board.hasUnread(agent.id)) || agent.reviewDuty !== null;
       this.setState(agent, agent.wantsTurn ? 'ready' : 'waiting', finished.note ?? null);
     }
     this.log(agent, 'turn', `${agent.name} ended turn ${agent.turns}: ${finished.action}${finished.note ? ` (${finished.note})` : ''}.`);
@@ -1036,10 +1182,17 @@ export class RunController {
           return { ok: true, path: result.path, deleted: true };
         }
         case 'post_message': {
+          if (this.opening?.posted.has(agent)) {
+            return { ok: false, error: `Not posted. Nobody can post again until everyone has made their first post. Still to post: ${this.namesOf(this.opening.waitingOn)}. You will be told when you can.` };
+          }
+          const openingChars = Math.min(OPENING_POST_CHARS, this.limits.maxPostChars);
+          if (this.opening && typeof args.body === 'string' && args.body.trim().length > openingChars) {
+            return { ok: false, error: `Not posted. A first post may be at most ${openingChars} characters; this one has ${args.body.trim().length}.` };
+          }
           const post = this.board.post(author, { body: args.body, replyTo: args.reply_to, mentions: args.mentions, files: args.files, ask: args.ask, choices: args.choices });
           this.log(agent, 'post', `${agent.name} posted #${post.id}${post.replyTo ? ` (reply to #${post.replyTo})` : ''}${post.mentions.length ? ` to ${post.mentions.join(', ')}` : ''}.`, { post: post.id });
           const unavailable = this.agents.filter((other) => other.blocked && post.mentions.includes(other.name)).map((other) => other.name);
-          return { ok: true, post_id: post.id, thread_id: post.threadId, notified: post.mentions, ...(unavailable.length ? { cannot_answer_now: unavailable } : {}) };
+          return { ok: true, post_id: post.id, thread_id: post.threadId, notified: post.mentions, ...this.openingPosted(agent), ...(unavailable.length ? { cannot_answer_now: unavailable } : {}) };
         }
         case 'respond_to_post': {
           const post = this.board.respond(author, { postId: args.post_id, choice: args.choice, note: args.note });
@@ -1085,6 +1238,7 @@ export class RunController {
       return { ok: false, error: `You are reviewing handoff #${turn.reviewing}. End this turn with approve_handoff or object_to_handoff.` };
     }
     if (action === 'propose_handoff') {
+      if (this.opening) return { ok: false, error: 'A handoff can be proposed once everyone has made their first post.' };
       const replaces = this.review;
       if (replaces) {
         const objected = replaces.verdicts.some((entry) => entry.verdict === 'object');
@@ -1276,6 +1430,15 @@ export class RunController {
   liveCounters(): { callsUsed: number; activeMs: number; inFlight: number; queued: number } {
     return { callsUsed: this.callsUsed, activeMs: Math.round(this.activeMs()), inFlight: this.inflight.size, queued: this.waiters.length };
   }
+}
+
+function shuffled<T>(items: T[]): T[] {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i -= 1) {
+    const j = randomInt(i + 1);
+    [result[i], result[j]] = [result[j]!, result[i]!];
+  }
+  return result;
 }
 
 function transcriptChars(messages: ChatMessage[]): number {

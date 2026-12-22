@@ -120,8 +120,9 @@ function reviewSection(review: ReviewRequest): string[] {
 }
 
 /** What reached an agent in the middle of its turn. Follows the results of its latest tool calls. */
-export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null): string {
+export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null): string {
   const lines = ['This arrived while you were working. Take it into account before you continue.'];
+  if (note) lines.push('', note);
   if (review) lines.push(...reviewSection(review));
   for (const notification of notifications) lines.push(...formatNotification(notification));
   return lines.join('\n');
@@ -141,16 +142,55 @@ export interface Briefing {
   minutesLeft: number;
   note: string | null;
   review: ReviewRequest | null;
-  opening: boolean;
+  /** Set on the agent's first turn. */
+  opening: OpeningView | null;
+}
+
+export type OpeningView =
+  /** Everyone starts at once, or the agent is alone. */
+  | { stage: 'together' }
+  /** The opening round finished before this agent could start. */
+  | { stage: 'over' }
+  | {
+    stage: 'round';
+    /** This agent was picked to post first. */
+    speaking: boolean;
+    first: string;
+    pickedBy: 'user' | 'random';
+    /** Agents who were picked earlier and have not posted. */
+    passed: string[];
+    /** Somebody has posted. */
+    posted: boolean;
+    seconds: number;
+    maxChars: number;
+  };
+
+/**
+ * States the situation and the one rule of the opening round. What to say, and
+ * whether anyone leads, is left to the agents.
+ */
+function openingText(view: OpeningView): string {
+  if (view.stage === 'over') return 'This is your opening turn. Your teammates have already started.';
+  if (view.stage === 'together') return 'This is your opening turn. Every agent is starting at this moment, so an empty board does not mean nobody has a plan.';
+  const how = view.pickedBy === 'user' ? 'by Jeffrey' : 'at random';
+  const lines = ['This is your opening turn. Every agent has been given this same directive, and nobody has been assigned any part of it.'];
+  if (view.speaking) {
+    if (view.passed.length) lines.push(`${view.passed.join(' and ')} had the chance to post first and did not.`);
+    lines.push(`You were picked ${how} to post first. Your teammates start once you post; if you have not posted within ${view.seconds} seconds, the run moves on without waiting for you.`);
+  } else if (view.posted) lines.push(`${view.first} was picked ${how} to post first.`);
+  else lines.push('Nobody has posted yet.');
+  lines.push(
+    'The order of posting does not put anyone in charge.',
+    `Each agent opens with one short post (at most ${view.maxChars} characters), and nobody can post again until everyone has made their first post.`,
+  );
+  return lines.join(' ');
 }
 
 /** The message that opens a turn: inbox first, then a bounded window of the board, then the budget. */
 export function briefing(input: Briefing): string {
   const lines: string[] = [`Turn ${input.turn}.`];
   if (input.note) lines.push('', input.note);
-  if (input.opening) {
-    lines.push('', 'This is your opening turn. Every agent is starting at this moment, so an empty board does not mean nobody has a plan.');
-  }
+  if (input.opening) lines.push('', openingText(input.opening));
   if (input.review) lines.push(...reviewSection(input.review));
   if (input.notifications.length) {
     lines.push('', `Notifications (${input.notifications.length}):`);

@@ -125,7 +125,7 @@ export class RunManager {
     return real;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; firstSpeaker?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     if (this.active && this.active.status !== 'ended') throw new InputError('A run is already active. Stop it before starting another.');
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
@@ -154,6 +154,10 @@ export class RunManager {
     const names = seeds.map((seed) => seed.name.toLowerCase());
     if (new Set(names).size !== names.length) throw new InputError('Agents on one run need different names, because they address each other by name.');
 
+    // Who posts first: an agent's id, or 'random'. Left out, there is no opening round and everyone starts at once.
+    const firstSpeaker = input.firstSpeaker === undefined || input.firstSpeaker === null || input.firstSpeaker === '' ? null : String(input.firstSpeaker);
+    if (firstSpeaker !== null && firstSpeaker !== 'random' && !ids.includes(firstSpeaker)) throw new InputError('The agent chosen to go first is not on this run.');
+
     // Anything not given falls back to the saved defaults; calls scale with the team size.
     const limits = mergeLimits(limitsFromDefaults(this.defaults(), seeds.length), input);
     const { maxCalls, maxMinutes, turnSteps, ...options } = limits;
@@ -172,7 +176,7 @@ export class RunManager {
         );
       }
     });
-    const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, directive, folder, limits, seeds);
+    const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, directive, folder, limits, seeds, firstSpeaker);
     this.active = controller;
     controller.start(() => {
       if (this.active === controller) this.active = null;

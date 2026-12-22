@@ -28,6 +28,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
   const [directive, setDirective] = useState<string>(saved.directive ?? '');
   const [selected, setSelected] = useState<string[]>(saved.selected ?? []);
   const [folder, setFolder] = useState<string>(saved.folder ?? '');
+  const [first, setFirst] = useState<string>(saved.first ?? 'random');
   const [browsing, setBrowsing] = useState(false);
   const [limits, setLimits] = useState<Record<string, string>>({});
   const [editDefaults, setEditDefaults] = useState<Record<string, string>>({});
@@ -35,11 +36,12 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
   const defaultsAction = useAction();
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder }));
-  }, [directive, selected, folder]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, first }));
+  }, [directive, selected, folder, first]);
 
   const known = new Set((agents.data ?? []).map((agent) => agent.id));
   const chosen = selected.filter((id) => known.has(id));
+  const firstSpeaker = chosen.includes(first) ? first : 'random';
   const defaults = meta.data?.defaults;
   const defaultCalls = defaults ? defaults.callsPerAgent * Math.max(1, chosen.length) : 0;
   const byId = new Map((connections.data ?? []).map((connection) => [connection.id, connection]));
@@ -51,6 +53,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
       directive,
       agentIds: chosen,
       folder,
+      firstSpeaker,
       ...filled(limits),
     });
     onStarted(result.id);
@@ -79,6 +82,16 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
             );
           })}
         </div>
+
+        {chosen.length > 1 ? (
+          <label>Who posts first
+            <select value={firstSpeaker} onChange={(event) => setFirst(event.target.value)}>
+              <option value="random">Random</option>
+              {agents.data?.filter((agent) => chosen.includes(agent.id)).map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+            </select>
+            <span className="muted small">The others start once the first post is up. Each agent makes one short post before anyone can post again.</span>
+          </label>
+        ) : null}
 
         <h3>Working folder</h3>
         <div className="row">

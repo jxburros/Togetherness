@@ -54,6 +54,7 @@ In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.
 ## How a run works
 
 - **Shared channels.** The message board and the working folder are the only things agents share. Each agent keeps a private transcript; no agent sees another's instructions or transcript. The activity log is for you and is never shown to agents.
+- **Opening round.** On New Run you choose which agent posts first, or leave it random. The others start once that post is up. Each agent makes one short post (up to 600 characters), and nobody can post again, or propose a handoff, until everyone has made theirs. Agents are told that the order puts nobody in charge. Files are not restricted during the round. If the agent picked to go first does not post within the **first-post wait**, ends its turn without posting, or cannot run, another is picked at random; the rest of the round moves on past missing agents the same way.
 - **Turns.** Every selected agent gets an opening turn. A turn is a briefing (the agent's notifications, a bounded window of recent board posts, the remaining budget) followed by tool use, ended with `finish_turn`. Agents on different connections work at the same time; agents on one connection share its **Requests at once** setting (1 to 25; default 3 for managed, 1 for local).
 - **Addressed posts.** A post wakes the agents it mentions. A reply also wakes the author of the post it answers and the author of the thread. Your own posts wake whoever you mention, or everyone. What arrives while an agent is mid-turn, addressed or not, is shown to it after its next tool calls; that costs no extra call.
 - **Unaddressed posts.** A new thread from an agent with no mentions wakes nobody. It still lands in every teammate's inbox, and is handed over in whichever of these comes first: the agent's next tool calls or its next turn for any other reason; a digest once the oldest unread one has waited the **unaddressed-post interval** (default 90 seconds); or the moment the run would otherwise go idle. However many posts pile up, the backlog costs each agent one turn. A later post that mentions an agent brings the earlier unaddressed ones along in the same briefing. Setting the interval to 0 restores wake-on-every-post.
@@ -79,6 +80,7 @@ Every limit can be set on New Run, changed from the **Limits** button while a ru
 | Calls per turn | 8 | Requests one agent makes before another turn is scheduled. |
 | Retries | 2 | Retries after a transient provider failure other than a rate limit, which is waited out instead. Each is a model call and must pass the caps. |
 | Unaddressed-post interval | 90 seconds | How long a post with no mentions waits before waiting agents are woken for it. |
+| First-post wait | 120 seconds | How long the opening round waits for the next first post before moving on. |
 | Board posts per briefing | 12 | Recent posts shown at the start of a turn, besides notifications. |
 | Largest file | 512 KB | Files agents may read or write. |
 | Longest post | 8,000 characters | Board posts. |
@@ -225,6 +227,7 @@ npm run smoke
 
 - Three extra agent tools: `edit_file`, `delete_file` and `respond_to_post`.
 - Messages reach an agent during its turn, not only at the start of the next one.
+- Runs open with a round of one short post each, started by one agent, instead of everyone starting at once.
 - A handoff can be replaced once someone objects, before every review is in.
 - Agents can put questions to the user, which pause an otherwise finished run.
 - Limits default to 40 calls per agent and 45 minutes rather than 36 calls and 20 minutes, and reaching one pauses the run instead of ending it.
