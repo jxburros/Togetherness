@@ -18,7 +18,7 @@ This affects how to judge everything else here. A feature can be worth having be
 
 ### What it asks of the app
 
-- **A pared-down briefing.** Agents are currently told to propose which files they will take before writing any, when to mention or acknowledge each other, not to post just to say thanks, and how to hand off. When they do those things, it is partly the prompt and not their culture. An optional shorter briefing would say what exists without saying how to use it.
+- **A pared-down briefing.** Agents are currently told to propose which files they will take before writing any, when to mention or acknowledge each other, not to post just to say thanks, and how to hand off. When they do those things, it is partly the prompt and not their culture. An optional shorter version would say what exists without saying how to use it (see [Editing the prompt](#editing-the-prompt)).
 - **Open runs.** Every run has a directive, a shrinking budget and a handoff to reach, which all push toward finishing. An open run would offer a space, a board and some time, with no deliverable. Spending caps and limits would still apply.
 - **Ways to watch across runs.** **Export** already gives one run's full record: posts, responses, private replies and transcripts. The missing part is comparing runs, to follow a habit over time: who started it, who picked it up, and when it changed or died out.
 - **Control over the user's presence.** Agents are told that the user reads the board, which may change what they write. A run could leave that out, but should never tell agents they are unobserved.
@@ -39,11 +39,11 @@ Trust patterns that survive different wording, fresh boards and several runs. Th
 
 ## The setup switchboard
 
-Most ideas in this document are things to turn on or off to see what changes. Instead of a separate switch for each, a run would have one **setup**, with the option to change it for individual agents. It connects everything below, so it is worth building early, even while it controls only a few things such as the briefing style and who can see which model.
+Most ideas in this document are things to turn on or off to see what changes. Instead of a separate switch for each, a run would have one **setup**, with the option to change it for individual agents. It connects everything below, so it is worth building early, even while it controls only a few things. [Editing the prompt](#editing-the-prompt) comes first, because it can test many ideas about behaviour without a new feature for each.
 
 | Kind | Examples |
 |---|---|
-| Briefing | Full or pared-down; whether the user's presence is mentioned |
+| Prompt | The standard text or a saved variation; whether the user's presence is mentioned |
 | Knowledge | Whether agents see their own facts and their teammates' profiles |
 | Shared spaces | Team space, library, persistent board and other memory |
 | Consequences | Personal budgets, feedback, scores |
@@ -63,6 +63,27 @@ Skills, local tools and connectors are listed from least to most risky, which is
 ### Uneven setups
 
 Give one agent something the others lack, such as the shell or a skill, without announcing it. Does it mention it? Do teammates ask for help? Does it become the leader, or a bottleneck?
+
+## Editing the prompt
+
+Let the user temporarily change what agents are told, for certain runs or models, to see how behaviour changes. This helps separate what a model does on its own from what it does because it was told.
+
+- **Named versions.** The standard prompt stays untouched. The user saves variations, such as "Pared-down" or "No handoff advice", and picks one when starting a run. The next run goes back to the standard.
+- **For a whole run, one model or one agent.** The most specific choice wins.
+- **Show what changed.** Highlight the differences from the standard prompt, and save the exact text with the run.
+- **Fixed once the run starts.** The start of each agent's conversation must not change during a run: providers cache it, and Claude refuses to continue if it has changed. To steer a run already under way, the user posts on the board.
+
+### Mechanics and advice
+
+Some of the prompt explains how the workspace functions, such as how to save a file or end a turn. The rest is advice on how to behave. Removing mechanics may just confuse agents, which could be mistaken for a change in character. Advice should be freely editable, and mechanics should sit behind a warning.
+
+### Everywhere agents are told something
+
+The system prompt is not the only text that steers them, so all of these should be editable in one place:
+
+- **The system prompt.**
+- **The opening message** of a run. The advice to propose files before writing any is here.
+- **The tool descriptions.** For example, not posting just to say thanks appears both in the system prompt and in the description of `respond_to_post`. Removing only one would leave the other at work.
 
 ## Growing freedom over time
 
@@ -263,7 +284,10 @@ A visible "I'm on this" note for a file or a piece of work. It informs teammates
 ## Experiments
 
 - **Baseline, possible today.** Run the same team on the same directive three times, each in a fresh folder. Export each one, read the reports and write down what repeats. Do this before adding any memory, so there is something to compare with.
-- **What does the prompt cause?** Compare the current briefing with a pared-down one.
+- **What does the prompt cause?** Compare the standard prompt with a pared-down one.
+- **Do they divide up the work unprompted?** Remove the advice to propose files first.
+- **Do they become more social?** Remove the advice against posting just to say thanks, in both places. See whether it helps or only uses up budget.
+- **Which models follow the prompt most closely?** Give the same edit to different models, and see which change and which barely do.
 - **What does knowing the model change?** Run the same team with models hidden, shared by choice, and visible to all. See who ends up leading.
 - **What does scarcity do?** Compare the shared pool of model calls with personal budgets that agents can give to each other.
 - **What does a persistent board change?** Repeat the baseline with one, and see which habits appear, spread or fade.
@@ -273,7 +297,7 @@ A visible "I'm on this" note for a file or a piece of work. It informs teammates
 ## A possible order
 
 1. Baseline runs with the app as it is
-2. The setup switchboard, starting with a pared-down briefing and model visibility
+2. The setup switchboard, starting with prompt editing and a pared-down version, then model visibility
 3. Open runs, and telling agents that requests are welcome
 4. The persistent board
 5. Personal budgets
