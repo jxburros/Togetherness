@@ -153,23 +153,17 @@ export type OpeningView =
   | {
     /** It is this agent's place in the opening order. */
     stage: 'round';
-    seconds: number;
     maxChars: number;
   };
 
 /**
- * States the situation and the rules of the opening round. That there is a
- * set order is not mentioned; what to say, and whether anyone leads, is left
- * to the agents.
+ * States the rules of the opening round and nothing else: not that there is a
+ * set order, and not whether anyone leads, since even denying it suggests it.
  */
 function openingText(view: OpeningView): string {
   if (view.stage === 'over') return 'This is your opening turn. Your teammates have already started.';
   if (view.stage === 'together') return 'This is your opening turn. Every agent is starting at this moment, so an empty board does not mean nobody has a plan.';
-  return [
-    'This is your opening turn. Every agent has been given this same directive, and nobody has been assigned any part of it.',
-    `Agents make their first posts one at a time, and it is your turn to post now. You have ${view.seconds} seconds. Posting earlier or later than someone else does not put anyone in charge.`,
-    `A first post is short (at most ${view.maxChars} characters). Until everyone has had a turn to post, nobody can post again, change files or propose a handoff. You can read files.`,
-  ].join(' ');
+  return `Every agent on the team has been given the same directive and will have an opportunity to make one opening post on the board, one at a time, capped at ${view.maxChars} characters. No agent will be able to make a second post, change files, or propose a handoff until every agent on the team has had an opportunity to post. You may read the existing files.`;
 }
 
 export function briefing(input: Briefing): string {
