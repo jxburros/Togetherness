@@ -16,13 +16,18 @@ import { Ledger } from './usage.js';
 
 export interface AppOptions {
   dataDir?: string;
-  port?: number;
+  /** One port, or several to try in order. */
+  port?: number | number[];
   /** Folder with the built web UI, when there is one. */
   webDir?: string | null;
   /** Extra origins allowed to call the API (the Vite dev server). */
   devOrigins?: string[];
   /** How this copy is installed. Left out, it counts as running from source and never checks by itself. */
   updates?: UpdateOptions;
+  /** Ends the app, for the Quit button. Left out, there is none. */
+  quit?: () => void;
+  /** It runs without a window of its own. */
+  background?: boolean;
 }
 
 export interface RunningApp {
@@ -118,7 +123,16 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     catalogUrl: db.getSetting<string>('catalogUrl', ''),
     activeRunId: runs.activeRun()?.id ?? null,
     platform: process.platform,
+    background: options.background ?? false,
+    canQuit: options.quit !== undefined,
   })));
+  api.post('/quit', wrap((req) => {
+    if (!options.quit) throw new InputError('Stop the app where it was started.');
+    if (runs.activeRun() && req.body?.stopRun !== true) throw new InputError('A run is in progress. Quitting ends it.');
+    if (updater.installing) throw new InputError('The app is updating and will restart in a moment.');
+    // Answer first.
+    setTimeout(options.quit, 200);
+  }));
   api.put('/settings', wrap((req) => {
     const body = req.body as { catalogUrl?: unknown; runDefaults?: Record<string, unknown> };
     if (body.catalogUrl !== undefined) {
@@ -294,14 +308,27 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }
 
   const server = http.createServer(app);
-  const port = await new Promise<number>((resolve, reject) => {
+  const listen = (wanted: number) => new Promise<number>((resolve, reject) => {
     server.once('error', reject);
     // Loopback only: the app is never reachable from another machine.
-    server.listen(options.port ?? 0, '127.0.0.1', () => {
+    server.listen(wanted, '127.0.0.1', () => {
+      server.off('error', reject);
       const address = server.address();
       resolve(typeof address === 'object' && address ? address.port : 0);
     });
   });
+  const wanted = [options.port ?? 0].flat();
+  let port = 0;
+  for (const [index, candidate] of wanted.entries()) {
+    try {
+      port = await listen(candidate);
+      break;
+    } catch (error) {
+      // EACCES: Windows sets some ranges of ports aside for itself.
+      const taken = ['EADDRINUSE', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '');
+      if (!taken || index === wanted.length - 1) throw error;
+    }
+  }
 
   return {
     port,

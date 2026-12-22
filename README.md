@@ -8,12 +8,12 @@ Ideas for later versions are in [FUTURE-IDEAS.md](FUTURE-IDEAS.md).
 
 ## Install it
 
-**Windows** (64-bit, 10 or newer): download `Togetherness-Setup-<version>.exe` from the [latest release](https://github.com/jxburros/Togetherness/releases/latest) and run it. It installs for your user only, needs no administrator rights, and brings its own Node.js. Start the app from the Start menu; your browser opens on it. Close its window to stop it. The installer is not code-signed, so Windows may show "Windows protected your PC"; **More info → Run anyway** continues.
+**Windows** (64-bit, 10 or newer): download `Togetherness-Setup-<version>.exe` from the [latest release](https://github.com/jxburros/Togetherness/releases/latest) and run it. It installs for your user only, needs no administrator rights, and brings its own Node.js. Start the app from the Start menu; your browser opens on it. It has no window of its own and keeps running when you close the browser; open it from the Start menu to come back to it, and stop it with **Quit Togetherness** in **Settings**. What you set up is saved as you go and is there the next time. The installer is not code-signed, so Windows may show "Windows protected your PC"; **More info → Run anyway** continues.
 
 **Linux, or Windows without installing:** this needs [Node.js](https://nodejs.org) 22.13 or newer.
 
 1. Download `Togetherness-<version>.zip` from the same page and unpack it somewhere you can write to, not under `Program Files`.
-2. On Windows, double-click `Togetherness.cmd`. Elsewhere, run `node launcher.mjs` in that folder. Your browser opens on the app; close the window or press Ctrl+C to stop it.
+2. On Windows, double-click `Togetherness.cmd`. It runs in the background, as above. Elsewhere, run `node launcher.mjs` in that folder; your browser opens on the app, and closing the terminal or pressing Ctrl+C stops it. Add `--background` to have it keep running without the terminal.
 
 Uninstalling from Windows' **Installed apps** removes the program and keeps your data.
 
@@ -41,7 +41,7 @@ npm run build
 npm start
 ```
 
-Then open http://127.0.0.1:4317. Set `TOGETHERNESS_PORT` to use another port.
+Then open the address it prints, normally http://127.0.0.1:47317. If that port is taken the app picks a free one and keeps using it; set `TOGETHERNESS_PORT` to insist on one.
 
 ### The first experiment
 

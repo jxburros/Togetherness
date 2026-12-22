@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-const apiPort = process.env.TOGETHERNESS_PORT ?? '4317';
+const apiPort = process.env.TOGETHERNESS_PORT ?? '47317';
 
 export default defineConfig({
   root: 'web',
