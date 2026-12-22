@@ -67,7 +67,7 @@ Every limit can be set on New Run, changed from the **Limits** button while a ru
 | Longest post | 8,000 characters | Board posts. |
 | Files listed | 500 | Entries `list_files` returns. |
 
-Per connection you also set **Requests at once** (1 to 25) and the two dollar caps, and per model a maximum output-token count.
+Per connection you also set **Requests at once** (1 to 25) and the two dollar caps, and per model a maximum output-token count (default 50,000 for managed models; it includes reasoning). A provider refuses requests that ask for more than the model allows, so lower it for a model with a smaller limit.
 
 ### Agent tools
 
@@ -104,6 +104,8 @@ Each connection shows two independent readings:
 
 - **App tally**: input counted when a request is dispatched and output counted as it streams. These are estimates (about four characters per token) and are labelled as such. Tool-call arguments, which is where file contents travel, are counted from the response stream as they arrive for OpenAI-compatible, OpenAI Responses and Anthropic connections. Google and Ollama send each tool call in one piece, so there it is counted when it lands.
 - **Provider-reported usage**: the usage returned with each response.
+
+OpenAI connections need a different estimate, because the model's reasoning is billed as output but is not streamed. There the app count climbs once a second from the moment OpenAI accepts the request, at the speed that model has been producing tokens in its recent requests on that connection (60 tokens a second before there are any), up to the model's output maximum. Its input is priced assuming the same share comes from cache as in that agent's previous request. When the response reports its usage, the real figure replaces the estimate for the caps. The estimate counts toward both caps until then, so a long silent request can reach the Stop Now cap on the estimate alone.
 
 Each request is tracked by id and keeps both. The caps use the app count until the provider reports that request, then the provider's figure replaces it; the two are never added together. Rates are frozen onto each request when it is sent, so a rate change only affects later requests.
 
@@ -152,7 +154,7 @@ runs the suite against the scripted provider. It covers each row of the spec's a
 ## What has not been verified
 
 - **No run has been made against a real provider.** Everything above was exercised with the scripted provider, which speaks the OpenAI chat-completions protocol. Anthropic, Google and the other engines go through AI Nugget but have not been called from this app.
-- OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. This was tested against a stand-in built from OpenAI's documentation, not the live service. Reasoning is not streamed, so the app tally runs low on these connections until each response reports its usage, and reasoning counts toward the model's output-token maximum.
+- OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. This was tested against a stand-in built from OpenAI's documentation, not the live service. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) has not been compared with real usage either.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
 - Rates that are tiered by prompt size are stored at the lower tier.
 - Agents cannot run what they build, so their handoff checks are read-throughs.

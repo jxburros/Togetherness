@@ -739,6 +739,7 @@ export class RunController {
           model: agent.model,
           attempt,
           inputTokens: estimateRequestTokens(messages, agent.toolMode === 'native' ? tools : null),
+          forecast: this.providers.responsesApi(row) ? { maxOutput: model?.max_output_tokens ?? null } : undefined,
         });
         const controller = new AbortController();
         this.inflight.set(requestId, { controller, connectionId: agent.connectionId, turn });
@@ -753,6 +754,7 @@ export class RunController {
             tapped = true;
             this.ledger.addOutput(meter, fragment);
           },
+          onAccepted: () => this.ledger.accepted(meter),
           onIncomplete: (usage) => { cutOff = usage; },
           onQuotaExhausted: () => { quotaExhausted = true; },
         });

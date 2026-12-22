@@ -18,6 +18,8 @@ import type { Usage } from '@jxburros/ai-nugget';
 
 export interface WireObserver {
   onArguments(text: string): void;
+  /** The provider took the request and is working on it. */
+  onAccepted?(): void;
   /** A Responses reply ended early; `usage` is what the provider reported for it. */
   onIncomplete?(usage: Usage): void;
   /** A 429 that waiting cannot fix (no credit, spend limit reached). */
@@ -107,6 +109,7 @@ export function meteredFetch(observer: WireObserver, base: typeof fetch = global
       const text = await response.clone().text().catch(() => '');
       if (isQuotaExhausted(text)) observer.onQuotaExhausted();
     }
+    if (response.ok) observer.onAccepted?.();
     const type = response.headers.get('content-type') ?? '';
     if (!response.ok || !response.body || !/event-stream/i.test(type)) return response;
     const tap = createSseTap(observer.onArguments, observer.onIncomplete);

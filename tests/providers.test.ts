@@ -114,7 +114,7 @@ describe('rate limits', () => {
 
 describe('OpenAI connections', () => {
   /** Answers api.openai.com from a script of Responses outputs; everything else goes to the real network stack. */
-  function stubOpenAI(script: Array<{ output: any[]; incomplete?: boolean }>) {
+  function stubOpenAI(script: Array<{ output: any[]; incomplete?: boolean; delayMs?: number }>) {
     const calls: Array<{ url: string; body: any }> = [];
     const real = globalThis.fetch;
     vi.stubGlobal('fetch', async (input: any, init?: any) => {
@@ -128,7 +128,14 @@ describe('OpenAI connections', () => {
         ...(step.incomplete ? { incomplete_details: { reason: 'max_output_tokens' } } : {}),
         usage: { input_tokens: 1000, output_tokens: 50, input_tokens_details: { cached_tokens: 0 } },
       };
-      return new Response(`event: ${type}\ndata: ${JSON.stringify({ type, response })}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          if (step.delayMs) await new Promise((resolve) => setTimeout(resolve, step.delayMs));
+          controller.enqueue(new TextEncoder().encode(`event: ${type}\ndata: ${JSON.stringify({ type, response })}\n\n`));
+          controller.close();
+        },
+      });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
     });
     return calls;
   }
@@ -165,6 +172,21 @@ describe('OpenAI connections', () => {
     expect(replayed).toContainEqual(reasoning);
     expect(replayed.find((item: any) => item.type === 'function_call_output').call_id).toBe('c1');
     expect(ended.usage[0].usage.provider).toMatchObject({ input: 2000, output: 100 });
+  });
+
+  it('show the live count moving while the model reasons in silence', async () => {
+    const calls = stubOpenAI([{ delayMs: 2500, output: [call('c1', 'finish_turn', { action: 'wait' })] }]);
+    const running = soloRun();
+    const during = await vi.waitFor(async () => {
+      const { runs: [run] } = await h!.api('GET', '/runs');
+      const state = await h!.api('GET', `/runs/${run.id}`);
+      expect(state.usage[0].usage.app.output).toBeGreaterThan(50);
+      return state;
+    }, { timeout: 5000, interval: 100 });
+    expect(during.usage[0].usage.provider.requestsReported).toBe(0);
+    expect(calls[0]!.body.max_output_tokens).toBe(50_000);
+    const usage = (await running).usage[0].usage;
+    expect(usage.capTally).toBeCloseTo(usage.provider.cost, 10);
   });
 
   it('survive a reply cut off in the middle of a tool call', async () => {

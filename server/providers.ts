@@ -94,7 +94,7 @@ export interface ConnectionInput {
   apiKey?: unknown;
 }
 
-const DEFAULT_MANAGED_OUTPUT_TOKENS = 16000;
+const DEFAULT_MANAGED_OUTPUT_TOKENS = 50000;
 export const MAX_CONCURRENT = 25;
 
 /**
@@ -316,7 +316,8 @@ export class Providers {
     return profile.capabilities.nativeTools ? 'native' : 'promptJson';
   }
 
-  private responsesApi(row: ConnectionRow): boolean {
+  /** Whether this connection speaks the Responses API, where reasoning happens out of sight. */
+  responsesApi(row: ConnectionRow): boolean {
     return usesResponsesApi(row.base_url ?? profileFor(row.provider === 'custom' ? 'openai-compat' : row.provider).defaultBaseUrl);
   }
 
@@ -339,8 +340,10 @@ export class Providers {
       baseUrl: row.base_url ?? undefined,
       ...(this.responsesApi(row) ? { protocol: 'responses' as const } : {}),
       keyRef: this.hasKey(row.id) ? { kind: 'stored', ref: row.id } : { kind: 'none' },
-      timeoutMs: 10 * 60 * 1000,
-      idleTimeoutMs: row.kind === 'local' ? 10 * 60 * 1000 : 3 * 60 * 1000,
+      // A reply at the default output limit can take well over ten minutes.
+      timeoutMs: 30 * 60 * 1000,
+      // OpenAI may send nothing while a model reasons, so silence there is not yet a fault.
+      idleTimeoutMs: row.kind === 'local' || this.responsesApi(row) ? 10 * 60 * 1000 : 3 * 60 * 1000,
     };
   }
 

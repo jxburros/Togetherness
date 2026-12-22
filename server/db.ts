@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS requests (
   finished_at INTEGER,
   app_input INTEGER NOT NULL DEFAULT 0,
   app_output INTEGER NOT NULL DEFAULT 0,
+  app_cached INTEGER NOT NULL DEFAULT 0,
   app_estimated INTEGER NOT NULL DEFAULT 1,
   prov_input INTEGER,
   prov_output INTEGER,
@@ -228,7 +229,13 @@ export class Db {
   private migrate(): void {
     const has = (table: string, column: string) => this.all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
     if (!has('runs', 'options')) this.raw.exec('ALTER TABLE runs ADD COLUMN options TEXT');
+    if (!has('requests', 'app_cached')) this.raw.exec('ALTER TABLE requests ADD COLUMN app_cached INTEGER NOT NULL DEFAULT 0');
     this.raw.exec('DROP TABLE IF EXISTS usage_refreshes');
+    // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
+    if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {
+      this.raw.exec("UPDATE models SET max_output_tokens = 50000 WHERE max_output_tokens = 16000 AND connection_id IN (SELECT id FROM connections WHERE kind = 'managed')");
+      this.raw.exec('PRAGMA user_version = 1');
+    }
   }
 
   run(sql: string, ...params: SQLInputValue[]): { changes: number; lastInsertRowid: number } {
