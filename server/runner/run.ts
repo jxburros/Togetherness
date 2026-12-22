@@ -77,23 +77,22 @@ interface Review {
 }
 
 /**
- * The opening round. One agent posts first while the others have not started;
- * then everyone starts, and nobody posts twice until everyone has posted once.
+ * The opening round. Agents make their first posts one at a time, each having
+ * seen the ones before it. Whoever misses their place is asked once more at the
+ * end, and nobody posts twice until the round is over.
  */
 interface Opening {
-  /** Agents who can still be picked to go first, in order. */
+  order: AgentRt[];
+  /** Agents whose place is still to come in this pass. */
   queue: AgentRt[];
-  /** Whoever was picked most recently. */
+  /** Whose place it is. */
   speaker: AgentRt;
-  pickedBy: 'user' | 'random';
-  /** Agents who were picked and have not posted. */
-  passed: AgentRt[];
-  /** False until the first post, or until there is nobody left to pick. */
-  released: boolean;
-  /** Agents the round is still waiting for. */
-  waitingOn: Set<AgentRt>;
+  /** The second pass, for agents who missed their place in the first. */
+  secondChance: boolean;
+  /** What an agent is told when it is asked again. */
+  reminder: string;
   posted: Set<AgentRt>;
-  /** Active run time when the round last moved on. */
+  /** Active run time when the current place began. */
   since: number;
 }
 
@@ -205,8 +204,8 @@ export class RunController {
     readonly folder: string,
     private limits: Limits,
     seeds: AgentSeed[],
-    /** An agent's id, 'random', or null to start everyone at once. */
-    firstSpeaker: string | null = null,
+    /** Agent ids in the order of their first posts, 'random', or null to start everyone at once. */
+    postingOrder: string[] | 'random' | null = null,
   ) {
     this.agents = seeds.map((seed) => {
       const row = this.providers.row(seed.connectionId);
@@ -241,11 +240,9 @@ export class RunController {
       try { return this.workspace.read(file).revision; } catch { return null; }
     };
     this.applyLimits();
-    if (firstSpeaker !== null && this.agents.length > 1) {
-      const queue = shuffled(this.agents);
-      const chosen = queue.find((agent) => agent.id === firstSpeaker);
-      if (chosen) queue.unshift(...queue.splice(queue.indexOf(chosen), 1));
-      this.opening = { queue, speaker: queue.shift()!, pickedBy: chosen ? 'user' : 'random', passed: [], released: false, waitingOn: new Set(this.agents), posted: new Set(), since: 0 };
+    if (postingOrder !== null && this.agents.length > 1) {
+      const order = postingOrder === 'random' ? shuffled(this.agents) : postingOrder.map((id) => this.agents.find((agent) => agent.id === id)!);
+      this.opening = { order, queue: order.slice(1), speaker: order[0]!, secondChance: false, reminder: '', posted: new Set(), since: 0 };
       this.hadOpening = true;
     }
     this.board.setNotifier((agentId) => {
@@ -265,9 +262,8 @@ export class RunController {
     this.ticker.unref?.();
     this.log(null, 'run', `Run started with ${this.agents.map((agent) => agent.name).join(', ')}.`);
     if (this.opening) {
-      const { speaker, pickedBy } = this.opening;
-      for (const agent of this.agents) if (agent !== speaker) this.setState(agent, 'ready', 'Starts after the first post.');
-      this.log(speaker, 'run', `${speaker.name} was picked ${pickedBy === 'user' ? 'by Jeffrey' : 'at random'} to post first.`);
+      for (const agent of this.opening.queue) this.setState(agent, 'ready', 'Waiting for its place in the opening order.');
+      this.log(null, 'run', `Order of first posts: ${this.namesOf(this.opening.order)}.`);
     }
     this.schedulePump();
   }
@@ -515,40 +511,42 @@ export class RunController {
 
   // ---- opening round ---------------------------------------------------
 
-  /** Move the opening round past anyone who will not post. Returns true if that changed who can go. */
-  private advanceOpening(): boolean {
+  /** Move the opening round on if the current agent has posted, run out of time, or will not post. Returns true if it moved. */
+  private advanceOpening(last: AgentRt | null = null): boolean {
     const opening = this.opening;
     if (!opening) return false;
-    const late = this.activeMs() - opening.since >= this.limits.openingSeconds * 1000;
-    // Out of the round: cannot run, or ended a turn without posting and has nothing more to do.
-    const out = (agent: AgentRt) => !!agent.blocked || (agent.turns > 0 && !agent.inTurn && !agent.wantsTurn);
-    if (!opening.released) {
-      if (!late && !out(opening.speaker)) return false;
-      const previous = opening.speaker;
-      opening.passed.push(previous);
-      const next = opening.queue.shift();
-      opening.since = this.activeMs();
-      if (next) {
-        opening.speaker = next;
-        opening.pickedBy = 'random';
-        this.setState(next, 'ready', null);
-        this.log(next, 'run', `${previous.name} has not posted; ${next.name} was picked at random to post first.`);
-      } else {
-        this.log(null, 'run', 'Nobody made the first post; the opening round goes on without one.');
-        this.releaseTeam(opening);
-      }
+    const { speaker } = opening;
+    if (!opening.posted.has(speaker)) {
+      const seconds = opening.secondChance ? this.limits.secondChanceSeconds : this.limits.openingSeconds;
+      const late = this.activeMs() - opening.since >= seconds * 1000;
+      // Cannot run, or ended a turn without posting and has nothing more to do.
+      const out = !!speaker.blocked || (speaker.turns > 0 && !speaker.inTurn && !speaker.wantsTurn);
+      if (!late && !out) return false;
+      this.log(speaker, 'run', `${speaker.name} did not make a first post${late ? ` within ${seconds} seconds` : ''}${opening.secondChance ? ' at its second chance' : ''}; moving on.`);
+    }
+    // An agent that was slow may have posted after its place had passed.
+    const waiting = (agent: AgentRt) => !opening.posted.has(agent);
+    opening.queue = opening.queue.filter(waiting);
+    if (opening.queue.length === 0 && !opening.secondChance) {
+      opening.secondChance = true;
+      opening.queue = opening.order.filter((agent) => waiting(agent) && !agent.blocked);
+    }
+    const next = opening.queue.shift();
+    if (!next) {
+      this.endOpening(opening, last);
       return true;
     }
-    const missing = [...opening.waitingOn];
-    for (const agent of missing) if (late || out(agent)) opening.waitingOn.delete(agent);
-    if (opening.waitingOn.size > 0) return false;
-    this.endOpening(opening, missing, null);
+    opening.speaker = next;
+    opening.since = this.activeMs();
+    if (opening.secondChance && next.turns > 0) {
+      opening.reminder = `You have not made your first post. You have ${Math.round(this.limits.secondChanceSeconds)} seconds to make it now; after that the opening round ends and anyone can post.`;
+      next.note = next.note ? `${next.note} ${opening.reminder}` : opening.reminder;
+      if (!next.inTurn) next.wantsTurn = true;
+      this.log(next, 'run', `${next.name} was given a second chance to make a first post.`);
+    }
+    if (!next.inTurn) this.setState(next, 'ready', null);
+    this.schedulePump();
     return true;
-  }
-
-  private releaseTeam(opening: Opening): void {
-    opening.released = true;
-    for (const agent of this.agents) if (agent.turns === 0 && !agent.blocked) this.setState(agent, 'ready', null);
   }
 
   /** Counts an agent's first post. What it returns is added to the tool result. */
@@ -556,30 +554,34 @@ export class RunController {
     const opening = this.opening;
     if (!opening) return {};
     opening.posted.add(agent);
-    opening.waitingOn.delete(agent);
-    opening.since = this.activeMs();
-    if (!opening.released) {
-      opening.speaker = agent;
-      opening.passed = opening.passed.filter((other) => other !== agent);
-      this.releaseTeam(opening);
-    }
-    if (opening.waitingOn.size === 0) {
-      this.endOpening(opening, [], agent);
-      return { opening_round: 'Everyone has made their first post. Anyone can post again.' };
-    }
-    this.schedulePump();
-    return { opening_round: `Still to make their first post: ${this.namesOf(opening.waitingOn)}. You will be told when anyone can post again.` };
+    this.dropReminder(opening, agent);
+    if (agent === opening.speaker) this.advanceOpening(agent);
+    return {
+      opening_round: this.opening
+        ? `Still to make their first post: ${this.namesOf(this.stillToPost(opening))}. You will be told when anyone can post again.`
+        : 'The opening round is over. Anyone can post again.',
+    };
   }
 
-  /** `last` is the agent whose post completed the round; its tool result already says so. */
-  private endOpening(opening: Opening, missing: AgentRt[], last: AgentRt | null): void {
+  private stillToPost(opening: Opening): AgentRt[] {
+    return opening.order.filter((agent) => !opening.posted.has(agent));
+  }
+
+  /** Take back a second-chance reminder the agent has not been shown and no longer needs. */
+  private dropReminder(opening: Opening, agent: AgentRt): void {
+    if (agent.note && opening.reminder) agent.note = agent.note.replace(opening.reminder, '').trim() || null;
+  }
+
+  /** `last` is the agent whose post ended the round; its tool result already says so. */
+  private endOpening(opening: Opening, last: AgentRt | null): void {
     this.opening = null;
-    const absent = missing.filter((agent) => !opening.posted.has(agent));
+    const absent = this.stillToPost(opening);
     const text = absent.length
       ? `The opening round is over; ${this.namesOf(absent)} did not post in it. Anyone can post again.`
       : 'Everyone has made their first post. Anyone can post again.';
     this.log(null, 'run', text);
     for (const agent of this.agents) {
+      this.dropReminder(opening, agent);
       if (agent.blocked || agent.turns === 0) continue;
       if (agent === last && this.board.unreadCount(agent.id) === 0) continue;
       agent.note = agent.note ? `${agent.note} ${text}` : text;
@@ -597,12 +599,9 @@ export class RunController {
     if (!opening) return { stage: this.hadOpening ? 'over' : 'together' };
     return {
       stage: 'round',
-      speaking: !opening.released && opening.speaker === agent,
-      first: opening.speaker.name,
-      pickedBy: opening.pickedBy,
-      passed: opening.passed.map((other) => other.name),
-      posted: opening.posted.size > 0,
-      seconds: Math.round(this.limits.openingSeconds),
+      order: opening.order.map((other) => other.name),
+      missed: opening.order.slice(0, opening.order.indexOf(agent)).filter((other) => !opening.posted.has(other)).map((other) => other.name),
+      seconds: Math.round(opening.secondChance ? this.limits.secondChanceSeconds : this.limits.openingSeconds),
       maxChars: Math.min(OPENING_POST_CHARS, this.limits.maxPostChars),
     };
   }
@@ -622,8 +621,10 @@ export class RunController {
     });
   }
 
-  /** Reviews first, then agents with messages addressed to them, then whoever has waited longest. */
+  /** Whoever is due to make a first post, then reviews, then agents with messages addressed to them, then whoever has waited longest. */
   private priority(agent: AgentRt): number {
+    // Its time to post is running.
+    if (this.opening?.speaker === agent) return 0;
     if (agent.reviewDuty !== null) return 0;
     if (this.board.hasUnread(agent.id)) return 1;
     return 2;
@@ -671,8 +672,8 @@ export class RunController {
 
     const ready = this.agents
       .filter((agent) => agent.wantsTurn && !agent.inTurn)
-      // Before the first post, only agents who have been picked to make it take turns.
-      .filter((agent) => !this.opening || this.opening.released || agent === this.opening.speaker || agent.turns > 0)
+      // In the opening round an agent starts when its place in the order comes up.
+      .filter((agent) => !this.opening || agent === this.opening.speaker || agent.turns > 0)
       .sort((a, b) => this.priority(a) - this.priority(b) || a.lastTurnEndedAt - b.lastTurnEndedAt || a.position - b.position);
     for (const agent of ready) {
       const block = this.blockFor(agent);
@@ -788,7 +789,7 @@ export class RunController {
         const minutes = Math.floor((Date.now() - agent.turn.startedAt) / 60_000);
         return `${agent.name}: working, on turn ${agent.turns}${minutes >= 1 ? ` for ${minutes} minute${minutes === 1 ? '' : 's'}` : ''}${agent.reviewDuty !== null ? ', still owes a handoff review' : ''}`;
       }
-      if (agent.turns === 0) return `${agent.name}: ${this.opening && !this.opening.released ? 'starts after the first post' : 'about to start'}`;
+      if (agent.turns === 0) return `${agent.name}: ${this.opening ? 'has not had their place in the opening order yet' : 'about to start'}`;
       return `${agent.name}: ${agent.wantsTurn ? 'about to take a turn' : 'waiting for a message'}`;
     });
   }
@@ -1183,7 +1184,7 @@ export class RunController {
         }
         case 'post_message': {
           if (this.opening?.posted.has(agent)) {
-            return { ok: false, error: `Not posted. Nobody can post again until everyone has made their first post. Still to post: ${this.namesOf(this.opening.waitingOn)}. You will be told when you can.` };
+            return { ok: false, error: `Not posted. Nobody can post again until the opening round is over. Still to post: ${this.namesOf(this.stillToPost(this.opening))}. You will be told when you can.` };
           }
           const openingChars = Math.min(OPENING_POST_CHARS, this.limits.maxPostChars);
           if (this.opening && typeof args.body === 'string' && args.body.trim().length > openingChars) {
@@ -1238,7 +1239,7 @@ export class RunController {
       return { ok: false, error: `You are reviewing handoff #${turn.reviewing}. End this turn with approve_handoff or object_to_handoff.` };
     }
     if (action === 'propose_handoff') {
-      if (this.opening) return { ok: false, error: 'A handoff can be proposed once everyone has made their first post.' };
+      if (this.opening) return { ok: false, error: 'A handoff can be proposed once the opening round is over.' };
       const replaces = this.review;
       if (replaces) {
         const objected = replaces.verdicts.some((entry) => entry.verdict === 'object');

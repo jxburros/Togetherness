@@ -13,77 +13,93 @@ const finish = (action: string) => ({ name: 'finish_turn', arguments: { action }
 const by = (name: string) => h!.fake.requests.filter((request) => agentName(request) === name);
 const text = (request: FakeRequest) => request.messages[turnStart(request)]?.content ?? '';
 const everything = (name: string) => JSON.stringify(by(name).at(-1)!.messages);
+const posts = (state: any) => state.posts.filter((entry: any) => entry.kind === 'post').map((entry: any) => entry.body);
+const logged = (state: any, part: string) => state.activity.some((entry: any) => entry.summary.includes(part));
 
-async function start(brain: Brain, first: 'random' | 'Ada' | 'Bo' | 'Cy', extra: Record<string, unknown> = {}, badBo = false) {
+async function start(brain: Brain, order: string[] | 'random', extra: Record<string, unknown> = {}, separate: string[] = []) {
   h = await harness({ brain });
   const conn = await h.addConnection('Fake');
   const ids: Record<string, string> = {};
-  for (const name of ['Ada', 'Bo', 'Cy']) ids[name] = await h.addAgent(name, badBo && name === 'Bo' ? await h.addConnection('Broken') : conn);
-  const { id } = await h.api('POST', '/runs', { directive: 'Work.', agentIds: Object.values(ids), folder: h.folder, firstSpeaker: ids[first] ?? first, ...extra });
+  for (const name of ['Ada', 'Bo', 'Cy']) ids[name] = await h.addAgent(name, separate.includes(name) ? await h.addConnection(`For ${name}`) : conn);
+  const { id } = await h.api('POST', '/runs', { directive: 'Work.', agentIds: Object.values(ids), folder: h.folder, postingOrder: order === 'random' ? order : order.map((name) => ids[name]), ...extra });
   return id as string;
 }
 
 describe('opening round', () => {
-  it('lets the chosen agent post before anyone else starts, then holds second posts until all have posted', async () => {
+  it('takes first posts one at a time in the chosen order, and holds second posts until the round is over', async () => {
     const brain: Brain = (request) => {
       const me = agentName(request);
       const ever = callsMade(request);
-      if (ever.length === 0) return { delayMs: me === 'Cy' ? 300 : 0, toolCalls: [post(`${me} first`), post(`${me} too early`), finish('wait')] };
-      if (ever.filter((name) => name === 'post_message').length === 2) return { toolCalls: [post(`${me} second`), finish('wait')] };
-      return { toolCalls: [finish('wait')] };
+      if (ever.length === 0) return { delayMs: me === 'Cy' ? 200 : 0, toolCalls: [post(`${me} first`), ...(me === 'Ada' ? [] : [post(`${me} too early`)]), finish('wait')] };
+      return { toolCalls: me === 'Cy' && ever.filter((name) => name === 'post_message').length === 2 ? [post('Cy second'), finish('wait')] : [finish('wait')] };
     };
-    const id = await start(brain, 'Bo');
+    const id = await start(brain, ['Cy', 'Bo', 'Ada']);
     const ended = await runEnded(h!, id);
-    const bodies = ended.posts.map((entry: any) => entry.body);
-    expect(bodies[0]).toBe('Bo first');
-    expect(bodies.slice(0, 3).sort()).toEqual(['Ada first', 'Bo first', 'Cy first']);
-    expect(bodies).not.toContain('Bo too early');
-    expect(bodies).not.toContain('Ada too early');
-    expect(bodies).toContain('Bo second');
-    // Nobody else was called until Bo's post was up.
-    expect(agentName(h!.fake.requests[0]!)).toBe('Bo');
-    for (const name of ['Ada', 'Cy']) {
-      expect(text(by(name)[0]!)).toContain('Bo first');
-      expect(text(by(name)[0]!)).toContain('Bo was picked by Jeffrey to post first.');
-      expect(text(by(name)[0]!)).toContain('does not put anyone in charge');
+    expect(posts(ended)).toEqual(['Cy first', 'Bo first', 'Ada first', 'Cy second']);
+    expect(h!.fake.requests.slice(0, 3).map(agentName)).toEqual(['Cy', 'Bo', 'Ada']);
+    expect(text(by('Bo')[0]!)).toContain('Cy first');
+    expect(text(by('Ada')[0]!)).toContain('Cy first');
+    expect(text(by('Ada')[0]!)).toContain('Bo first');
+    for (const name of ['Ada', 'Bo', 'Cy']) {
+      const opening = text(by(name)[0]!);
+      expect(opening).toContain('in this order: Cy, Bo, Ada. The order does not put anyone in charge.');
+      expect(opening).toContain('you have 90 seconds to post');
+      // Agents are not told how the order came about.
+      expect(opening).not.toMatch(/random|chosen|picked|selected|Jeffrey/i);
     }
-    expect(text(by('Bo')[0]!)).toContain('You were picked by Jeffrey to post first.');
-    // Bo rested through the round and was then told, with both other posts, that it was over.
-    expect(text(by('Bo')[1]!)).toContain('Everyone has made their first post.');
-    expect(text(by('Bo')[1]!)).toContain('Ada first');
-    expect(text(by('Bo')[1]!)).toContain('Cy first');
+    expect(text(by('Cy')[1]!)).toContain('Everyone has made their first post.');
   });
 
-  it('picks another agent when the first one runs out of time, and moves on past an agent that never posts', async () => {
+  it('moves on after the first-post time and gives a second chance at the end', async () => {
     const brain: Brain = (request) => {
       const me = agentName(request);
-      if (me === 'Ada' && callsMade(request).length === 0) return { delayMs: 3500, toolCalls: [finish('wait')] };
-      return { toolCalls: callsMade(request).length === 0 ? [post(`${me} here`), finish('wait')] : [finish('wait')] };
+      const calls = callsMade(request).length;
+      if (me === 'Ada' && calls === 0) return { delayMs: 1600, toolCalls: [{ name: 'list_files', arguments: {} }] };
+      if (me === 'Ada' && calls === 1) return { toolCalls: [finish('wait')] };
+      if (me === 'Ada' && calls === 2) return { toolCalls: [post('Ada at last'), finish('wait')] };
+      return { delayMs: me === 'Bo' ? 800 : 0, toolCalls: calls === 0 ? [post(`${me} here`), finish('wait')] : [finish('wait')] };
     };
-    const id = await start(brain, 'Ada', { openingSeconds: 1 });
+    const id = await start(brain, ['Ada', 'Bo', 'Cy'], { openingSeconds: 1 });
     const ended = await runEnded(h!, id);
-    expect(ended.posts.map((entry: any) => entry.body).sort()).toEqual(['Bo here', 'Cy here']);
-    const second = agentName(h!.fake.requests[1]!);
-    expect(text(by(second)[0]!)).toContain('Ada had the chance to post first and did not. You were picked at random');
-    expect(ended.activity.some((entry: any) => entry.summary.includes('The opening round is over; Ada did not post in it.'))).toBe(true);
+    expect(posts(ended)).toEqual(['Bo here', 'Cy here', 'Ada at last']);
+    expect(text(by('Bo')[0]!)).toContain('Not posted yet, though their place has passed: Ada.');
+    expect(text(by('Ada')[2]!)).toContain('You have 60 seconds to make it now');
+    expect(logged(ended, 'Everyone has made their first post.')).toBe(true);
   });
 
-  it('passes over a silent agent and one whose provider fails', async () => {
+  it('accepts a late first post, and ends the round after a second chance runs out', async () => {
+    const brain: Brain = (request) => {
+      const me = agentName(request);
+      const calls = callsMade(request).length;
+      if (me === 'Ada' && calls === 0) return { delayMs: 1700, toolCalls: [post('Ada late'), finish('wait')] };
+      if (me === 'Bo' && calls === 0) return { delayMs: 5000, toolCalls: [finish('wait')] };
+      return { toolCalls: calls === 0 ? [post('Cy here'), finish('wait')] : [finish('wait')] };
+    };
+    const id = await start(brain, ['Ada', 'Bo', 'Cy'], { openingSeconds: 1, secondChanceSeconds: 1 });
+    const ended = await runEnded(h!, id);
+    expect(posts(ended)).toEqual(['Ada late', 'Cy here']);
+    expect(logged(ended, 'Ada was given a second chance')).toBe(false);
+    expect(logged(ended, 'Bo was given a second chance')).toBe(true);
+    expect(logged(ended, 'The opening round is over; Bo did not post in it.')).toBe(true);
+    // The reminder was never delivered, so Bo is only told that the round is over.
+    expect(everything('Bo')).not.toContain('You have not made your first post');
+  });
+
+  it('gets past an agent whose provider fails', async () => {
     const brain: Brain = (request) => {
       const me = agentName(request);
       if (me === 'Bo') return { status: 401 };
-      if (me === 'Cy') return { toolCalls: [finish('wait')] };
-      return { toolCalls: callsMade(request).length === 0 ? [post('Ada here'), finish('wait')] : [finish('wait')] };
+      return { toolCalls: callsMade(request).length === 0 ? [post(`${me} here`), finish('wait')] : [finish('wait')] };
     };
-    const id = await start(brain, 'Bo', {}, true);
-    // The round gets past both; the run then pauses for Bo's provider, as it does without an opening round.
-    const ended = await h!.waitFor(async () => {
+    const id = await start(brain, ['Bo', 'Ada', 'Cy'], {}, ['Bo']);
+    // As without an opening round, the run pauses for Bo's provider once the others are done.
+    const paused = await h!.waitFor(async () => {
       const state = await h!.api('GET', `/runs/${id}`);
       return state.run.status === 'paused' ? state : null;
     }, 'run to pause');
-    expect(ended.run.pauseReason).toBe('blocked');
-    expect(ended.activity.some((entry: any) => entry.summary.includes('The opening round is over; ') && entry.summary.includes('Cy'))).toBe(true);
-    expect(ended.posts.filter((entry: any) => entry.kind === 'post').map((entry: any) => entry.body)).toEqual(['Ada here']);
+    expect(paused.run.pauseReason).toBe('blocked');
+    expect(posts(paused)).toEqual(['Ada here', 'Cy here']);
+    expect(logged(paused, 'The opening round is over; Bo did not post in it.')).toBe(true);
   });
 
   it('ends idle when nobody ever posts', async () => {
@@ -99,20 +115,22 @@ describe('opening round', () => {
       if (calls === 1) return { toolCalls: [post('short'), { name: 'finish_turn', arguments: { action: 'propose_handoff', handoff: 'Done.' } }] };
       return { toolCalls: [finish('wait')] };
     };
-    const id = await start(brain, 'Ada');
+    const id = await start(brain, ['Ada', 'Bo', 'Cy']);
     const ended = await runEnded(h!, id);
-    expect(ended.posts[0].body).toBe('short');
+    expect(posts(ended)[0]).toBe('short');
     expect(everything('Ada')).toContain('at most 600 characters; this one has 601');
-    expect(everything('Ada')).toContain('A handoff can be proposed once everyone');
+    expect(everything('Ada')).toContain('A handoff can be proposed once the opening round is over');
     expect(ended.handoffs).toHaveLength(0);
   });
 
-  it('works with the scripted team, a random start, and rejects a first agent who is not on the run', async () => {
+  it('works with the scripted team in a random order, and rejects an incomplete order', async () => {
     h = await harness();
     const conn = await h.addConnection('Fake');
     const ids = [await h.addAgent('Ada', conn), await h.addAgent('Bo', conn), await h.addAgent('Cy', conn)];
-    await expect(h.api('POST', '/runs', { directive: 'Build.', agentIds: ids.slice(0, 2), folder: h.folder, firstSpeaker: ids[2] })).rejects.toThrow(/not on this run/);
-    const { id } = await h.api('POST', '/runs', { directive: 'Build.', agentIds: ids, folder: h.folder, firstSpeaker: 'random' });
+    for (const postingOrder of [ids.slice(0, 2), [ids[0], ids[0], ids[1]], 'alphabetical']) {
+      await expect(h.api('POST', '/runs', { directive: 'Build.', agentIds: ids, folder: h.folder, postingOrder })).rejects.toThrow(/every selected agent once/);
+    }
+    const { id } = await h.api('POST', '/runs', { directive: 'Build.', agentIds: ids, folder: h.folder, postingOrder: 'random' });
     const ended = await runEnded(h, id);
     expect(ended.run.outcome).toBe('handoff');
     expect(new Set(ended.posts.slice(0, 3).map((entry: any) => entry.author)).size).toBe(3);

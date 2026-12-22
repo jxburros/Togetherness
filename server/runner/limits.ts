@@ -14,8 +14,10 @@ export interface Limits {
   boardWindow: number;
   /** How long an unaddressed post may wait before a waiting agent is woken to read it. 0 wakes at once. */
   digestSeconds: number;
-  /** How long the opening round waits for the next first post before moving on. */
+  /** How long each agent has for its first post when its place in the opening order comes up. */
   openingSeconds: number;
+  /** How long an agent that missed its place has when it is asked again. */
+  secondChanceSeconds: number;
   /** Largest file an agent may read or write, in kilobytes. */
   maxFileKb: number;
   /** Longest board post, in characters. */
@@ -40,7 +42,8 @@ export const FACTORY_DEFAULTS: RunDefaults = {
   retries: 2,
   boardWindow: 12,
   digestSeconds: 90,
-  openingSeconds: 120,
+  openingSeconds: 90,
+  secondChanceSeconds: 60,
   maxFileKb: 512,
   maxPostChars: 8000,
   maxListEntries: 500,
@@ -64,7 +67,8 @@ const RULES: Record<keyof Limits | 'callsPerAgent' | 'minutes', Rule> = {
   retries: { label: 'Retries', integer: true, min: 0, max: 100 },
   boardWindow: { label: 'Board posts per briefing', integer: true, min: 0, max: 1000 },
   digestSeconds: { label: 'Unaddressed-post interval', integer: false, min: 0, max: 86_400 },
-  openingSeconds: { label: 'First-post wait', integer: false, min: 1, max: 86_400 },
+  openingSeconds: { label: 'First-post time', integer: false, min: 1, max: 86_400 },
+  secondChanceSeconds: { label: 'Second-chance time', integer: false, min: 1, max: 86_400 },
   maxFileKb: { label: 'Largest file (KB)', integer: true, min: 1, max: 102_400 },
   maxPostChars: { label: 'Longest post', integer: true, min: 100, max: 1_000_000 },
   maxListEntries: { label: 'Files listed', integer: true, min: 1, max: 100_000 },

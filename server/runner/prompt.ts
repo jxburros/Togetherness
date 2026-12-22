@@ -152,41 +152,32 @@ export type OpeningView =
   /** The opening round finished before this agent could start. */
   | { stage: 'over' }
   | {
+    /** It is this agent's place in the opening order. */
     stage: 'round';
-    /** This agent was picked to post first. */
-    speaking: boolean;
-    first: string;
-    pickedBy: 'user' | 'random';
-    /** Agents who were picked earlier and have not posted. */
-    passed: string[];
-    /** Somebody has posted. */
-    posted: boolean;
+    order: string[];
+    /** Agents whose place has passed and who have not posted. */
+    missed: string[];
     seconds: number;
     maxChars: number;
   };
 
 /**
- * States the situation and the one rule of the opening round. What to say, and
- * whether anyone leads, is left to the agents.
+ * States the situation and the rules of the opening round. How the order was
+ * chosen is not mentioned; what to say, and whether anyone leads, is left to
+ * the agents.
  */
 function openingText(view: OpeningView): string {
   if (view.stage === 'over') return 'This is your opening turn. Your teammates have already started.';
   if (view.stage === 'together') return 'This is your opening turn. Every agent is starting at this moment, so an empty board does not mean nobody has a plan.';
-  const how = view.pickedBy === 'user' ? 'by Jeffrey' : 'at random';
-  const lines = ['This is your opening turn. Every agent has been given this same directive, and nobody has been assigned any part of it.'];
-  if (view.speaking) {
-    if (view.passed.length) lines.push(`${view.passed.join(' and ')} had the chance to post first and did not.`);
-    lines.push(`You were picked ${how} to post first. Your teammates start once you post; if you have not posted within ${view.seconds} seconds, the run moves on without waiting for you.`);
-  } else if (view.posted) lines.push(`${view.first} was picked ${how} to post first.`);
-  else lines.push('Nobody has posted yet.');
-  lines.push(
-    'The order of posting does not put anyone in charge.',
-    `Each agent opens with one short post (at most ${view.maxChars} characters), and nobody can post again until everyone has made their first post.`,
-  );
-  return lines.join(' ');
+  return [
+    'This is your opening turn. Every agent has been given this same directive, and nobody has been assigned any part of it.',
+    `Agents make their first posts one at a time, in this order: ${view.order.join(', ')}. The order does not put anyone in charge.`,
+    ...(view.missed.length ? [`Not posted yet, though their place has passed: ${view.missed.join(', ')}.`] : []),
+    `It is your place now, and you have ${view.seconds} seconds to post.`,
+    `A first post is short (at most ${view.maxChars} characters), and nobody can post again until the opening round is over.`,
+  ].join(' ');
 }
 
-/** The message that opens a turn: inbox first, then a bounded window of the board, then the budget. */
 export function briefing(input: Briefing): string {
   const lines: string[] = [`Turn ${input.turn}.`];
   if (input.note) lines.push('', input.note);
