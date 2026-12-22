@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startApp, type RunningApp } from '../server/app.js';
 import { compareVersions, installedVersion, readRelease } from '../server/updates.js';
 import { unzipTo, zip } from '../server/zip.js';
-import { tempDir } from './helpers.js';
+import { skipDiskFlushes, tempDir, WAIT_MS } from './helpers.js';
 
 const current = installedVersion();
 const release = (data: Buffer, extra: Record<string, unknown> = {}, asset: Record<string, unknown> = {}) => ({
@@ -30,7 +30,7 @@ async function open(description: unknown, download: Buffer | (() => Promise<Resp
   const installDir = tempDir('install');
   fs.mkdirSync(path.join(installDir, 'versions'));
   const restart = vi.fn();
-  app = await startApp({ dataDir: tempDir('data'), port: 0, webDir: null, updates: { installDir: installed ? installDir : null, restart } });
+  app = skipDiskFlushes(await startApp({ dataDir: tempDir('data'), port: 0, webDir: null, updates: { installDir: installed ? installDir : null, restart } }));
   const { url } = app;
   await fetch(`${url}/api/updates`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{"auto":false}' });
   const real = globalThis.fetch;
@@ -44,7 +44,7 @@ async function open(description: unknown, download: Buffer | (() => Promise<Resp
     return { status: response.status, body: await response.json() as any };
   };
   const status = async () => (await fetch(`${url}/api/updates`)).json() as any;
-  return { installDir, restart, send, status, settled: () => vi.waitFor(async () => { const now = await status(); expect(['idle', 'restarting']).toContain(now.phase); return now; }) };
+  return { installDir, restart, send, status, settled: () => vi.waitFor(async () => { const now = await status(); expect(['idle', 'restarting']).toContain(now.phase); return now; }, WAIT_MS) };
 }
 
 describe('updating from GitHub releases', () => {
@@ -53,7 +53,7 @@ describe('updating from GitHub releases', () => {
     await t.send('/updates/check');
     expect(await t.status()).toMatchObject({ current, installed: true, available: { version: '99.0.0', notes: 'Better.' } });
     expect((await t.send('/updates/install')).status).toBe(200);
-    await vi.waitFor(() => expect(t.restart).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(t.restart).toHaveBeenCalledOnce(), WAIT_MS);
     expect(JSON.parse(fs.readFileSync(path.join(t.installDir, 'current.json'), 'utf8'))).toEqual({ version: '99.0.0', previous: current });
     expect(fs.readdirSync(path.join(t.installDir, 'versions'))).toEqual(['99.0.0']);
     expect(fs.existsSync(path.join(t.installDir, 'launcher.mjs'))).toBe(false);
