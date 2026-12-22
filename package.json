@@ -24,6 +24,8 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@fontsource/alegreya-sans": "^5.3.1",
+    "@fontsource/eczar": "^5.3.1",
     "@types/express": "^5.0.6",
     "@types/node": "^22.20.8",
     "@types/react": "^19.3.4",

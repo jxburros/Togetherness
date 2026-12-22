@@ -98,6 +98,16 @@ One thing the app cannot see: if a gateway account is itself configured to add w
 
 Every path is resolved against the selected folder and rejected if it is absolute, contains `..`, a drive letter, an alternate data stream, a reserved device name, or passes through a symbolic link, Windows junction or other reparse point. Files with more than one hard link are refused. `.git` and `.env*` are hidden from agents. The working folder may not contain, or sit inside, the app's own data folder.
 
+## Reading the quilt
+
+The Run screen draws the run as a patchwork: one patch per model call, in the order the calls were sent, on a cloth with room for as many as the run may make. A dashed patch is a call still in flight. Above 480 calls, each patch stands for several and the screen says how many.
+
+Every agent gets its own quilt block, which marks its patches, its posts and the files it changed (a file changed by two agents alternates both blocks). To use a picture instead, open the agent on the Agents screen and choose **Upload a picture**. The picture replaces the block as the agent's icon and is edged in the block's colour; the quilt and the file tiles keep the block. **Use the default block** removes it.
+
+Pictures are cropped to a square and shrunk to 256 pixels in the browser, which also drops photo metadata, then stored in the app's SQLite file. They are never sent to a model. A run keeps the pictures it started with.
+
+The light and dark themes follow your system setting. The fonts (Eczar and Alegreya Sans, both under the SIL Open Font License) are bundled, so the page loads nothing from the internet.
+
 ## Usage, rates and caps
 
 Each connection shows two independent readings:
@@ -168,3 +178,4 @@ runs the suite against the scripted provider. It covers each row of the spec's a
 - A new thread with no mentions no longer notifies every agent immediately; it is delivered in a digest.
 - **Refresh Usage** is removed.
 - A cache-write rate and a per-model output-token maximum were added to the rate table.
+- Agents can have a picture, and the Run screen shows the calls as a quilt.

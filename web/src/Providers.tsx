@@ -208,7 +208,7 @@ function ConnectionCard({ connection, meta }: { connection: ConnectionView; meta
         {connection.usage.archived.length ? <button className="btn link" onClick={() => setShowArchive(!showArchive)}>{showArchive ? 'Hide' : 'Show'} {connection.usage.archived.length} archived</button> : null}
       </div>
       {showArchive ? (
-        <table className="table small">
+        <div className="scroll"><table className="table small">
           <thead><tr><th>Cycle</th><th>Requests</th><th>App tally</th><th>Provider-reported</th><th>Counted against caps</th></tr></thead>
           <tbody>
             {connection.usage.archived.map((cycle) => (
@@ -221,7 +221,7 @@ function ConnectionCard({ connection, meta }: { connection: ConnectionView; meta
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       ) : null}
 
       <Models connection={connection} />
@@ -300,14 +300,14 @@ function Models({ connection }: { connection: ConnectionView }) {
       </div>
       {action.error ? <p className="error">{action.error}</p> : null}
       {connection.models.length === 0 ? <p className="muted small">No models added yet. List the provider's models, or type a model id below.</p> : (
-        <table className="table small rates">
+        <div className="scroll"><table className="table small rates">
           <thead>
             <tr><th>Model</th><th>Input</th><th>Output</th><th>Cached input</th><th>Cache write</th><th>Max output tokens</th><th>Source</th><th></th></tr>
           </thead>
           <tbody>
             {connection.models.map((model) => <ModelRow key={model.model} connection={connection} model={model} />)}
           </tbody>
-        </table>
+        </table></div>
       )}
       {updates ? <PriceUpdates connection={connection} updates={updates} onClose={() => setUpdates(null)} /> : null}
       <div className="row wrap">
@@ -379,7 +379,7 @@ function PriceUpdates({ connection, updates, onClose }: { connection: Connection
       </div>
       {updates.candidates.length === 0 ? <p className="small muted">Rates already match the catalog for every model it lists.</p> : (
         <>
-          <table className="table small">
+          <div className="scroll"><table className="table small">
             <thead><tr><th></th><th>Model</th><th>Current in / out / cached</th><th>Catalog in / out / cached</th><th>Note</th></tr></thead>
             <tbody>
               {updates.candidates.map((candidate: any) => (
@@ -392,7 +392,7 @@ function PriceUpdates({ connection, updates, onClose }: { connection: Connection
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
           <p className="small muted">Manual overrides are left unticked so they are kept unless you choose to replace them. Requests already sent keep the rates they were sent with.</p>
           {action.error ? <p className="error">{action.error}</p> : null}
           <button className="btn primary" disabled={chosen.size === 0 || action.busy} onClick={() => action.run(async () => { await api('POST', `/connections/${connection.id}/price-updates`, { models: [...chosen] }); onClose(); })}>Apply {chosen.size} selected</button>

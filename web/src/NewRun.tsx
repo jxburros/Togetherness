@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AgentView } from './Agents';
 import { api, money, useAction, useLive } from './api';
 import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
+import { AgentIcon } from './Blocks';
 import type { ConnectionView } from './Providers';
 
 interface Meta {
@@ -72,6 +73,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
             return (
               <label key={agent.id} className="check">
                 <input type="checkbox" checked={chosen.includes(agent.id)} onChange={(event) => setSelected(event.target.checked ? [...chosen, agent.id] : chosen.filter((id) => id !== agent.id))} />
+                <AgentIcon agent={agent} size={40} />
                 <span><strong>{agent.name}</strong> <span className="muted small">{connection?.name ?? 'missing connection'} · {agent.model}</span></span>
               </label>
             );
