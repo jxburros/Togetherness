@@ -281,9 +281,11 @@ export class Board {
     } else {
       for (const id of mentions) add(id, 'mention');
       if (parent) {
-        add(parent.author_id, 'reply');
+        // A reply that names teammates is for them. Waking everyone behind a long thread as well makes its first author pay for every post in it.
+        const reason = mentions.some((id) => id !== USER_ID) ? 'broadcast' : 'reply';
+        add(parent.author_id, reason);
         const root = threadId === parent.id ? parent : this.db.get<PostRow>('SELECT * FROM posts WHERE run_id = ? AND id = ?', this.runId, threadId);
-        if (root) add(root.author_id, 'reply');
+        if (root) add(root.author_id, reason);
       }
       if (author.id === USER_ID && mentions.length === 0) for (const agent of this.agents) add(agent.id, 'user');
       if (author.id !== USER_ID && !parent && mentions.length === 0) for (const agent of this.agents) add(agent.id, 'broadcast');

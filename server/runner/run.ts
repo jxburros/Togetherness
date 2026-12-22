@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import type { AIError, ChatMessage, ToolCall, ToolSchema, Usage } from '@jxburros/ai-nugget';
+import type { AIError, ChatMessage, ContentPart, ToolCall, ToolSchema, Usage } from '@jxburros/ai-nugget';
 import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
 import { Board, BoardError, SYSTEM_ID, USER_ID, type PostView } from '../board.js';
 import type { Db } from '../db.js';
@@ -8,11 +8,13 @@ import type { EventHub } from '../events.js';
 import type { Providers } from '../providers.js';
 import { InputError } from '../providers.js';
 import { meteredFetch } from '../meter.js';
-import { estimateRequestTokens, type Ledger } from '../usage.js';
+import { estimateRequestTokens, IMAGE_TOKENS, type Ledger } from '../usage.js';
+import type { Look, PageViewer } from '../viewer.js';
 import { BoundaryError, ConflictError, FileError, Workspace } from '../workspace.js';
+import { FileAwareness } from './awareness.js';
 import { mergeLimits, type Limits } from './limits.js';
 import { briefing, midTurnUpdate, systemPrompt, type OpeningView, type ReviewRequest } from './prompt.js';
-import { TOOL_SCHEMAS, checkArguments } from './tools.js';
+import { LOOK_TOOL, TOOL_SCHEMAS, checkArguments, lookRequest } from './tools.js';
 
 export type { Limits };
 
@@ -38,6 +40,8 @@ interface Turn {
   held: boolean;
   fenced: boolean;
   reviewing: number | null;
+  /** An approval was sent back because a file had changed; that is not a failure to review. */
+  approvalReturned: boolean;
   steps: number;
   nudges: number;
   finished: { action: string; note?: string } | null;
@@ -67,8 +71,14 @@ interface AgentRt extends AgentSeed {
   compactAt: number;
   /** Ask the provider for readable reasoning; off once it has refused to give any. */
   askReasoning: boolean;
+  /** Whether the model takes pictures: unknown until it has answered a request that held one. */
+  seesPictures: boolean | null;
+  /** Pictures in the conversation, with the page's text to put in their place if they have to go. */
+  pictures: Array<{ message: ChatMessage; text: string }>;
   /** The team has been told this agent cannot continue. */
   announcedDown: boolean;
+  /** Which file versions it has seen and which changes it has been told about. */
+  files: FileAwareness;
 }
 
 interface Review {
@@ -76,6 +86,8 @@ interface Review {
   proposerId: string;
   pending: Set<string>;
   verdicts: Array<{ agentId: string; name: string; verdict: 'approve' | 'object' | 'abstain'; issue?: string }>;
+  /** Agents whose approval was withdrawn because a file changed after it. */
+  reopened: Set<string>;
 }
 
 /**
@@ -144,6 +156,16 @@ const ERROR_DETAIL_CHARS = 1000;
 /** Longest first post in the opening round. */
 const OPENING_POST_CHARS = 600;
 
+/** Each look takes a second or more and adds a picture to the conversation. */
+const LOOKS_PER_RESPONSE = 4;
+
+/**
+ * The provider would not take a picture. How they say so varies, so for a model
+ * that has never accepted one any refusal of the request counts.
+ */
+const isPictureRefusal = (failure: AIError, message: string, accepted: boolean) => !isThrottled(failure) && failure.kind !== 'context_length'
+  && (/image|picture|vision|multimodal|modalit/i.test(message) || (!accepted && (failure.kind === 'invalid_request' || failure.kind === 'not_found')));
+
 /** Claude signs its thinking against everything before it and refuses the conversation if that has changed. */
 const isSignatureMismatch = (failure: AIError) => failure.kind === 'invalid_request' && /signature|thinking.{0,40}block/i.test(String(failure.message ?? ''));
 
@@ -177,6 +199,8 @@ export class RunController {
   reason: string | null = null;
 
   private agents: AgentRt[];
+  /** Fixed for the run: providers cache the tool list along with the conversation. */
+  private tools: ToolSchema[];
   private waiters: Waiter[] = [];
   private seq = 0;
   private active = new Map<string, number>();
@@ -210,7 +234,11 @@ export class RunController {
     seeds: AgentSeed[],
     /** Agent ids in the order of their first posts, 'random', or null to start everyone at once. */
     postingOrder: string[] | 'random' | null = null,
+    /** Null when there is no browser on this computer; then agents are not offered the tool. */
+    private viewer: PageViewer | null = null,
   ) {
+    this.tools = viewer ? [...TOOL_SCHEMAS, LOOK_TOOL] : TOOL_SCHEMAS;
+    this.workspace = new Workspace(db, id, folder);
     this.agents = seeds.map((seed) => {
       const row = this.providers.row(seed.connectionId);
       return {
@@ -236,11 +264,13 @@ export class RunController {
         // Local models are often short on context and cost nothing to re-read, so theirs is trimmed every turn.
         compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
         askReasoning: true,
+        seesPictures: null,
+        pictures: [],
         announcedDown: false,
+        files: new FileAwareness(this.workspace, seed.id),
       };
     });
     this.board = new Board(db, hub, id, this.agents.map((agent) => ({ id: agent.id, name: agent.name })));
-    this.workspace = new Workspace(db, id, folder);
     this.board.revisionOf = (file) => {
       try { return this.workspace.read(file).revision; } catch { return null; }
     };
@@ -856,7 +886,7 @@ export class RunController {
   /** The agent's standing instructions, built once: they must not vary between its requests. */
   private systemFor(agent: AgentRt): string {
     if (agent.system === null) {
-      agent.system = systemPrompt(agent, { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: TOOL_SCHEMAS });
+      agent.system = systemPrompt(agent, { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: this.tools });
       this.record(agent, 'system', agent.system);
     }
     return agent.system;
@@ -874,7 +904,14 @@ export class RunController {
     const row = this.db.get<{ id: number; proposer_name: string; body: string; outstanding: string }>('SELECT * FROM handoffs WHERE id = ?', this.review.handoffId);
     if (!row) return null;
     turn.reviewing = row.id;
-    return { id: row.id, proposer: row.proposer_name, body: row.body, outstanding: parseJson<string[]>(row.outstanding, []) };
+    return {
+      id: row.id,
+      proposer: row.proposer_name,
+      body: row.body,
+      outstanding: parseJson<string[]>(row.outstanding, []),
+      again: this.review.reopened.has(agent.id),
+      files: agent.files.takeReviewView(),
+    };
   }
 
   /** Hand over what arrived since the agent's last request, without waiting for its next turn. Costs no extra call. */
@@ -884,8 +921,11 @@ export class RunController {
     const notifications = this.board.takeNotifications(agent.id);
     const note = agent.note;
     agent.note = null;
-    if (!review && !notifications.length && !note) return;
-    this.tell(agent, 'update', midTurnUpdate(notifications, review, note));
+    // A reviewer needs to see what changed, not only that it did.
+    const reviewing = !!this.review && turn.reviewing === this.review.handoffId;
+    const files = review || !agent.files.hasNews() ? [] : reviewing ? agent.files.takeReviewView(true) : agent.files.takeNews();
+    if (!review && !notifications.length && !note && !files.length) return;
+    this.tell(agent, 'update', midTurnUpdate(notifications, review, note, files));
     if (!review && !notifications.length) return;
     this.log(agent, 'turn', `${agent.name} was shown ${[review ? `handoff #${review.id} to review` : '', notifications.length ? `${notifications.length} new notification${notifications.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')} mid-turn.`);
   }
@@ -893,7 +933,7 @@ export class RunController {
   // ---- turns -----------------------------------------------------------
 
   private startTurn(agent: AgentRt): void {
-    const turn: Turn = { startedAt: Date.now(), held: false, fenced: false, reviewing: null, steps: 0, nudges: 0, finished: null };
+    const turn: Turn = { startedAt: Date.now(), held: false, fenced: false, reviewing: null, approvalReturned: false, steps: 0, nudges: 0, finished: null };
     agent.inTurn = true;
     agent.wantsTurn = false;
     agent.turn = turn;
@@ -939,12 +979,15 @@ export class RunController {
       turn: agent.turns,
       notifications,
       recent,
+      files: review ? [] : agent.files.takeNews(),
       // Who is working or waiting would give away the posting order.
       team: this.opening ? [] : this.teamStatus(agent),
       owed: this.board.owedBy(agent.id).filter((post) => !notified.has(post.id)),
       turnSteps: this.limits.turnSteps,
       callsLeft: Math.max(0, this.limits.maxCalls - this.callsUsed),
       minutesLeft: (this.limits.maxMinutes * 60_000 - this.activeMs()) / 60_000,
+      maxFileKb: this.limits.maxFileKb,
+      maxPostChars: this.limits.maxPostChars,
       note: agent.note,
       review,
       opening,
@@ -977,8 +1020,9 @@ export class RunController {
         }
 
         const results: ChatMessage[] = [];
+        const looks: Look[] = [];
         for (const call of reply.calls) {
-          const outcome = await this.executeCall(agent, turn, call);
+          const outcome = await this.executeCall(agent, turn, call, looks);
           results.push({ role: 'tool', toolCallId: call.id, name: call.name, content: JSON.stringify(outcome) });
         }
         // The assistant message and all of its results are added together so the transcript is never left half-answered.
@@ -987,6 +1031,7 @@ export class RunController {
           : { role: 'assistant', content: reply.text, providerState: reply.providerState, toolCalls: reply.calls });
         agent.messages.push(...results);
         this.record(agent, 'results', results.map((result) => ({ name: result.name, result: result.content })));
+        this.showPictures(agent, looks);
         if (turn.fenced) throw new Halt('fenced');
         // Nothing more to do until the round is over, and the next agent may need this connection.
         if (!turn.finished && (this.opening?.posted.has(agent) || (this.opening?.held.has(agent) && this.opening.speaker !== agent))) {
@@ -1021,7 +1066,7 @@ export class RunController {
     const finished = turn.finished ?? { action: 'continue', note: 'Used all the model calls allowed in one turn.' };
     const verdictGiven = finished.action === 'approve_handoff' || finished.action === 'object_to_handoff';
     if (turn.reviewing !== null && this.review?.handoffId === turn.reviewing && agent.reviewDuty === turn.reviewing && !verdictGiven) {
-      agent.reviewAttempts += 1;
+      if (!turn.approvalReturned) agent.reviewAttempts += 1;
       if (agent.reviewAttempts >= 2) {
         this.recordVerdict(agent, agent.id, 'abstain', 'Did not give a verdict in two review turns.');
         agent.wantsTurn = this.board.hasUnread(agent.id);
@@ -1065,7 +1110,7 @@ export class RunController {
       const askReasoning = agent.askReasoning && row ? this.providers.reasoningOptions(row, agent.model) : undefined;
       try {
         if (!row) throw new Halt('blocked', { kind: 'unavailable', detail: `Connection ${agent.connectionName} no longer exists.` });
-        const tools: ToolSchema[] = TOOL_SCHEMAS;
+        const tools = this.tools;
         const history = agent.toolMode === 'promptJson' ? agent.messages.map(toPromptJsonMessage) : agent.messages;
         const messages: ChatMessage[] = [{ role: 'system', content: this.systemFor(agent) }, ...history];
         const model = this.providers.models(agent.connectionId).find((candidate) => candidate.model === agent.model);
@@ -1164,6 +1209,7 @@ export class RunController {
           this.schedulePump();
         }
       }
+      if (!failure && agent.pictures.length) agent.seesPictures = true;
       if (!failure) return { text, calls: truncated ? [] : calls, providerState, truncated, reasoning };
       if (this.status === 'ended') throw new Halt('ended');
       if (turn.fenced || failure.kind === 'canceled') throw new Halt('fenced');
@@ -1171,6 +1217,14 @@ export class RunController {
       const message = String(explanation ?? failure.message ?? failure.kind);
       if (isSignatureMismatch(failure) && this.forgetSigned(agent, true)) {
         this.log(agent, 'provider', `${agent.connectionName} would not accept ${agent.name}'s earlier reasoning; it was dropped and the call is being repeated.`);
+        continue;
+      }
+      // A model without vision refuses the whole request. Try once more without the picture; if that was not it, the same error comes back.
+      if (agent.pictures.length && isPictureRefusal(failure, message, agent.seesPictures === true)) {
+        const cannot = agent.seesPictures !== true;
+        if (cannot) agent.seesPictures = false;
+        this.dropPictures(agent, (page) => (cannot ? `(not shown: your model does not take pictures. This is the text on the page.)\n${page}` : '(picture removed)'));
+        this.log(agent, 'provider', `${agent.connectionName} would not take a picture for ${agent.model}; ${cannot ? `${agent.name} gets the page's text instead` : 'the pictures were removed'} and the call is being repeated. ${message.slice(0, 300)}`);
         continue;
       }
       if (askReasoning && (failure.status === 400 || failure.status === 403) && failure.kind !== 'context_length' && /thinking|thought|reasoning|summar/i.test(message)) {
@@ -1213,12 +1267,12 @@ export class RunController {
   // ---- tools -----------------------------------------------------------
 
   /** Validate and carry out one tool call. Every action an agent takes goes through here. */
-  private async executeCall(agent: AgentRt, turn: Turn, call: ToolCall): Promise<Record<string, unknown>> {
+  private async executeCall(agent: AgentRt, turn: Turn, call: ToolCall, looks: Look[]): Promise<Record<string, unknown>> {
     if (this.status === 'ended' || turn.fenced) {
       return { ok: false, error: 'Canceled: the run or this provider was stopped, so this action was not carried out.' };
     }
     if (turn.finished) return { ok: false, error: 'Ignored: finish_turn was already called in this response.' };
-    const checked = checkArguments(call);
+    const checked = checkArguments(call, this.tools);
     if (!checked.ok) {
       this.log(agent, 'error', `${agent.name}: ${checked.error}`);
       return { ok: false, error: checked.error };
@@ -1238,23 +1292,30 @@ export class RunController {
         case 'read_file': {
           const file = this.workspace.read(args.path);
           this.log(agent, 'tool', `${agent.name} read ${file.path}.`, { path: file.path, revision: file.revision });
+          agent.files.saw(file.path);
           return { ok: true, path: file.path, revision: file.revision, content: file.content };
         }
         case 'write_file': {
           const result = this.workspace.write(author, args.path, args.content, args.base_revision);
           this.log(agent, 'file', result.unchanged ? `${agent.name} wrote ${result.path} (no change).` : `${agent.name} ${result.created ? 'created' : 'updated'} ${result.path} (${result.bytes} bytes).`, { path: result.path, revision: result.revision });
+          this.fileTouched(agent, result.path, result.unchanged);
           return { ok: true, path: result.path, revision: result.revision, created: result.created, unchanged: result.unchanged };
         }
         case 'edit_file': {
           const result = this.workspace.edit(author, args.path, args.base_revision, args.edits);
           this.log(agent, 'file', result.unchanged ? `${agent.name} edited ${result.path} (no change).` : `${agent.name} edited ${result.path} (${result.bytes} bytes).`, { path: result.path, revision: result.revision });
+          this.fileTouched(agent, result.path, result.unchanged);
           return { ok: true, path: result.path, revision: result.revision, unchanged: result.unchanged };
         }
         case 'delete_file': {
           const result = this.workspace.delete(author, args.path, args.base_revision);
           this.log(agent, 'file', `${agent.name} deleted ${result.path}.`, { path: result.path });
+          agent.files.forget(result.path);
+          this.reopenApprovals(agent, result.path);
           return { ok: true, path: result.path, deleted: true };
         }
+        case 'look_at_page':
+          return await this.lookAtPage(agent, turn, args, looks);
         case 'post_message':
           return this.refuseOpeningPost(agent, args) ?? this.publish(agent, args);
         case 'respond_to_post': {
@@ -1272,6 +1333,16 @@ export class RunController {
     } catch (error) {
       if (error instanceof ConflictError) {
         this.log(agent, 'conflict', `${agent.name}: ${error.message}`);
+        const missed = error.currentRevision && typeof args.base_revision === 'string' ? agent.files.catchUp(args.path, args.base_revision.trim()) : null;
+        if (missed) {
+          return {
+            ok: false,
+            conflict: true,
+            error: 'The file changed since the revision you gave, so nothing was done. changes_since shows the difference from that revision to the current one. Decide how to proceed, using current_revision.',
+            changes_since: missed.diff,
+            current_revision: missed.revision,
+          };
+        }
         return { ok: false, conflict: true, error: error.message, current_revision: error.currentRevision };
       }
       if (error instanceof BoundaryError) {
@@ -1281,6 +1352,46 @@ export class RunController {
       if (error instanceof FileError || error instanceof BoardError) return { ok: false, error: error.message };
       throw error;
     }
+  }
+
+  /** The picture itself follows the tool results, in a message of its own: not every provider takes one inside a result. */
+  private async lookAtPage(agent: AgentRt, turn: Turn, args: Record<string, unknown>, looks: Look[]): Promise<Record<string, unknown>> {
+    if (looks.length >= LOOKS_PER_RESPONSE) return { ok: false, error: `At most ${LOOKS_PER_RESPONSE} looks in one response. Look again after you have seen these.` };
+    const checked = lookRequest(args);
+    if (!checked.ok) return checked;
+    const { request } = checked;
+    const look = await this.viewer!.look(this.workspace.root, request, this.stopSignal.signal);
+    // The run may have ended, or this agent's connection may have been stopped, while the page was loading.
+    if (!this.stillRunning() || turn.fenced) return { ok: false, error: 'Canceled: the run or this provider was stopped.' };
+    this.db.run('INSERT INTO looks (run_id, agent_id, agent_name, path, screen, steps, notes, image, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      this.id, agent.id, agent.name, look.path, request.screen, JSON.stringify(request.steps), JSON.stringify(look.notes), look.image, Date.now());
+    this.log(agent, 'look', `${agent.name} looked at ${look.path} on a ${request.screen.replace('_', ' ')} screen${request.steps.length ? ` after ${request.steps.length} step${request.steps.length === 1 ? '' : 's'}` : ''}.`);
+    const result = { ok: true, path: look.path, title: look.title, screen: `${look.width}x${look.height}`, notes: look.notes };
+    if (agent.seesPictures === false) return { ...result, picture: 'Not shown: your model does not take pictures. This is the text on the page.', text: look.text };
+    looks.push(look);
+    return { ...result, picture: 'In the next message.' };
+  }
+
+  private showPictures(agent: AgentRt, looks: Look[]): void {
+    for (const look of looks) {
+      const caption = `What ${look.path} looks like at ${look.width}x${look.height}:`;
+      const message: ChatMessage = { role: 'user', content: [{ type: 'text', text: caption }, { type: 'image', mimeType: 'image/jpeg', dataBase64: look.image.toString('base64') }] };
+      agent.messages.push(message);
+      agent.pictures.push({ message, text: look.text });
+      this.record(agent, 'notice', `${caption} [picture]`);
+    }
+  }
+
+  /** Replace pictures in the conversation with words. Returns true if there were any. */
+  private dropPictures(agent: AgentRt, replacement: (text: string) => string, before = Infinity): boolean {
+    const dropped = agent.pictures.filter(({ message }) => { const at = agent.messages.indexOf(message); return at >= 0 && at < before; });
+    for (const { message, text } of dropped) {
+      const caption = (message.content as ContentPart[])[0]!.text;
+      message.content = `${caption} ${replacement(text)}`;
+    }
+    agent.pictures = agent.pictures.filter((picture) => !dropped.includes(picture));
+    if (dropped.length) this.forgetSigned(agent);
+    return dropped.length > 0;
   }
 
   private finishTurn(agent: AgentRt, turn: Turn, args: Record<string, unknown>): Record<string, unknown> {
@@ -1294,6 +1405,11 @@ export class RunController {
       if (turn.reviewing !== this.review.handoffId) return { ok: false, error: `Handoff #${this.review.handoffId} is the one under review now and you have not been shown it yet. It will be shown to you; give your verdict then.` };
       const issue = typeof args.issue === 'string' ? args.issue.trim() : '';
       if (action === 'object_to_handoff' && !issue) return { ok: false, error: 'An objection needs a concrete issue in "issue".' };
+      // Nor on files that changed without the reviewer hearing of it. An objection settles the outcome, so then it no longer matters.
+      if (action === 'approve_handoff' && agent.files.hasNews() && !this.review.verdicts.some((entry) => entry.verdict === 'object')) {
+        turn.approvalReturned = true;
+        return { ok: false, error: 'Not recorded: a teammate changed a file while you were reviewing. You will be shown the change; then give your verdict.' };
+      }
       this.recordVerdict(agent, agent.id, action === 'approve_handoff' ? 'approve' : 'object', issue || undefined);
       turn.finished = { action, note: note ?? (issue ? issue.slice(0, 300) : undefined) };
       return { ok: true };
@@ -1310,9 +1426,9 @@ export class RunController {
         if (!objected) return { ok: false, error: `Handoff #${replaces.handoffId} is under review and nobody has objected so far. Wait for its outcome.` };
         if (proposer !== agent && !proposer?.blocked) return { ok: false, error: `Handoff #${replaces.handoffId} has an objection; ${proposer?.name ?? 'its proposer'} can replace it. Tell them what to change.` };
       }
-      if (!turn.held && turn.steps < this.limits.turnSteps && this.board.hasUnread(agent.id)) {
+      if (!turn.held && turn.steps < this.limits.turnSteps && (this.board.hasUnread(agent.id) || agent.files.hasNews())) {
         turn.held = true;
-        return { ok: false, error: 'New messages arrived while you were writing this. Read them below, then propose the handoff again, corrected if needed.' };
+        return { ok: false, error: 'New messages or file changes arrived while you were writing this. Read them below, then propose the handoff again, corrected if needed.' };
       }
       const body = typeof args.handoff === 'string' ? args.handoff.trim() : '';
       if (!body) return { ok: false, error: 'propose_handoff needs the handoff text in "handoff".' };
@@ -1341,7 +1457,7 @@ export class RunController {
       'INSERT INTO handoffs (run_id, proposer_id, proposer_name, body, outstanding, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       this.id, proposer.id, proposer.name, body, JSON.stringify(outstanding), 'in_review', Date.now(),
     ).lastInsertRowid;
-    this.review = { handoffId, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [] };
+    this.review = { handoffId, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [], reopened: new Set() };
     for (const agent of reviewers) {
       agent.reviewDuty = handoffId;
       agent.reviewAttempts = 0;
@@ -1350,6 +1466,38 @@ export class RunController {
     const who = reviewers.length ? `Under review by ${reviewers.map((agent) => agent.name).join(', ')}.` : 'No other agent is available to review it.';
     this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `${proposer.name} proposed handoff #${handoffId}${replaces ? `, replacing #${replaces.handoffId}` : ''}. ${who}` }, 'system', { handoffId });
     this.log(proposer, 'handoff', `${proposer.name} proposed handoff #${handoffId}. ${who}`);
+  }
+
+  /** An agent wrote a file: it knows that version, and a review in progress has to take the change into account. */
+  private fileTouched(agent: AgentRt, path: string, unchanged: boolean): void {
+    agent.files.saw(path);
+    if (!unchanged) this.reopenApprovals(agent, path);
+  }
+
+  /**
+   * An approval covers the files as they were when it was given. When one
+   * changes during the review, everyone who had approved is asked again, except
+   * the author of the change. Once somebody has objected the handoff cannot be
+   * accepted as it is, so nothing is reopened.
+   */
+  private reopenApprovals(author: AgentRt, path: string): void {
+    const review = this.review;
+    if (!review || review.verdicts.some((entry) => entry.verdict === 'object')) return;
+    const stale = this.agents.filter((agent) => agent !== author && review.verdicts.some((entry) => entry.agentId === agent.id && entry.verdict === 'approve'));
+    if (!stale.length) return;
+    review.verdicts = review.verdicts.filter((entry) => !stale.some((agent) => agent.id === entry.agentId));
+    for (const agent of stale) {
+      review.pending.add(agent.id);
+      review.reopened.add(agent.id);
+      agent.reviewDuty = review.handoffId;
+      agent.reviewAttempts = 0;
+      if (!agent.inTurn) agent.wantsTurn = true;
+    }
+    this.db.run('UPDATE handoffs SET reviews = ? WHERE id = ?', JSON.stringify(review.verdicts), review.handoffId);
+    const text = `${author.name} changed ${path} while handoff #${review.handoffId} was under review. Asked to review it again: ${this.namesOf(stale)}.`;
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: text }, 'system');
+    this.log(author, 'handoff', text);
+    this.schedulePump();
   }
 
   private recordVerdict(agent: AgentRt | null, agentId: string, verdict: 'approve' | 'object' | 'abstain', issue?: string): void {
@@ -1419,6 +1567,7 @@ export class RunController {
         trimmed = true;
       }
     }
+    if (this.dropPictures(agent, () => '(older picture removed to save context; look again if you need it)', cutoff)) trimmed = true;
     if (trimmed) this.forgetSigned(agent);
     return trimmed;
   }
@@ -1447,6 +1596,8 @@ export class RunController {
     ];
     agent.turnStarts = [1];
     this.forgetSigned(agent);
+    agent.files.forgetAll();
+    agent.pictures = agent.pictures.filter(({ message }) => agent.messages.includes(message));
   }
 
   // ---- persistence and views --------------------------------------------
@@ -1506,7 +1657,7 @@ function shuffled<T>(items: T[]): T[] {
 }
 
 function transcriptChars(messages: ChatMessage[]): number {
-  return messages.reduce((sum, message) => sum + (typeof message.content === 'string' ? message.content.length : 0) + (message.toolCalls ? JSON.stringify(message.toolCalls).length : 0), 0);
+  return messages.reduce((sum, message) => sum + (typeof message.content === 'string' ? message.content.length : message.content.reduce((chars, part) => chars + (part.type === 'image' ? IMAGE_TOKENS * 4 : part.text?.length ?? 0), 0)) + (message.toolCalls ? JSON.stringify(message.toolCalls).length : 0), 0);
 }
 
 function toPromptJsonMessage(message: ChatMessage): ChatMessage {

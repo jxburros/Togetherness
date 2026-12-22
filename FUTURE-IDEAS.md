@@ -51,7 +51,7 @@ Most ideas in this document are things to turn on or off to see what changes. In
 | Shared spaces | Team space, library, persistent board and other memory |
 | Consequences | Personal budgets, feedback, scores |
 | Skills | Written know-how an agent can open when it is relevant |
-| Local tools | Running a command, taking a screenshot |
+| Local tools | Running a command, looking at a page |
 | Connectors | Links to outside services, such as MCP servers |
 
 Skills, local tools and connectors are listed from least to most risky, which is also the order to add them. Skills are only text, though they do steer behaviour. Connectors can bring in untrusted text and send information out, and would mean deliberately loosening the rule that agents have no internet access. They come last, one at a time.
@@ -167,7 +167,7 @@ These would be new channels alongside the board and working folder, so the promp
 
 Give agents a space where they can make things that help them work together. They might make a task list where each agent takes ownership of a task, but nobody tells them to.
 
-Today the closest they can get is a file such as `TASKS.md` in the working folder. It mixes with the deliverables, changing it notifies nobody, and simultaneous updates conflict.
+Today the closest they can get is a file such as `TASKS.md` in the working folder. It mixes with the deliverables, changing it wakes nobody, and simultaneous updates conflict.
 
 ### Step 1: a team space
 
@@ -292,7 +292,7 @@ It can be built and tried before any hardware is set up, against a virtual machi
 
 - **Missing packages.** Without internet access, `npm install` will not work. Preload common tools, and let agents ask the user for others.
 - **Runaway jobs.** Limit time, memory, disk space and output size.
-- **Seeing results.** A preinstalled browser would let agents take screenshots.
+- **Seeing results.** Agents can already look at plain web pages. A project that needs a build or its own server would have to be opened from inside the sandbox.
 - **Leaving the sandbox.** It protects the user only while the code stays there. Running a finished project on the main computer is a separate decision.
 
 ### More than one machine
@@ -318,10 +318,6 @@ Models do not learn from a reward the way a person does, because nothing inside 
 - **Good behaviour in rehearsal is encouraging, not proof.** Agents may act differently when they suspect a test.
 
 ## Related ideas
-
-### File-change awareness
-
-File changes notify nobody today, so agents rely on teammates to mention them. A briefing could list which files changed since the agent's last turn and who changed them. It builds on the revisions the app already tracks, and would matter more once a shell can change many files at once.
 
 ### Optional claims
 
@@ -350,7 +346,7 @@ A visible "I'm on this" note for a file or a piece of work. It informs teammates
 5. The diary, then messages to the user and between agents
 6. The persistent board
 7. Personal budgets
-8. File-change awareness and the team space
+8. The team space
 9. Skills
 10. The sandbox: first a virtual machine on the main computer, then a workstation
 11. Building blocks, then a library the user saves to

@@ -5,6 +5,7 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { Db, newId } from './db.js';
 import { EventHub } from './events.js';
+import { FolderDialog } from './folder-dialog.js';
 import { nextLook, prunePictures, readPicture, savePicture } from './pictures.js';
 import { ensureDataDir, resolveDataDir } from './paths.js';
 import { InputError, presets, Providers } from './providers.js';
@@ -13,6 +14,7 @@ import { buildExport } from './export.js';
 import { RunManager } from './runner/manager.js';
 import { Updater, type UpdateOptions } from './updates.js';
 import { Ledger } from './usage.js';
+import { findBrowser, PageViewer } from './viewer.js';
 
 export interface AppOptions {
   dataDir?: string;
@@ -26,6 +28,10 @@ export interface AppOptions {
   updates?: UpdateOptions;
   /** Ends the app, for the Quit button. Left out, there is none. */
   quit?: () => void;
+  /** The browser agents see pages in. Left out, one is looked for; null means none. */
+  browser?: string | null;
+  /** Opens the system's folder window; tests bring their own. */
+  folderDialog?: FolderDialog;
   /** It runs without a window of its own. */
   background?: boolean;
 }
@@ -104,7 +110,9 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   const hub = new EventHub();
   const ledger = new Ledger(db, hub);
   const providers = new Providers(db, ledger, hub);
-  const runs = new RunManager(db, hub, providers, ledger, dataDir);
+  const browser = options.browser === undefined ? findBrowser() : options.browser;
+  const viewer = browser ? new PageViewer(browser) : null;
+  const runs = new RunManager(db, hub, providers, ledger, dataDir, viewer);
   const recovered = runs.recover();
   const updater = new Updater(db, hub, () => runs.activeRun() !== null, options.updates ?? { installDir: null, restart: () => undefined });
   if (options.updates) updater.start();
@@ -114,6 +122,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   app.use(localOnly(options.devOrigins ?? ['http://127.0.0.1:5173', 'http://localhost:5173']));
   app.use(express.json({ limit: '2mb' }));
   const api = express.Router();
+  let latest: Response | null = null;
 
   api.get('/events', (_req, res) => hub.attach(res));
   api.get('/meta', wrap(() => ({
@@ -123,6 +132,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     catalogUrl: db.getSetting<string>('catalogUrl', ''),
     activeRunId: runs.activeRun()?.id ?? null,
     platform: process.platform,
+    browser: viewer?.name ?? null,
     background: options.background ?? false,
     canQuit: options.quit !== undefined,
   })));
@@ -252,6 +262,14 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
 
   // ---- folder picker ----
+  const folderDialog = options.folderDialog ?? new FolderDialog();
+  api.post('/fs/pick', wrap((req, res) => {
+    // Leaving the page closes the window; nobody is waiting for its answer.
+    res.on('close', () => { if (!res.writableFinished && latest === res) folderDialog.close(); });
+    latest = res;
+    return folderDialog.pick(req.body?.start);
+  }));
+  // The page's own list, for when there is no window to open.
   api.get('/fs', wrap((req) => {
     const wanted = typeof req.query.path === 'string' && req.query.path.trim() ? req.query.path.trim() : os.homedir();
     if (!path.isAbsolute(wanted)) throw new InputError('Enter an absolute path.');
@@ -259,7 +277,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     try { real = fs.realpathSync.native(wanted); } catch { throw new InputError('That folder does not exist.'); }
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(real, { withFileTypes: true }); } catch { throw new InputError('That folder cannot be read.'); }
-    const dirs = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('$')).map((entry) => entry.name).sort((a, b) => a.localeCompare(b));
+    const dirs = entries.filter((entry) => entry.isDirectory() && !/^[$.]/.test(entry.name)).map((entry) => entry.name).sort((a, b) => a.localeCompare(b));
     const parent = path.dirname(real);
     const drives = process.platform === 'win32'
       ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((letter) => `${letter}:\\`).filter((drive) => fs.existsSync(drive))
@@ -285,6 +303,15 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.get('/runs/:id/files', wrap((req) => runs.files(param(req, 'id'))));
   api.get('/runs/:id/changes/:change', wrap((req) => runs.change(param(req, 'id'), Number(param(req, 'change')))));
   api.get('/runs/:id/file', wrap((req) => runs.file(param(req, 'id'), req.query.path, req.query.revision)));
+  api.get('/runs/:id/looks/:look', wrap((req, res) => {
+    const image = runs.lookImage(param(req, 'id'), Number(param(req, 'look')));
+    if (!image) {
+      res.status(404).json({ error: 'Not found.' });
+      return;
+    }
+    res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin', 'Content-Security-Policy': "default-src 'none'" });
+    res.end(image);
+  }));
   api.get('/runs/:id/export', wrap((req, res) => {
     const { name, zip } = buildExport(db, runs, param(req, 'id'));
     res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${name}.zip"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -341,6 +368,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     recovered,
     async close() {
       updater.close();
+      folderDialog.close();
       runs.activeRun()?.stop();
       hub.close();
       server.closeAllConnections();

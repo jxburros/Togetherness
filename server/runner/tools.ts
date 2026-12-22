@@ -1,9 +1,11 @@
 import type { ToolCall, ToolSchema } from '@jxburros/ai-nugget';
 import { validateToolArgs, type ToolSpec } from '@jxburros/ai-nugget/agent';
+import { MAX_STEPS, SCREENS, type LookRequest, type Step } from '../viewer.js';
 
 /**
- * Everything an agent can do. This list is closed: a call to any other name is
- * refused. There is no shell, browser, network or settings tool, and no
+ * Everything an agent can do, with LOOK_TOOL where a browser is installed. This
+ * list is closed: a call to any other name is refused. There is no shell,
+ * network or settings tool, and no
  * provider-hosted tool is ever sent with a request, so agents cannot reach the
  * internet.
  *
@@ -27,7 +29,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: 'write_file',
-    description: 'Create a file, or replace the whole content of an existing file. To replace an existing file pass the revision you last read as base_revision; a stale revision returns a conflict and changes nothing.',
+    description: 'Create a text file, or replace the whole content of an existing one. Images and other binary files cannot be made, but an SVG drawing is text. To replace an existing file pass the revision you last read as base_revision; a stale revision returns a conflict and changes nothing.',
     parameters: {
       type: 'object',
       properties: {
@@ -40,7 +42,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: 'edit_file',
-    description: 'Change part of an existing file by replacing exact text, without resending the whole file. All edits apply together or not at all. A stale base_revision returns a conflict.',
+    description: 'Change part of an existing file by replacing exact text, without resending the whole file. All edits apply together or not at all. A stale base_revision changes nothing and returns what changed since.',
     parameters: {
       type: 'object',
       properties: {
@@ -121,12 +123,54 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
 ];
 
-const SPECS = new Map<string, ToolSpec>(TOOL_SCHEMAS.map((schema) => [schema.name, { ...schema, execute: () => undefined }]));
+/** Offered only when this computer has a browser to show pages with; see viewer.ts. */
+export const LOOK_TOOL: ToolSchema = {
+  name: 'look_at_page',
+  description: 'See a web page from the working folder as a browser shows it. Returns a picture, script errors, files that did not load and layout problems such as sideways scrolling. The page opens fresh each time, with nothing saved from earlier looks and no internet. Steps are carried out before the picture is taken.',
+  parameters: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'The .html file, relative to the working folder.' },
+      screen: { type: 'string', enum: Object.keys(SCREENS), description: `Screen size. ${Object.entries(SCREENS).map(([name, size]) => `${name}: ${size.width}x${size.height}`).join(', ')}. Default desktop.` },
+      steps: {
+        type: 'array',
+        description: `Up to ${MAX_STEPS} things to do on the page first, in order.`,
+        items: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['click', 'type', 'press', 'scroll'], description: '"click" or "scroll" to an element, "type" into a field, or "press" a key.' },
+            selector: { type: 'string', description: 'CSS selector of the element. Required for "type".' },
+            text: { type: 'string', description: 'For "click" and "scroll" without a selector: the visible text of the element. For "type": what to type.' },
+            key: { type: 'string', description: 'For "press": a key such as "Tab", "Enter" or "Escape".' },
+          },
+          required: ['action'],
+        },
+      },
+      whole_page: { type: 'boolean', description: 'Show the page from top to bottom instead of one screen.' },
+    },
+    required: ['path'],
+  },
+};
+
+/** The arguments of look_at_page, checked beyond their shape. */
+export function lookRequest(args: Record<string, unknown>): { ok: true; request: LookRequest } | { ok: false; error: string } {
+  const steps = (Array.isArray(args.steps) ? args.steps : []) as Step[];
+  if (steps.length > MAX_STEPS) return { ok: false, error: `At most ${MAX_STEPS} steps.` };
+  for (const [index, step] of steps.entries()) {
+    const missing = step.action === 'press' ? (step.key ? null : 'a key')
+      : step.action === 'type' ? (step.selector && typeof step.text === 'string' ? null : 'a selector and text')
+        : step.selector || step.text ? null : 'a selector or text';
+    if (missing) return { ok: false, error: `Step ${index + 1} (${step.action}) needs ${missing}.` };
+  }
+  return { ok: true, request: { path: String(args.path), screen: (args.screen as LookRequest['screen']) ?? 'desktop', steps, wholePage: args.whole_page === true } };
+}
+
+const SPECS = new Map<string, ToolSpec>([...TOOL_SCHEMAS, LOOK_TOOL].map((schema) => [schema.name, { ...schema, execute: () => undefined }]));
 
 /** Shape-check a tool call before the runner acts on it. */
-export function checkArguments(call: ToolCall): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
-  const spec = SPECS.get(call.name);
-  if (!spec) return { ok: false, error: `Unknown tool: ${call.name}. Available: ${[...SPECS.keys()].join(', ')}.` };
+export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHEMAS): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
+  const spec = offered.some((tool) => tool.name === call.name) ? SPECS.get(call.name) : undefined;
+  if (!spec) return { ok: false, error: `Unknown tool: ${call.name}. Available: ${offered.map((tool) => tool.name).join(', ')}.` };
   if (call.raw?.trim()) {
     try { JSON.parse(call.raw); } catch { return { ok: false, error: `Tool ${call.name} was called with malformed JSON arguments.` }; }
   }
@@ -139,7 +183,7 @@ export function checkArguments(call: ToolCall): { ok: true; args: Record<string,
       if (typeof value === 'string' && /^#?\d+$/.test(value.trim())) record[key] = Number(value.trim().replace('#', ''));
     }
     // Optional arguments some models fill in with nothing.
-    for (const key of ['ask', 'choices', 'choice', 'note']) if (record[key] === null || record[key] === '') delete record[key];
+    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page']) if (record[key] === null || record[key] === '') delete record[key];
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;
     if (record.base_revision === null) delete record.base_revision;
     normalized = record;

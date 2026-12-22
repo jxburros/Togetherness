@@ -447,10 +447,20 @@ export class Ledger {
 }
 
 /** Rough prompt size for the app tally at dispatch time. */
+/** Providers bill a picture by its size on screen, not its bytes: about this many tokens for the ones agents are shown. */
+export const IMAGE_TOKENS = 1500;
+
+/** Characters a message counts for, with each picture at its token price. */
+function contentChars(content: unknown): number {
+  if (typeof content === 'string') return content.length;
+  if (!Array.isArray(content)) return JSON.stringify(content ?? '').length;
+  return content.reduce((sum: number, part) => sum + (part?.type === 'image' ? IMAGE_TOKENS * 4 : JSON.stringify(part).length), 0);
+}
+
 export function estimateRequestTokens(messages: Array<{ content: unknown; toolCalls?: unknown }>, tools: unknown): number {
   let chars = tools ? JSON.stringify(tools).length : 0;
   for (const message of messages) {
-    chars += typeof message.content === 'string' ? message.content.length : JSON.stringify(message.content ?? '').length;
+    chars += contentChars(message.content);
     if (message.toolCalls) chars += JSON.stringify(message.toolCalls).length;
     chars += 8;
   }

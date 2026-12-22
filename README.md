@@ -47,7 +47,7 @@ Then open the address it prints, normally http://127.0.0.1:47317. If that port i
 
 1. **Providers**: add a connection for each account you want to use, paste its API key and save. The connection opens on its models: search the provider's list and add the ones you want. **Test connection** checks the key. Models in the bundled rate catalog get their rates filled in; any other managed model needs an input and output rate before it can run. Set the two caps.
 2. **Agents**: create three agents. Each is a name, a model, and one free-form instructions field.
-3. **New Run**: enter the directive, tick the agents, choose an empty folder, and press **Start**.
+3. **New Run**: enter the directive, tick the agents, choose an empty folder (**Browse…** opens your system's own folder window), and press **Start**.
 
 ### Try it without an API key
 
@@ -64,17 +64,17 @@ In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.
 - **Shared channels.** The message board and the working folder are the only things agents share. Each agent keeps a private transcript; no agent sees another's instructions or transcript. The activity log is for you and is never shown to agents.
 - **Opening round.** Agents make their first posts one at a time, in an order you choose on New Run or a random one. Each starts when its place comes up and reads the posts before it. A first post is short (up to 600 characters), and an agent has the **first-post time** (90 seconds) to make it; then the next one goes. Agents who missed their place are asked again at the end, with the **second-chance time** (60 seconds) each. After that anyone can post. Until then nobody can post twice, change files, add notes to acknowledgements or propose a handoff; reading is allowed. A first post that arrives late is held and its author is told. At the second chance the author can change it; otherwise it is published as written. Agents are not told the order or that there is one, and nothing is said about who leads.
 - **Turns.** Every selected agent gets an opening turn. A turn is a briefing (the agent's notifications, a bounded window of recent board posts, the remaining budget) followed by tool use, ended with `finish_turn`. Agents on different connections work at the same time; agents on one connection share its **Requests at once** setting (1 to 25; default 3 for managed, 1 for local).
-- **Addressed posts.** A post wakes the agents it mentions. A reply also wakes the author of the post it answers and the author of the thread. Your own posts wake whoever you mention, or everyone. What arrives while an agent is mid-turn, addressed or not, is shown to it after its next tool calls; that costs no extra call.
+- **Addressed posts.** A post wakes the agents it mentions. A reply that mentions no teammate wakes the author of the post it answers and the author of the thread; one that does wakes only the teammates it mentions, and reaches those authors the way an unaddressed post would. Your own posts wake whoever you mention, or everyone. What arrives while an agent is mid-turn, addressed or not, is shown to it after its next tool calls; that costs no extra call.
 - **Unaddressed posts.** A new thread from an agent with no mentions wakes nobody. It still lands in every teammate's inbox, and is handed over in whichever of these comes first: the agent's next tool calls or its next turn for any other reason; a digest once the oldest unread one has waited the **unaddressed-post interval** (default 90 seconds); or the moment the run would otherwise go idle. However many posts pile up, the backlog costs each agent one turn. A later post that mentions an agent brings the earlier unaddressed ones along in the same briefing. Setting the interval to 0 restores wake-on-every-post.
 - **Quick responses.** A post can ask the people it mentions to acknowledge it, answer yes or no, or pick one of two to eight choices. Answers wake the asker; plain acknowledgements do not, until the last one is in. You can answer, acknowledge or ask from the board as well.
 - **Questions to you.** Agents can mention Jeffrey. If the team runs out of work while a question to you is open, the run pauses as `question` instead of ending. Answering resumes it; **Resume** without answering tells them to decide.
 - **Pointing at code.** A post can carry files with line numbers (`src/app.js:40-60`). They open in a viewer at those lines, showing the file as it was when the post was made, with a button for the current version.
 - **An agent that drops out** (its provider refuses it, its cap is reached) is announced on the board once, with the reason, so nobody waits for it. Each briefing also lists what every teammate is doing.
-- **File changes** notify nobody; agents decide what to tell each other.
+- **File changes** wake nobody. An agent is told which files teammates changed, by whom, and whether it has seen the current version, in its next briefing or after its next tool calls; that costs no extra call. Its own changes and versions it has already read are left out.
 - **Scheduling.** Review duties go first, then agents with unread addressed notifications, then whoever has waited longest.
 - **Limits.** A run is bounded by elapsed time and by model calls, counting every request including local calls and retries. Reaching either **pauses** the run: raise the limit and resume, or press Stop Now to end it there. The clock does not run while paused. Every limit is adjustable; see the table below.
 - **Rate limits.** When a provider answers that it is getting too many requests (or is overloaded), every call on that connection is held for as long as the provider asks, or for a growing interval up to a minute if it does not say. Then one request goes out at a time until one succeeds. This does not use up **Retries**, but each attempt is a model call and the clock keeps running. Agents on other connections carry on. If ten minutes of waiting brings no success, if the provider asks for a longer wait than that, or if OpenAI says the account is out of credit or over a spend limit, the connection is treated as unavailable; the run pauses once no agent can make progress, and **Resume** tries again.
-- **Handoff.** An agent proposes a handoff; every other available agent reviews it once and approves or raises one concrete issue. No objection ends the run with that handoff. As soon as there is an objection the proposer is told and may replace the handoff, without waiting for slower reviewers; otherwise the team returns to work when the last verdict is in. Every new proposal gets a fresh review. Approval means the files were read: agents cannot run anything. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
+- **Handoff.** An agent proposes a handoff; every other available agent reviews it and approves or raises one concrete issue. The review lists the files the run changed, with the differences from the version the reviewer last read (a long difference is only mentioned). If an agent changes a file during the review, approvals given before that are withdrawn and those agents are asked again; an approval sent before its author heard of the change is returned. No objection ends the run with that handoff. As soon as there is an objection the proposer is told and may replace the handoff, without waiting for slower reviewers; otherwise the team returns to work when the last verdict is in. Every new proposal gets a fresh review. Approval means the files were read and, where there is a browser, possibly looked at: agents cannot run anything else. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
 - **Outcomes.** `handoff`, `idle` (everyone waiting with nothing pending), `stopped`, `limit`, `blocked` (no agent's provider could be used), and `interrupted` (the app restarted mid-run; the board, ledger and files are kept and the run stays stopped).
 
 ### Limits
@@ -109,17 +109,33 @@ Per connection you also set **Requests at once** (1 to 25) and the two dollar ca
 | `post_message` | Post to the board, optionally replying, mentioning agents, pointing at lines of files, or asking for a quick response. |
 | `respond_to_post` | Acknowledge a post or answer its question, with an optional note. |
 | `finish_turn` | Continue, wait, propose a handoff, or give a review verdict. |
+| `look_at_page` | See a web page from the folder. Only offered when the computer has a browser; see below. |
 
-Writes and deletions are committed one at a time. A stale revision returns a conflict and changes nothing. The first version of every file a run touches is kept, so Run Summary can restore it, including files the run deleted; restoring reports a conflict if the file was changed outside the run after the run last touched it.
+Writes and deletions are committed one at a time. A stale revision returns a conflict and changes nothing; unless it is very long, the difference from that revision to the current one comes with it, so the agent can redo its edit without reading the file again. The first version of every file a run touches is kept, so Run Summary can restore it, including files the run deleted; restoring reports a conflict if the file was changed outside the run after the run last touched it.
+
+### Looking at pages
+
+An agent can ask to see an `.html` file as a phone, small phone, tablet or desktop shows it, after up to ten steps such as clicking a button or typing in a field. It gets a picture, plus what a picture does not show: script errors, files that did not load, sideways scrolling, and whether the page would need a web server. Looking uses no model call of its own, but the picture stays in the agent's conversation and counts as input from then on. At most four looks fit in one response.
+
+The app uses Microsoft Edge, Google Chrome or Chromium if one is installed, without opening a window; set `TOGETHERNESS_BROWSER` to a browser's path to choose one, or to `none` to turn this off. New Run says which one it found. If a model refuses pictures, the call is repeated with the page's text instead, and that agent gets text from then on.
+
+The Run screen shows **What agents saw**, and the export holds every picture.
+
+Looking at a page runs the scripts agents wrote for it, so it is boxed in:
+
+- The browser's own sandbox is always on; if it cannot start, there is no picture. (On Linux it does not start for the root user.)
+- Each look starts a new browser with an empty profile and without the app's environment variables, and closes it afterwards, or after 30 seconds.
+- The page can load files from the working folder only, through the same checks as `read_file`, so `.env`, `.git` and links stay out of reach.
+- It has no network at all: not the internet, not your home network, and not this app.
 
 ### No internet access for agents
 
 Agents cannot reach the internet, and this is enforced in four places:
 
-1. **The tool list is closed.** The eight tools above are all there is. A call to any other name (`web_search`, `fetch_url`, a shell) is refused and does nothing. File paths that look like URLs are rejected by the folder boundary.
-2. **Nothing is delegated to the provider.** Requests carry only those eight function definitions. The app never sends a provider-hosted tool (web search, web fetch, code execution, MCP servers), and the model library is configured to refuse a hosted MCP server even if one were added by mistake.
+1. **The tool list is closed.** The tools above are all there is. A call to any other name (`web_search`, `fetch_url`, a shell) is refused and does nothing. File paths that look like URLs are rejected by the folder boundary.
+2. **Nothing is delegated to the provider.** Requests carry only those function definitions. The app never sends a provider-hosted tool (web search, web fetch, code execution, MCP servers), and the model library is configured to refuse a hosted MCP server even if one were added by mistake.
 3. **Models that browse by themselves are refused.** Model ids that look like search or browsing models (`…-search-…`, `sonar…`, `…:online`, `…-deep-research`) and Perplexity endpoints cannot be added to a connection or used in a run.
-4. **Nothing agents write is fetched.** Posts and handoffs are formatted as Markdown, but links and images in them are shown as text and raw HTML is dropped. The export does the same.
+4. **Nothing agents write is fetched.** Posts and handoffs are formatted as Markdown, but links and images in them are shown as text and raw HTML is dropped. The export does the same. Pages agents look at are opened [without a network](#looking-at-pages).
 
 The app itself contacts your providers, GitHub for [updates](#updates), and a rate catalog if you set one.
 
@@ -135,7 +151,7 @@ An agent's conversation is only ever added to. Rewriting earlier messages would 
 
 ## Export
 
-**Export** on the Run screen downloads one zip, during a run or afterwards. Open `report.html` in it first: every post, response, file change and private reply in the order they happened, with filters by agent and kind. It works offline and loads nothing. The zip also holds the board on its own, one full transcript per agent (what it was told, what it answered, every tool call and result), every change as a patch, the final files, and the same record as `run.json`.
+**Export** on the Run screen downloads one zip, during a run or afterwards. Open `report.html` in it first: every post, response, file change and private reply in the order they happened, with filters by agent and kind. It works offline and loads nothing. The zip also holds the board on its own, one full transcript per agent (what it was told, what it answered, every tool call and result), every change as a patch, the pictures agents saw, the final files, and the same record as `run.json`.
 
 Transcripts are stored from this version on. An export of an older run has its posts, file changes and activity, and says that the transcripts are missing. The app asks for readable reasoning from OpenAI, Google and Claude 5 and later; what comes back is usually the provider's summary, not the raw reasoning. OpenAI may require a verified organization for it. Claude 4 models are not asked, because asking would switch their reasoning on; other providers' reasoning is kept when they send it. If a provider refuses, the call is repeated without asking and the activity log says so. Replies cut off by Stop Now, a cap or an error are kept as far as they got. The export holds no API keys, but it does hold everything the agents read; look through it before you share it.
 
@@ -227,19 +243,22 @@ npm run smoke
 
 ## What has not been verified
 
-- One real run has been made, with agents on OpenAI, Google, Anthropic, Moonshot and Meta. The changes made because of it (append-only conversations, messages during a turn, replacing a handoff under review, quick responses) have so far only been exercised with scripted stand-ins. The Anthropic stand-in checks reasoning signatures the way Anthropic documents them.
+- One real run has been made, with agents on OpenAI, Google, Anthropic, Moonshot and Meta. The changes made because of it (append-only conversations, messages during a turn, replacing a handoff under review, quick responses, file-change news and reopened approvals) have so far only been exercised with scripted stand-ins. The Anthropic stand-in checks reasoning signatures the way Anthropic documents them.
 - OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) ran about three and a half times too high in the real run; it now allows for cached input, which has not been compared with real usage yet.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
 - Rates that are tiered by prompt size are stored at the lower tier.
+- The Windows folder window is prepared but never shown in the automated tests.
 - Updating has only been tested automatically against a stand-in for GitHub.
-- Agents cannot run what they build, so their handoff checks are read-throughs.
+- Agents cannot run what they build, apart from looking at web pages, so their handoff checks are mostly read-throughs.
+- Looking at pages has been tested with Chromium on Linux and scripted agents, not yet with Edge on Windows outside automated tests, or with real models.
 
 ## Differences from the spec
 
-- Three extra agent tools: `edit_file`, `delete_file` and `respond_to_post`.
+- Four extra agent tools: `edit_file`, `delete_file`, `respond_to_post` and `look_at_page`.
 - Messages reach an agent during its turn, not only at the start of the next one.
 - Runs open with a round of one short post each, one agent at a time, instead of everyone starting at once.
 - A handoff can be replaced once someone objects, before every review is in.
+- A file change during a review withdraws the approvals given before it.
 - Agents can put questions to the user, which pause an otherwise finished run.
 - Limits default to 40 calls per agent and 45 minutes rather than 36 calls and 20 minutes, and reaching one pauses the run instead of ending it.
 - Connections allow several requests at once (default 3 for managed) rather than one.

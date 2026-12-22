@@ -32,11 +32,11 @@ export interface Harness {
   close(): Promise<void>;
 }
 
-export async function harness(options: { brain?: Brain; chunkDelayMs?: number; dataDir?: string; folder?: string } = {}): Promise<Harness> {
+export async function harness(options: { brain?: Brain; chunkDelayMs?: number; dataDir?: string; folder?: string; browser?: string | null } = {}): Promise<Harness> {
   const dataDir = options.dataDir ?? tempDir('data');
   const folder = options.folder ?? tempDir('work');
   const fake = await startFakeProvider({ brain: options.brain, chunkDelayMs: options.chunkDelayMs });
-  const app = skipDiskFlushes(await startApp({ dataDir, port: 0, webDir: null }));
+  const app = skipDiskFlushes(await startApp({ dataDir, port: 0, webDir: null, browser: options.browser ?? null }));
 
   const api = async <T,>(method: string, route: string, body?: unknown): Promise<T> => {
     const response = await fetch(`${app.url}/api${route}`, {

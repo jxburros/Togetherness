@@ -202,7 +202,12 @@ td:first-child > .btn.link { padding-left: 0; }
 .capbar .mark { position: absolute; top: -4px; bottom: -4px; width: 3px; background: var(--text); }
 .capbar .mark.stop { background: var(--stop); }
 
-.picker, .dirs { display: flex; flex-wrap: wrap; gap: .35rem; margin: .6rem 0; max-height: 14rem; overflow: auto; }
+ul.dirs { list-style: none; margin: .6rem 0; padding: 0; max-height: 18rem; overflow: auto; background: var(--bg); border: 1px solid var(--rule); }
+.dirs li + li { border-top: 1px solid var(--rule); }
+.dirs li.muted { padding: .5rem .8rem; }
+.dirs button { font: inherit; color: inherit; display: block; width: 100%; padding: .5rem .8rem; text-align: left; background: none; border: 0; cursor: pointer; overflow-wrap: anywhere; }
+.dirs button:hover { background: var(--empty); }
+.dirs button:focus-visible { outline: 3px solid var(--cut-2); outline-offset: -3px; }
 .browser { padding: .9rem 1rem; margin: .5rem 0; background: var(--empty); }
 
 /* Agent icons: a quilt block, or a picture edged with the agent's cloth. */
@@ -301,6 +306,11 @@ summary { cursor: pointer; }
 .file-tile strong { display: block; margin-top: .4rem; }
 .file-tile[aria-expanded='true'] .file-block { outline: 3px solid var(--text); outline-offset: 2px; }
 .file-block { display: block; width: 100%; height: auto; }
+/* Pictures of tall and wide pages side by side: cropped to their top, whole when opened. */
+.looks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem .9rem; }
+.looks a { color: inherit; text-decoration: none; overflow-wrap: anywhere; line-height: 1.3; }
+.looks a:hover strong { text-decoration: underline; }
+.looks img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; object-position: top; border: 1px solid var(--text); margin-bottom: .4rem; }
 .files.many { grid-template-columns: 1fr; gap: .5rem; }
 .files.many .file-tile { display: grid; grid-template-columns: 2.2rem minmax(0, 1fr); gap: 0 .7rem; }
 .files.many .file-block { grid-row: span 2; width: 2.2rem; }
