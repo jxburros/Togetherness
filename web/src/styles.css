@@ -351,6 +351,8 @@ summary { cursor: pointer; }
   .scroll > .table { min-width: 34rem; }
 }
 
-.posting-order { margin-top: 1rem; }
-.posting-order ol { max-width: 24rem; padding-left: 1.5rem; }
-.posting-order li { margin: .35rem 0; }
+.run-choice { margin-top: 1rem; }
+.run-choice ol { max-width: 24rem; padding-left: 1.5rem; }
+.run-choice li { margin: .35rem 0; }
+.capabilities { border: 0; padding: 0; margin: .9rem 0; min-width: 0; }
+.capabilities legend { font-weight: 500; padding: 0; }

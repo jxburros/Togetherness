@@ -1,4 +1,5 @@
 import { AIHandler, profileFor, type Connection, type GovernancePolicy, type KeySource, type ToolSchema } from '@jxburros/ai-nugget';
+import { detectedCapabilities, reportedCapabilities, type Capabilities } from './capabilities.js';
 import { newId, type Db } from './db.js';
 import type { EventHub } from './events.js';
 import { seedRate } from './rates.js';
@@ -80,6 +81,8 @@ export interface ModelRow {
   effective_date: string | null;
   rate_source: string | null;
   catalog_version: string | null;
+  /** What the provider reported when its models were last listed, as JSON. */
+  capabilities: string | null;
 }
 
 export interface ConnectionInput {
@@ -153,6 +156,8 @@ function optionalRate(value: unknown, label: string): number | null {
 
 export class Providers {
   readonly handler: AIHandler;
+  /** What each connection's latest model list said, for models that are added afterwards. */
+  private reported = new Map<string, Map<string, Capabilities>>();
 
   constructor(private db: Db, private ledger: Ledger, private hub: EventHub) {
     const keySource: KeySource = {
@@ -223,6 +228,7 @@ export class Providers {
         effectiveDate: model.effective_date,
         rateSource: model.rate_source,
         catalogVersion: model.catalog_version,
+        capabilities: detectedCapabilities(row.provider, model.model, model.capabilities),
         runnable: row.kind === 'local' || (model.input_rate !== null && model.output_rate !== null),
       })),
     };
@@ -373,8 +379,43 @@ export class Providers {
   async availableModels(id: string): Promise<string[]> {
     const row = this.row(id);
     if (!row) throw new InputError('Unknown connection.');
-    const models = await this.handler.listModels(this.connection(row), { details: false });
+    // The library drops most of what providers say about a model, so their own entries are read as they pass.
+    const entries: unknown[] = [];
+    const listing: typeof fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      const body = await response.clone().json().catch(() => null) as { data?: unknown } | null;
+      if (response.ok && Array.isArray(body?.data)) entries.push(...body.data);
+      return response;
+    };
+    // Details are Ollama's: what each installed model can do takes a request of its own.
+    const models = await this.handler.listModels(this.connection(row, listing), { details: true });
+    this.learn(row, row.provider === 'ollama' ? models : entries);
     return [...new Set(models.map((model) => model.id))].sort();
+  }
+
+  /** Keep what a provider's model list says its models can do. */
+  private learn(row: ConnectionRow, entries: unknown[]): void {
+    const known = new Map<string, Capabilities>();
+    for (const entry of entries) {
+      const id = (entry as { id?: unknown } | null)?.id;
+      const capabilities = reportedCapabilities(row.provider, entry);
+      if (typeof id === 'string' && Object.keys(capabilities).length) known.set(id, capabilities);
+    }
+    this.reported.set(row.id, known);
+    let changed = false;
+    for (const model of this.models(row.id)) {
+      const capabilities = known.get(model.model);
+      if (!capabilities || JSON.stringify(capabilities) === model.capabilities) continue;
+      this.db.run('UPDATE models SET capabilities = ? WHERE connection_id = ? AND model = ?', JSON.stringify(capabilities), row.id, model.model);
+      changed = true;
+    }
+    if (changed) this.hub.emit('providers');
+  }
+
+  /** What is known about a model on a connection. */
+  capabilitiesOf(connectionId: string, model: string): Capabilities {
+    const reported = this.db.get<{ capabilities: string | null }>('SELECT capabilities FROM models WHERE connection_id = ? AND model = ?', connectionId, model)?.capabilities;
+    return detectedCapabilities(this.row(connectionId)?.provider ?? '', model, reported);
   }
 
   /** Add a model to a connection (seeding its rates from the bundled catalog) or edit its rates. */
@@ -388,10 +429,11 @@ export class Providers {
     const existing = this.db.get<ModelRow>('SELECT * FROM models WHERE connection_id = ? AND model = ?', id, name);
     if (!existing) {
       const seeded = seedRate(row.provider, name);
+      const reported = this.reported.get(id)?.get(name);
       const local = row.kind === 'local';
       this.db.run(
-        `INSERT INTO models (connection_id, model, enabled, input_rate, output_rate, cached_input_rate, cache_write_rate, max_output_tokens, effective_date, rate_source, catalog_version)
-         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO models (connection_id, model, enabled, input_rate, output_rate, cached_input_rate, cache_write_rate, max_output_tokens, effective_date, rate_source, catalog_version, capabilities)
+         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id, name,
         seeded?.entry.input ?? (local ? 0 : null),
         seeded?.entry.output ?? (local ? 0 : null),
@@ -401,6 +443,7 @@ export class Providers {
         seeded?.effectiveDate ?? null,
         seeded ? 'catalog' : local ? 'local' : null,
         seeded?.version ?? null,
+        reported ? JSON.stringify(reported) : null,
       );
     }
     const touchesRates = ['inputRate', 'outputRate', 'cachedInputRate', 'cacheWriteRate'].some((key) => key in input);

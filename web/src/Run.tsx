@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, clock, dateTime, money, timeOfDay, tokens, useAction, useLive } from './api';
 import { AgentIcon, FileBlock, Quilt, type Look, type QuiltData } from './Blocks';
 import { Board, type Post } from './Board';
+import { CapabilityList, type Capabilities, type CapabilityView } from './Capabilities';
 import { Diff } from './Diff';
 import { FileViewer } from './FileViewer';
 import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits';
@@ -18,6 +19,7 @@ interface RunState {
     outcome: string | null;
     reason: string | null;
     limits: LimitValues;
+    capabilityView: CapabilityView;
     callsUsed: number;
     activeMs: number;
     inFlight: number;
@@ -26,7 +28,7 @@ interface RunState {
     endedAt: number | null;
   };
   quilt: QuiltData;
-  agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
+  agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; capabilities: Capabilities | null; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
   posts: Post[];
   activity: Array<{ id: number; at: number; agent: string | null; kind: string; summary: string }>;
   handoffs: Array<{ id: number; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ name: string; verdict: string; issue?: string }>; createdAt: number }>;
@@ -247,6 +249,9 @@ const RESULT: Record<string, string> = {
 
 const STATES: Record<string, string> = { ready: 'Ready', working: 'Working', waiting: 'Waiting', blocked: 'Blocked' };
 
+/** Whether the agents know, next to what they can do. */
+const TOLD: Record<CapabilityView, string> = { hidden: ' (not told)', own: ' (told only this agent)', all: ' (told everyone)' };
+
 function Team({ state }: { state: RunState }) {
   const live = state.run.status !== 'ended';
   return (
@@ -262,6 +267,7 @@ function Team({ state }: { state: RunState }) {
                 {what}{live && agent.turnMs !== null && agent.turnMs >= 60_000 ? `, ${clock(agent.turnMs)} into this turn` : ''}{agent.reviewing && live ? ', reviewing' : ''}{agent.unread ? `, ${agent.unread} unread` : ''}, {agent.calls} call{agent.calls === 1 ? '' : 's'}
               </div>
               <div className="small muted">{agent.connectionName} · {agent.model} · {agent.turns} turn{agent.turns === 1 ? '' : 's'}</div>
+              {agent.capabilities ? <div className="small muted">Can do: <CapabilityList capabilities={agent.capabilities} />{TOLD[state.run.capabilityView]}</div> : null}
               {agent.detail ? <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>{agent.detail}</div> : null}
               {agent.instructions ? (
                 <details className="small">

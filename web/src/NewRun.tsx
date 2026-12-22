@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AgentView } from './Agents';
+import { capabilitiesOf, type AgentView } from './Agents';
+import { CAPABILITY_VIEWS, CapabilityList, type CapabilityView } from './Capabilities';
 import { api, money, useAction, useLive } from './api';
 import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
 import { AgentIcon } from './Blocks';
@@ -30,6 +31,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
   const [selected, setSelected] = useState<string[]>(saved.selected ?? []);
   const [folder, setFolder] = useState<string>(saved.folder ?? '');
   const [ordering, setOrdering] = useState<'random' | 'chosen'>(saved.ordering === 'chosen' ? 'chosen' : 'random');
+  const [capabilityView, setCapabilityView] = useState<CapabilityView>(CAPABILITY_VIEWS.some(([id]) => id === saved.capabilityView) ? saved.capabilityView : 'hidden');
   const [browsing, setBrowsing] = useState(false);
   const [limits, setLimits] = useState<Record<string, string>>({});
   const [editDefaults, setEditDefaults] = useState<Record<string, string>>({});
@@ -53,8 +55,8 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
   });
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering }));
-  }, [directive, selected, folder, ordering]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering, capabilityView }));
+  }, [directive, selected, folder, ordering, capabilityView]);
 
   const known = new Set((agents.data ?? []).map((agent) => agent.id));
   const chosen = selected.filter((id) => known.has(id));
@@ -76,6 +78,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
       agentIds: chosen,
       folder,
       postingOrder: ordering === 'chosen' ? chosen : 'random',
+      capabilityView,
       ...filled(limits),
     });
     onStarted(result.id);
@@ -99,14 +102,14 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
               <label key={agent.id} className="check">
                 <input type="checkbox" checked={chosen.includes(agent.id)} onChange={(event) => setSelected(event.target.checked ? [...chosen, agent.id] : chosen.filter((id) => id !== agent.id))} />
                 <AgentIcon agent={agent} size={40} />
-                <span><strong>{agent.name}</strong> <span className="muted small">{connection?.name ?? 'missing connection'} · {agent.model}</span></span>
+                <span><strong>{agent.name}</strong> <span className="muted small">{connection?.name ?? 'missing connection'} · {agent.model}<br /><CapabilityList capabilities={capabilitiesOf(agent, connection)} /></span></span>
               </label>
             );
           })}
         </div>
 
         {chosen.length > 1 ? (
-          <div className="posting-order">
+          <div className="run-choice">
             <label>Order of first posts
               <select value={ordering} onChange={(event) => setOrdering(event.target.value as 'random' | 'chosen')}>
                 <option value="random">Random</option>
@@ -132,6 +135,15 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
             ) : null}
           </div>
         ) : null}
+
+        <div className="run-choice">
+          <label>Who knows what the agents can do
+            <select value={capabilityView} onChange={(event) => setCapabilityView(event.target.value as CapabilityView)}>
+              {CAPABILITY_VIEWS.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+            </select>
+            <span className="muted small">{CAPABILITY_VIEWS.find(([id]) => id === capabilityView)![2]}</span>
+          </label>
+        </div>
 
         <h3>Working folder</h3>
         <div className="row">

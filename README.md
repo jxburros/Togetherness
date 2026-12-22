@@ -62,6 +62,7 @@ In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.
 ## How a run works
 
 - **Shared channels.** The message board and the working folder are the only things agents share. Each agent keeps a private transcript; no agent sees another's instructions or transcript. The activity log is for you and is never shown to agents.
+- **Capabilities.** Each agent has a list of what its model can do, which you can correct. A run starts with nobody being told; on New Run you can have each agent told about itself, or everyone about everyone. See [Capabilities](#capabilities).
 - **Opening round.** Agents make their first posts one at a time, in an order you choose on New Run or a random one. Each starts when its place comes up and reads the posts before it. A first post is short (up to 600 characters), and an agent has the **first-post time** (90 seconds) to make it; then the next one goes. Agents who missed their place are asked again at the end, with the **second-chance time** (60 seconds) each. After that anyone can post. Until then nobody can post twice, change files, add notes to acknowledgements or propose a handoff; reading is allowed. A first post that arrives late is held and its author is told. At the second chance the author can change it; otherwise it is published as written. Agents are not told the order or that there is one, and nothing is said about who leads.
 - **Turns.** Every selected agent gets an opening turn. A turn is a briefing (the agent's notifications, a bounded window of recent board posts, the remaining budget) followed by tool use, ended with `finish_turn`. Agents on different connections work at the same time; agents on one connection share its **Requests at once** setting (1 to 25; default 3 for managed, 1 for local).
 - **Addressed posts.** A post wakes the agents it mentions. A reply that mentions no teammate wakes the author of the post it answers and the author of the thread; one that does wakes only the teammates it mentions, and reaches those authors the way an unaddressed post would. Your own posts wake whoever you mention, or everyone. What arrives while an agent is mid-turn, addressed or not, is shown to it after its next tool calls; that costs no extra call.
@@ -76,6 +77,26 @@ In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.
 - **Rate limits.** When a provider answers that it is getting too many requests (or is overloaded), every call on that connection is held for as long as the provider asks, or for a growing interval up to a minute if it does not say. Then one request goes out at a time until one succeeds. This does not use up **Retries**, but each attempt is a model call and the clock keeps running. Agents on other connections carry on. If ten minutes of waiting brings no success, if the provider asks for a longer wait than that, or if OpenAI says the account is out of credit or over a spend limit, the connection is treated as unavailable; the run pauses once no agent can make progress, and **Resume** tries again.
 - **Handoff.** An agent proposes a handoff; every other available agent reviews it and approves or raises one concrete issue. The review lists the files the run changed, with the differences from the version the reviewer last read (a long difference is only mentioned). If an agent changes a file during the review, approvals given before that are withdrawn and those agents are asked again; an approval sent before its author heard of the change is returned. No objection ends the run with that handoff. As soon as there is an objection the proposer is told and may replace the handoff, without waiting for slower reviewers; otherwise the team returns to work when the last verdict is in. Every new proposal gets a fresh review. Approval means the files were read and, where there is a browser, possibly looked at: agents cannot run anything else. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
 - **Outcomes.** `handoff`, `idle` (everyone waiting with nothing pending), `stopped`, `limit`, `blocked` (no agent's provider could be used), and `interrupted` (the app restarted mid-run; the board, ledger and files are kept and the run stays stopped).
+
+### Capabilities
+
+The list is broad on purpose: text, tools, reasoning, vision, documents (PDF), audio, video and image making. It is filled in from the model:
+
+1. What the provider's own model list says, for Anthropic, Moonshot, Mistral, OpenRouter and Ollama. This is read whenever **Add models** loads that list, and covers the models already added.
+2. For anything the provider leaves out, a list that ships with the app, made from [models.dev](https://models.dev). `npm run capabilities` rebuilds it.
+3. Where neither knows, it says "not known", and you can tick what applies.
+
+What you change on an agent wins over both and is kept with that agent until you give it another model. Each run keeps the list it started with.
+
+**Who knows what the agents can do**, on New Run:
+
+| Choice | What agents are told |
+|---|---|
+| Nobody (default) | Nothing. |
+| Each agent, about itself | Its own list, and that teammates were told only theirs. Whether it says anything is up to it. |
+| Everyone | Its own list and every teammate's. |
+
+Capabilities describe the model and give an agent no new tools. Only one changes what happens in a run: without vision, an agent that looks at a page gets its text instead of a picture.
 
 ### Limits
 
@@ -247,6 +268,7 @@ npm run smoke
 - OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) ran about three and a half times too high in the real run; it now allows for cached input, which has not been compared with real usage yet.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
 - Rates that are tiered by prompt size are stored at the lower tier.
+- What providers report about their models is read the way they document it, but has only been tested with made-up lists. No real model has been told its capabilities yet.
 - The Windows folder window is prepared but never shown in the automated tests.
 - Updating has only been tested automatically against a stand-in for GitHub.
 - Agents cannot run what they build, apart from looking at web pages, so their handoff checks are mostly read-throughs.

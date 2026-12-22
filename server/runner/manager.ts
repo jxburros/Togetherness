@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Board } from '../board.js';
+import { isCapabilityView, storedCapabilities, type CapabilityView } from '../capabilities.js';
 import { newId, parseJson, type Db } from '../db.js';
 import type { EventHub } from '../events.js';
 import { isInside } from '../paths.js';
@@ -33,6 +34,8 @@ interface RunRow {
   started_at: number;
   ended_at: number | null;
   options: string | null;
+  /** Null on runs made before there was a choice. */
+  capability_view: CapabilityView | null;
 }
 
 /** The limits a stored run had, for runs that are no longer live. */
@@ -52,6 +55,8 @@ interface RunAgentRow {
   /** Null on runs made before agents had a look. */
   look: number | null;
   picture: string | null;
+  /** Null on runs made before capabilities were kept. */
+  capabilities: string | null;
   state: string;
   state_detail: string | null;
   turns: number;
@@ -126,18 +131,20 @@ export class RunManager {
     return real;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; postingOrder?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; postingOrder?: unknown; capabilityView?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     if (this.active && this.active.status !== 'ended') throw new InputError('A run is already active. Stop it before starting another.');
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
     if (ids.length === 0) throw new InputError('Select at least one agent.');
     const folder = this.checkFolder(input.folder);
+    const capabilityView = input.capabilityView ?? 'hidden';
+    if (!isCapabilityView(capabilityView)) throw new InputError('Choose who knows what the agents can do: hidden, own or all.');
 
     const seeds: Array<AgentSeed & { look: number; picture: string | null }> = [];
     const known = presets();
     for (const [position, id] of ids.entries()) {
-      const agent = this.db.get<{ id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null }>(
+      const agent = this.db.get<{ id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null }>(
         'SELECT * FROM agents WHERE id = ? AND deleted_at IS NULL', id,
       );
       if (!agent) throw new InputError('One of the selected agents no longer exists.');
@@ -150,7 +157,7 @@ export class RunManager {
       if (!this.ledger.ratesFor(conn.id, agent.model)) throw new InputError(`${agent.model} on ${conn.name} needs an input and output rate before it can run against the dollar caps.`);
       const needsKey = known.find((preset) => preset.provider === conn.provider)?.needsKey;
       if (needsKey && !this.providers.hasKey(conn.id)) throw new InputError(`${conn.name} has no API key.`);
-      seeds.push({ id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, look: agent.look, picture: agent.picture });
+      seeds.push({ id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, look: agent.look, picture: agent.picture, capabilities: { ...this.providers.capabilitiesOf(conn.id, agent.model), ...storedCapabilities(agent.capabilities) } });
     }
     const names = seeds.map((seed) => seed.name.toLowerCase());
     if (new Set(names).size !== names.length) throw new InputError('Agents on one run need different names, because they address each other by name.');
@@ -172,17 +179,17 @@ export class RunManager {
     // The run keeps its own copy of the directive, roster and instructions; later edits to agents do not change it.
     this.db.tx(() => {
       this.db.run(
-        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?)`,
-        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), Date.now(),
+        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`,
+        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, Date.now(),
       );
       for (const seed of seeds) {
         this.db.run(
-          'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions, look, picture) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          id, seed.id, seed.position, seed.name, seed.connectionId, seed.connectionName, seed.model, seed.instructions, seed.look, seed.picture,
+          'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions, look, picture, capabilities) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          id, seed.id, seed.position, seed.name, seed.connectionId, seed.connectionName, seed.model, seed.instructions, seed.look, seed.picture, JSON.stringify(seed.capabilities),
         );
       }
     });
-    const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, directive, folder, limits, seeds, postingOrder, this.viewer);
+    const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, directive, folder, limits, seeds, postingOrder, this.viewer, capabilityView);
     this.active = controller;
     controller.start(() => {
       if (this.active === controller) this.active = null;
@@ -274,6 +281,7 @@ export class RunManager {
         outcome: live ? live.outcome : row.outcome,
         reason: live ? live.reason : row.reason,
         limits,
+        capabilityView: row.capability_view ?? 'hidden',
         callsUsed: counters?.callsUsed ?? row.calls_used,
         activeMs: counters?.activeMs ?? row.active_ms,
         inFlight: counters?.inFlight ?? 0,
@@ -290,6 +298,7 @@ export class RunManager {
         instructions: agent.instructions,
         look: agent.look ?? agent.position,
         picture: agent.picture,
+        capabilities: agent.capabilities === null ? null : storedCapabilities(agent.capabilities),
         state: agent.state,
         detail: agent.state_detail,
         turns: liveAgents.get(agent.agent_id)?.turns ?? agent.turns,

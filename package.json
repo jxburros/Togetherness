@@ -17,6 +17,7 @@
     "test": "vitest run",
     "package": "node scripts/package.mjs",
     "installer": "node scripts/installer.mjs",
+    "capabilities": "node scripts/capabilities.mjs",
     "smoke": "node scripts/smoke-package.mjs"
   },
   "dependencies": {

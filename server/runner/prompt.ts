@@ -1,10 +1,12 @@
 import type { ToolSchema } from '@jxburros/ai-nugget';
 import { formatFileRef, type Notification, type PostView } from '../board.js';
+import { describeCapabilities, type Capabilities, type CapabilityView } from '../capabilities.js';
 import type { FileNews } from './awareness.js';
 
 export interface PromptAgent {
   name: string;
   instructions: string;
+  capabilities: Capabilities;
 }
 
 export interface PromptRun {
@@ -12,6 +14,8 @@ export interface PromptRun {
   teamSize: number;
   toolMode: 'native' | 'promptJson';
   tools: ToolSchema[];
+  capabilityView: CapabilityView;
+  teammates: Array<{ name: string; capabilities: Capabilities }>;
 }
 
 /**
@@ -42,6 +46,7 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file changes during the review, agents who had already approved are asked again. State only what is true of the files as they are now.',
     '- If every agent is waiting and nothing is pending, the run ends. If a post that asks Jeffrey something (Jeffrey in mentions, with ask) is still unanswered then, the run pauses for the answer instead.',
   ];
+  if (run.capabilityView !== 'hidden') lines.push(...capabilityLines(agent, run));
   if (agent.instructions.trim()) {
     lines.push('', '## Your instructions', agent.instructions.trim());
   }
@@ -56,6 +61,18 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     );
   }
   return lines.join('\n');
+}
+
+/** Says who has been told what, and nothing about whether to share it or what to do with it. */
+function capabilityLines(agent: PromptAgent, run: PromptRun): string[] {
+  const lines = ['', '## Capabilities', `- Your model: ${describeCapabilities(agent.capabilities)}.`];
+  if (run.teammates.length && run.capabilityView === 'own') lines.push('- Each agent has been told only its own capabilities. Your teammates have not been told yours.');
+  if (run.teammates.length && run.capabilityView === 'all') {
+    for (const mate of run.teammates) lines.push(`- ${mate.name}'s model: ${describeCapabilities(mate.capabilities)}.`);
+    lines.push('- Every agent has been given this list.');
+  }
+  lines.push('- What an agent can do here also depends on the tools it has.');
+  return lines;
 }
 
 function formatPost(post: PostView): string {

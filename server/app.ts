@@ -3,6 +3,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { cleanCapabilities, storedCapabilities } from './capabilities.js';
 import { Db, newId } from './db.js';
 import { EventHub } from './events.js';
 import { FolderDialog } from './folder-dialog.js';
@@ -200,8 +201,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
 
   // ---- agents ----
-  const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null }) =>
-    ({ id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions, look: row.look, picture: row.picture });
+  const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null }) =>
+    ({ id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions, look: row.look, picture: row.picture, capabilitiesByHand: storedCapabilities(row.capabilities) });
   const agentInput = (body: Record<string, unknown>) => {
     const name = String(body.name ?? '').trim();
     if (!name) throw new InputError('Give the agent a name.');
@@ -210,7 +211,10 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     if (!providers.row(connectionId)) throw new InputError('Choose a provider connection.');
     const model = String(body.model ?? '').trim();
     if (!providers.models(connectionId).some((candidate) => candidate.model === model)) throw new InputError('Choose one of the models added to that connection.');
-    return { name, connectionId, model, instructions: String(body.instructions ?? '') };
+    // Only what the user set by hand. Left out, an agent keeps its own unless its model changes.
+    const capabilities = body.capabilitiesByHand === undefined ? undefined : cleanCapabilities(body.capabilitiesByHand);
+    if (capabilities === null) throw new InputError('Capabilities must be a yes or no for each.');
+    return { name, connectionId, model, instructions: String(body.instructions ?? ''), capabilities: capabilities && JSON.stringify(capabilities) };
   };
   api.get('/agents', wrap(() => db.all<Parameters<typeof agentView>[0]>('SELECT * FROM agents WHERE deleted_at IS NULL ORDER BY created_at').map(agentView)));
   api.post('/agents', wrap((req) => {
@@ -218,8 +222,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     const id = newId('agent');
     db.tx(() => {
       const picture = req.body.picture ? savePicture(db, req.body.picture) : null;
-      db.run('INSERT INTO agents (id, name, connection_id, model, instructions, look, picture, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        id, fields.name, fields.connectionId, fields.model, fields.instructions, nextLook(db), picture, Date.now());
+      db.run('INSERT INTO agents (id, name, connection_id, model, instructions, look, picture, capabilities, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        id, fields.name, fields.connectionId, fields.model, fields.instructions, nextLook(db), picture, fields.capabilities ?? null, Date.now());
     });
     hub.emit('agents');
     return { id };
@@ -228,9 +232,12 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     const id = param(req, 'id');
     const fields = agentInput(req.body ?? {});
     db.tx(() => {
-      const changed = db.run('UPDATE agents SET name = ?, connection_id = ?, model = ?, instructions = ? WHERE id = ? AND deleted_at IS NULL',
-        fields.name, fields.connectionId, fields.model, fields.instructions, id).changes;
-      if (!changed) throw new InputError('Unknown agent.');
+      const before = db.get<{ connection_id: string; model: string }>('SELECT connection_id, model FROM agents WHERE id = ? AND deleted_at IS NULL', id);
+      if (!before) throw new InputError('Unknown agent.');
+      db.run('UPDATE agents SET name = ?, connection_id = ?, model = ?, instructions = ? WHERE id = ?', fields.name, fields.connectionId, fields.model, fields.instructions, id);
+      // Corrections made by hand were about the old model.
+      const sameModel = before.connection_id === fields.connectionId && before.model === fields.model;
+      if (fields.capabilities !== undefined || !sameModel) db.run('UPDATE agents SET capabilities = ? WHERE id = ?', fields.capabilities ?? null, id);
       // Leaving `picture` out keeps the current one; null goes back to the default block.
       if (req.body.picture !== undefined) {
         db.run('UPDATE agents SET picture = ? WHERE id = ?', req.body.picture === null ? null : savePicture(db, req.body.picture), id);

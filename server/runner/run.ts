@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto';
 import type { AIError, ChatMessage, ContentPart, ToolCall, ToolSchema, Usage } from '@jxburros/ai-nugget';
 import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
 import { Board, BoardError, SYSTEM_ID, USER_ID, type PostView } from '../board.js';
+import type { Capabilities, CapabilityView } from '../capabilities.js';
 import type { Db } from '../db.js';
 import { parseJson } from '../db.js';
 import type { EventHub } from '../events.js';
@@ -30,6 +31,8 @@ export interface AgentSeed {
   connectionName: string;
   model: string;
   instructions: string;
+  /** What its model can do, with the user's corrections, as it was when the run started. */
+  capabilities: Capabilities;
 }
 
 type BlockKind = 'cap' | 'rate' | 'unavailable' | 'agent' | 'context';
@@ -236,6 +239,7 @@ export class RunController {
     postingOrder: string[] | 'random' | null = null,
     /** Null when there is no browser on this computer; then agents are not offered the tool. */
     private viewer: PageViewer | null = null,
+    private capabilityView: CapabilityView = 'hidden',
   ) {
     this.tools = viewer ? [...TOOL_SCHEMAS, LOOK_TOOL] : TOOL_SCHEMAS;
     this.workspace = new Workspace(db, id, folder);
@@ -264,7 +268,7 @@ export class RunController {
         // Local models are often short on context and cost nothing to re-read, so theirs is trimmed every turn.
         compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
         askReasoning: true,
-        seesPictures: null,
+        seesPictures: seed.capabilities.vision === false ? false : null,
         pictures: [],
         announcedDown: false,
         files: new FileAwareness(this.workspace, seed.id),
@@ -886,7 +890,7 @@ export class RunController {
   /** The agent's standing instructions, built once: they must not vary between its requests. */
   private systemFor(agent: AgentRt): string {
     if (agent.system === null) {
-      agent.system = systemPrompt(agent, { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: this.tools });
+      agent.system = systemPrompt(agent, { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: this.tools, capabilityView: this.capabilityView, teammates: this.agents.filter((other) => other !== agent) });
       this.record(agent, 'system', agent.system);
     }
     return agent.system;
@@ -1367,7 +1371,7 @@ export class RunController {
       this.id, agent.id, agent.name, look.path, request.screen, JSON.stringify(request.steps), JSON.stringify(look.notes), look.image, Date.now());
     this.log(agent, 'look', `${agent.name} looked at ${look.path} on a ${request.screen.replace('_', ' ')} screen${request.steps.length ? ` after ${request.steps.length} step${request.steps.length === 1 ? '' : 's'}` : ''}.`);
     const result = { ok: true, path: look.path, title: look.title, screen: `${look.width}x${look.height}`, notes: look.notes };
-    if (agent.seesPictures === false) return { ...result, picture: 'Not shown: your model does not take pictures. This is the text on the page.', text: look.text };
+    if (agent.seesPictures === false) return { ...result, picture: 'Not shown: vision is not available to you. This is the text on the page.', text: look.text };
     looks.push(look);
     return { ...result, picture: 'In the next message.' };
   }

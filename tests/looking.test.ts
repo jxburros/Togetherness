@@ -197,6 +197,15 @@ describe('looking during a run', () => {
     expect(lastResult(h!.fake.requests.at(-1)!)).toMatchObject({ ok: true, text: expect.stringContaining('Hello there') });
   });
 
+  inBrowser('never sends a picture to an agent whose model is known to lack vision', async () => {
+    h = await harness({ browser, brain: steps([{ toolCalls: [write('index.html', page), call('look_at_page', { path: 'index.html' })] }, { toolCalls: [finish('wait')] }]) });
+    const connectionId = await h.addConnection('Fake');
+    const agent = await h.api('POST', '/agents', { name: 'Ada', connectionId, model: 'fake-team', capabilitiesByHand: { vision: false } });
+    await runEnded(h, (await h.api('POST', '/runs', { directive: 'Build.', agentIds: [agent.id], folder: h.folder })).id);
+    expect(h.fake.rawBodies.flatMap(pictures)).toEqual([]);
+    expect(lastResult(h.fake.requests[1]!)).toMatchObject({ picture: expect.stringContaining('vision is not available to you'), text: expect.stringContaining('Hello there') });
+  });
+
   inBrowser('lets a reviewer look before giving a verdict', async () => {
     const ended = await run((request) => {
       const done = callsMade(request);

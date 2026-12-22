@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { Capabilities } from './Capabilities';
 import { api, dateTime, money, tokens, useAction, useLive } from './api';
 
 interface Meta {
@@ -29,6 +30,7 @@ interface ModelView {
   effectiveDate: string | null;
   rateSource: string | null;
   catalogVersion: string | null;
+  capabilities: Capabilities;
   runnable: boolean;
 }
 
