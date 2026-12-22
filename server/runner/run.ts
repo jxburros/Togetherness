@@ -84,6 +84,7 @@ class Halt extends Error {
 }
 
 const MAX_RETRIES = 2;
+const RETRY_BASE_MS = Number(process.env.TOGETHERNESS_RETRY_BASE_MS ?? 1500);
 const BOARD_WINDOW = 12;
 const TRIM_OVER_CHARS = 1200;
 
@@ -596,7 +597,8 @@ export class RunController {
       agent.reviewAttempts += 1;
       if (agent.reviewAttempts >= 2) {
         this.recordVerdict(agent, agent.id, 'abstain', 'Did not give a verdict in two review turns.');
-        this.setState(agent, 'waiting', 'Did not complete the review.');
+        agent.wantsTurn = this.board.hasUnread(agent.id);
+        this.setState(agent, agent.wantsTurn ? 'ready' : 'waiting', 'Did not complete the review.');
       } else {
         agent.wantsTurn = true;
         agent.note = `You still owe a verdict on handoff #${turn.reviewing}. End this turn with approve_handoff or object_to_handoff.`;
@@ -679,6 +681,9 @@ export class RunController {
           } else if (event.type === 'error') {
             failure = event.error;
           } else if (event.type === 'done') {
+            // The response is complete, so this request is no longer in flight: a Stop Now cap
+            // crossed by its own final usage must not cancel the work it already delivered.
+            this.inflight.delete(requestId);
             text = event.result.text;
             providerState = event.result.providerState;
             truncated = event.result.finishReason === 'length';
@@ -714,7 +719,7 @@ export class RunController {
         throw new Halt('blocked', { kind: 'context', detail: `${agent.name}'s context no longer fits ${agent.model}.` });
       }
       if (failure.retryable && attempt <= MAX_RETRIES) {
-        const delay = Math.min(30_000, failure.retryAfterMs ?? 1500 * 2 ** (attempt - 1));
+        const delay = Math.min(30_000, failure.retryAfterMs ?? RETRY_BASE_MS * 2 ** (attempt - 1));
         this.log(agent, 'provider', `${agent.connectionName} failed (${failure.kind}); retrying in ${Math.round(delay / 100) / 10}s. Retry ${attempt} of ${MAX_RETRIES}.`);
         await sleep(delay, this.stopSignal.signal);
         continue;
@@ -929,7 +934,7 @@ export class RunController {
   }
 
   /** Live details the database does not hold. */
-  liveAgents(): Array<{ id: string; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean }> {
+  liveAgents(): Array<{ id: string; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turns: number; calls: number }> {
     const flying = new Set([...this.inflight.values()].map((entry) => entry.turn));
     return this.agents.map((agent) => ({
       id: agent.id,
@@ -937,6 +942,8 @@ export class RunController {
       queued: this.waiters.some((waiter) => waiter.agent === agent),
       unread: this.board.unreadCount(agent.id),
       reviewing: agent.reviewDuty !== null,
+      turns: agent.turns,
+      calls: agent.calls,
     }));
   }
 

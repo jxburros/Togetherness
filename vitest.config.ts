@@ -5,5 +5,6 @@ export default defineConfig({
     include: ['tests/**/*.test.ts'],
     testTimeout: 20000,
     pool: 'forks',
+    env: { TOGETHERNESS_RETRY_BASE_MS: '10' },
   },
 });

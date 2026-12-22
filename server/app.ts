@@ -120,6 +120,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
       db.setSetting('catalogUrl', url);
     }
     if (body.runDefaults) runs.saveDefaults(body.runDefaults);
+    hub.emit('providers');
     return { defaults: runs.defaults(), catalogUrl: db.getSetting<string>('catalogUrl', '') };
   }));
 
