@@ -95,7 +95,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
                 <option value="random">Random</option>
                 <option value="chosen">Choose the order</option>
               </select>
-              <span className="muted small">Agents post one at a time, each reading the posts before it. Nobody can post again until the round is over.</span>
+              <span className="muted small">Agents post one at a time, each reading the posts before it. Nobody can post again or change files until the round is over.</span>
             </label>
             {ordering === 'chosen' ? (
               <ol>
