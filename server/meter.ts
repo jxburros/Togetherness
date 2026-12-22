@@ -1,4 +1,4 @@
-import type { Usage } from '@jxburros/ai-nugget';
+import { createDefaultRedactor, type Usage } from '@jxburros/ai-nugget';
 
 /**
  * A pass-through fetch that watches a streaming response go by.
@@ -11,9 +11,10 @@ import type { Usage } from '@jxburros/ai-nugget';
  * argument fragments, and reports them the moment they arrive. It never
  * changes or drops a byte.
  *
- * It also passes on two things the library's own events and errors lose: that
- * a Responses reply was cut off at the output limit, and whether a 429 is a
- * billing problem rather than a rate limit.
+ * It also passes on three things the library's own events and errors lose: that
+ * a Responses reply was cut off at the output limit, whether a 429 is a
+ * billing problem rather than a rate limit, and the full text of an error,
+ * which the library cuts at 200 characters.
  */
 
 export interface WireObserver {
@@ -24,6 +25,21 @@ export interface WireObserver {
   onIncomplete?(usage: Usage): void;
   /** A 429 that waiting cannot fix (no credit, spend limit reached). */
   onQuotaExhausted?(): void;
+  /** The provider's whole explanation of a failed request, with secrets removed. */
+  onErrorMessage?(message: string): void;
+}
+
+/** The explanation in a provider's error body, if it has one in the usual place. */
+function errorMessage(body: string, headers: Headers): string | null {
+  let message: unknown;
+  try {
+    const parsed = JSON.parse(body) as any;
+    message = (Array.isArray(parsed) ? parsed[0] : parsed)?.error?.message;
+  } catch { /* not JSON */ }
+  if (typeof message !== 'string' || !message.trim()) return null;
+  // A provider may quote the credential it was sent.
+  const sent = ['authorization', 'x-api-key', 'x-goog-api-key', 'api-key'].map((name) => headers.get(name)?.replace(/^Bearer /i, '').trim());
+  return createDefaultRedactor(sent.filter((secret): secret is string => !!secret)).redact(message).replace(/\s+/g, ' ').trim();
 }
 
 // OpenAI's documented billing and quota codes. A temporary limit uses other
@@ -105,9 +121,11 @@ export function createSseTap(onArguments: (text: string) => void, onIncomplete?:
 export function meteredFetch(observer: WireObserver, base: typeof fetch = globalThis.fetch): typeof fetch {
   return async (input, init) => {
     const response = await base(input, init);
-    if (response.status === 429 && observer.onQuotaExhausted) {
+    if (response.status >= 400) {
       const text = await response.clone().text().catch(() => '');
-      if (isQuotaExhausted(text)) observer.onQuotaExhausted();
+      if (response.status === 429 && isQuotaExhausted(text)) observer.onQuotaExhausted?.();
+      const message = errorMessage(text, new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)));
+      if (message) observer.onErrorMessage?.(message);
     }
     if (response.ok) observer.onAccepted?.();
     const type = response.headers.get('content-type') ?? '';

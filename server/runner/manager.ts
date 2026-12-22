@@ -6,7 +6,7 @@ import type { EventHub } from '../events.js';
 import { isInside } from '../paths.js';
 import { InputError, presets, reachesInternet, type Providers } from '../providers.js';
 import type { Ledger } from '../usage.js';
-import { Workspace } from '../workspace.js';
+import { BoundaryError, FileError, Workspace } from '../workspace.js';
 import { FACTORY_DEFAULTS, limitsFromDefaults, mergeDefaults, mergeLimits, type Limits, type RunDefaults, type RunOptions } from './limits.js';
 import { RunController, type AgentSeed } from './run.js';
 
@@ -249,6 +249,7 @@ export class RunManager {
     } else if (row.status === 'ended') {
       unresolved.push('No handoff was proposed.');
     }
+    if (row.status === 'ended') for (const post of board.all()) if (post.ask?.choices.length && post.ask.waitingOn.length) unresolved.push(`Question #${post.id} from ${post.author} was not answered by ${post.ask.waitingOn.join(', ')}.`);
     for (const agent of agentRows) if (agent.state === 'blocked' && agent.state_detail) unresolved.push(`${agent.name} was blocked: ${agent.state_detail}`);
     for (const file of files) if (file.disk === 'changed_outside') unresolved.push(`${file.path} was changed outside the run after the run last touched it.`);
 
@@ -287,6 +288,7 @@ export class RunManager {
         queued: liveAgents.get(agent.agent_id)?.queued ?? false,
         unread: liveAgents.get(agent.agent_id)?.unread ?? 0,
         reviewing: liveAgents.get(agent.agent_id)?.reviewing ?? false,
+        turnMs: liveAgents.get(agent.agent_id)?.turnMs ?? null,
       })),
       quilt: this.quilt(id, limits.maxCalls),
       posts: board.all(),
@@ -318,6 +320,31 @@ export class RunManager {
 
   files(id: string) {
     return this.workspace(id).changedFiles();
+  }
+
+  /**
+   * A file for the viewer: as it was at `revision` when the run has that
+   * version on record, otherwise as it is on disk now.
+   */
+  file(id: string, filePath: unknown, revision: unknown) {
+    const workspace = this.workspace(id);
+    const wanted = typeof revision === 'string' && revision ? revision : null;
+    let latest: { path: string; content: string; revision: string } | null = null;
+    let problem = 'That file cannot be shown.';
+    try {
+      latest = workspace.read(filePath);
+    } catch (error) {
+      if (!(error instanceof FileError || error instanceof BoundaryError)) throw error;
+      problem = error.message;
+    }
+    if (wanted && latest?.revision !== wanted) {
+      const name = String(filePath);
+      const recorded = this.db.get<{ content: string }>('SELECT after AS content FROM file_changes WHERE run_id = ? AND path = ? AND rev_after = ? LIMIT 1', id, name, wanted)
+        ?? this.db.get<{ content: string }>('SELECT content FROM file_originals WHERE run_id = ? AND path = ? AND hash = ?', id, name, wanted);
+      if (recorded) return { path: name, content: recorded.content, revision: wanted, isLatest: false, latestExists: !!latest };
+    }
+    if (!latest) throw new InputError(problem);
+    return { path: latest.path, content: latest.content, revision: latest.revision, isLatest: true, latestExists: true };
   }
 
   change(id: string, changeId: number) {

@@ -266,7 +266,7 @@ export const teamBrain: Brain = (request) => {
       toolCalls: [
         ...mine.map(([path, content]) => ({ name: 'write_file', arguments: { path, content } })),
         { name: 'post_message', arguments: { body: `Wrote ${mine.map(([path]) => path).join(', ')}.`, files: mine.map(([path]) => path) } },
-        { name: 'finish_turn', arguments: { action: 'wait', note: 'My files are written.' } },
+        { name: 'finish_turn', arguments: { action: index === 0 ? 'continue' : 'wait', note: 'My files are written.' } },
       ],
     };
   }

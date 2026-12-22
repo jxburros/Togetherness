@@ -255,7 +255,7 @@ describe('no internet access for agents', () => {
     await runEnded(h, id);
     const allowedKeys = new Set(['model', 'messages', 'stream', 'stream_options', 'tools', 'tool_choice', 'max_tokens', 'max_completion_tokens', 'prompt_cache_key']);
     const ours = TOOL_SCHEMAS.map((tool) => tool.name).sort();
-    expect(ours).toEqual(['delete_file', 'edit_file', 'finish_turn', 'list_files', 'post_message', 'read_file', 'write_file']);
+    expect(ours).toEqual(['delete_file', 'edit_file', 'finish_turn', 'list_files', 'post_message', 'read_file', 'respond_to_post', 'write_file']);
     expect(h.fake.rawBodies.length).toBeGreaterThan(5);
     for (const raw of h.fake.rawBodies) {
       const body = JSON.parse(raw) as Record<string, any>;

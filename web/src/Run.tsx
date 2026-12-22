@@ -1,22 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api, clock, dateTime, money, timeOfDay, tokens, useAction, useLive } from './api';
 import { AgentIcon, FileBlock, Quilt, type Look, type QuiltData } from './Blocks';
+import { Board, type Post } from './Board';
 import { Diff } from './Diff';
+import { FileViewer } from './FileViewer';
 import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits';
+import { Markdown, type FileRef } from './Markdown';
 import { CapBar, type CapView } from './Providers';
-
-interface Post {
-  id: number;
-  authorId: string;
-  author: string;
-  kind: string;
-  threadId: number;
-  replyTo: number | null;
-  body: string;
-  mentions: string[];
-  files: string[];
-  at: number;
-}
 
 interface RunState {
   run: {
@@ -36,7 +26,7 @@ interface RunState {
     endedAt: number | null;
   };
   quilt: QuiltData;
-  agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean }>;
+  agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
   posts: Post[];
   activity: Array<{ id: number; at: number; agent: string | null; kind: string; summary: string }>;
   handoffs: Array<{ id: number; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ name: string; verdict: string; issue?: string }>; createdAt: number }>;
@@ -47,7 +37,7 @@ interface RunState {
 }
 
 const OUTCOMES: Record<string, string> = {
-  handoff: 'Finished with a reviewed handoff',
+  handoff: 'Finished: the team approved the handoff',
   idle: 'Ended idle',
   stopped: 'Stopped',
   limit: 'Ended at a limit',
@@ -58,6 +48,8 @@ const OUTCOMES: Record<string, string> = {
 export function Run({ runId }: { runId: string }) {
   const { data, error } = useLive<RunState>(`/runs/${runId}`, [`run:${runId}`, 'usage', 'runs']);
   const [openFile, setOpenFile] = useState<string | null>(null);
+  const [viewing, setViewing] = useState<FileRef | null>(null);
+  const view = useCallback((ref: FileRef) => setViewing(ref), []);
   if (error && !data) return <p className="error">{error}</p>;
   if (!data) return <p className="muted">Loading…</p>;
   const ended = data.run.status === 'ended';
@@ -67,14 +59,14 @@ export function Run({ runId }: { runId: string }) {
       <Controls state={data} />
       <Quilt quilt={data.quilt} agents={data.agents} />
       <Team state={data} />
-      {ended ? <Summary state={data} onOpenFile={setOpenFile} /> : null}
+      {ended ? <Summary state={data} onOpenFile={setOpenFile} onView={view} /> : null}
       <details className="directive" open={!ended && data.posts.length === 0}>
         <summary>Directive · <code>{data.run.folder}</code></summary>
-        <p className="pre">{data.run.directive}</p>
+        <div className="panel"><Markdown body={data.run.directive} /></div>
       </details>
       <div className="columns">
         <div className="col main">
-          <BoardPanel state={data} onOpenFile={setOpenFile} />
+          <Board runId={data.run.id} live={!ended} posts={data.posts} agents={data.agents} files={data.files} handoffs={data.handoffs} onOpen={view} />
         </div>
         <div className="col side">
           <FilesPanel state={data} open={openFile} onOpen={setOpenFile} />
@@ -82,6 +74,7 @@ export function Run({ runId }: { runId: string }) {
           <ActivityPanel state={data} />
         </div>
       </div>
+      {viewing ? <FileViewer key={`${viewing.path}:${viewing.start}:${viewing.revision}`} runId={data.run.id} target={viewing} onClose={() => setViewing(null)} /> : null}
     </section>
   );
 }
@@ -115,17 +108,19 @@ function Controls({ state }: { state: RunState }) {
             ? <p>{sewn} over {clock(elapsed)}. Started {dateTime(run.startedAt)}.</p>
             : <p>{run.status === 'paused' ? 'Stopped the clock at' : 'Running for'} {clock(elapsed)} of {run.limits.maxMinutes} minutes. {run.inFlight} call{run.inFlight === 1 ? '' : 's'} in flight, {run.queued} queued.</p>}
         </div>
-        {run.status !== 'ended' ? (
-          <div className="row wrap">
+        <div className="row wrap">
+          <a className="btn" href={`/api/runs/${run.id}/export`} download>Export</a>
+          {run.status !== 'ended' ? <>
             {run.status === 'running'
               ? <button className="btn" disabled={action.busy} onClick={() => post('pause')}>Pause</button>
               : <button className="btn primary" disabled={action.busy} onClick={() => post('resume')}>Resume</button>}
             <button className="btn" aria-expanded={editing} onClick={() => setEditing(!editing)}>{editing ? 'Close limits' : 'Limits'}</button>
             <button className="btn stopnow" disabled={action.busy} onClick={() => post('stop')}>Stop Now</button>
-          </div>
-        ) : null}
+          </> : null}
+        </div>
       </div>
       {run.reason ? <p className="reason">{run.reason}</p> : null}
+      {run.outcome === 'handoff' ? <p className="notice">The approval means the reviewers read the files. Agents cannot run code or open a browser, so nothing has been tried out yet.</p> : null}
       {run.status !== 'ended' && (editing || (run.status === 'paused' && atLimit)) ? (
         <div className="limits-editor">
           <div className="small muted">Any limit can be changed while the run is going; empty fields stay as they are. Changes apply from the next model call.</div>
@@ -149,7 +144,8 @@ function Controls({ state }: { state: RunState }) {
   );
 }
 
-function Summary({ state, onOpenFile }: { state: RunState; onOpenFile: (path: string) => void }) {
+function Summary({ state, onOpenFile, onView }: { state: RunState; onOpenFile: (path: string) => void; onView: (ref: FileRef) => void }) {
+  const paths = state.files.map((file) => file.path).join('\n');
   const handoff = state.handoffs[0];
   const earlier = state.handoffs.slice(1);
   return (
@@ -162,7 +158,7 @@ function Summary({ state, onOpenFile }: { state: RunState; onOpenFile: (path: st
             #{handoff.id} by {handoff.proposer} · <span className={`chip ${handoff.status}`}>{handoff.status === 'accepted' ? 'accepted' : handoff.status === 'objected' ? 'returned with objections' : 'review not finished'}</span>
             {handoff.reviews.length ? <> · {handoff.reviews.map((review) => `${review.name}: ${review.verdict === 'approve' ? 'approved' : review.verdict === 'object' ? 'objected' : 'did not review'}`).join(', ')}</> : null}
           </div>
-          <p className="pre handoff-text">{handoff.body}</p>
+          <div className="handoff-text"><Markdown body={handoff.body} files={paths} onOpen={onView} /></div>
         </>
       ) : <p className="muted">No handoff was proposed during this run.</p>}
       {earlier.length ? (
@@ -171,7 +167,7 @@ function Summary({ state, onOpenFile }: { state: RunState; onOpenFile: (path: st
           {earlier.map((entry) => (
             <div key={entry.id} className="panel">
               <div className="small muted">#{entry.id} by {entry.proposer} · {entry.status} · {entry.reviews.map((review) => `${review.name}: ${review.verdict}${review.issue ? ` (${review.issue})` : ''}`).join(', ')}</div>
-              <p className="pre">{entry.body}</p>
+              <Markdown body={entry.body} files={paths} onOpen={onView} />
             </div>
           ))}
         </details>
@@ -247,84 +243,6 @@ const RESULT: Record<string, string> = {
   error: 'failed.',
 };
 
-function BoardPanel({ state, onOpenFile }: { state: RunState; onOpenFile: (path: string) => void }) {
-  const [body, setBody] = useState('');
-  const [replyTo, setReplyTo] = useState<number | null>(null);
-  const [mentions, setMentions] = useState<string[]>([]);
-  const action = useAction();
-  const threads = useMemo(() => {
-    const map = new Map<number, Post[]>();
-    for (const post of state.posts) {
-      const list = map.get(post.threadId) ?? [];
-      list.push(post);
-      map.set(post.threadId, list);
-    }
-    return [...map.values()];
-  }, [state.posts]);
-  const agents = new Map(state.agents.map((agent) => [agent.id, agent]));
-  const changed = new Set(state.files.map((file) => file.path));
-  const send = () => action.run(async () => {
-    await api('POST', `/runs/${state.run.id}/posts`, { body, replyTo: replyTo ?? undefined, mentions });
-    setBody('');
-    setReplyTo(null);
-    setMentions([]);
-  });
-
-  return (
-    <div className="board">
-      <h2>Message board</h2>
-      {threads.length === 0 ? <p className="muted">No posts yet.</p> : null}
-      {threads.map((thread) => (
-        <div className="thread" key={thread[0]!.threadId}>
-          {thread.map((post, index) => (
-            <div key={post.id} className={`post ${index ? 'reply' : ''} ${post.kind === 'system' ? 'system' : ''} ${post.authorId === 'user' ? 'user' : ''}`}>
-              {agents.has(post.authorId) ? <AgentIcon agent={agents.get(post.authorId)!} size={index ? 36 : 40} /> : null}
-              <div>
-                <div className="post-head">
-                  <strong>{post.authorId === 'user' ? 'You' : post.author}</strong>
-                  <span className="muted small">
-                    {post.mentions.length ? `to ${post.mentions.join(', ')}, ` : ''}#{post.id}{post.replyTo ? `, reply to #${post.replyTo}` : ''}, {timeOfDay(post.at)}
-                  </span>
-                  {state.run.status !== 'ended' ? <button className="btn link small" onClick={() => setReplyTo(post.id)}>Reply</button> : null}
-                </div>
-                <div className="pre">{post.body}</div>
-                {post.files.length ? (
-                  <div className="row wrap">
-                    {post.files.map((file) => (changed.has(file)
-                      ? <button key={file} className="btn chipbtn" onClick={() => onOpenFile(file)}>{file}</button>
-                      : <span key={file} className="chip">{file}</span>))}
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          ))}
-        </div>
-      ))}
-      {state.run.status !== 'ended' ? (
-        <div className="composer">
-          <label htmlFor="composer">Post to the team</label>
-          <div className="small muted">
-            {replyTo ? <>Replying to #{replyTo} <button className="btn link small" onClick={() => setReplyTo(null)}>cancel</button>. </> : null}With nobody ticked, every agent is notified.
-          </div>
-          <textarea id="composer" rows={3} value={body} placeholder="Redirect the team, answer a question, or add context." onChange={(event) => setBody(event.target.value)} />
-          <div className="row between wrap">
-            <div className="row wrap">
-              {state.agents.map((agent) => (
-                <label key={agent.id} className="check small">
-                  <input type="checkbox" checked={mentions.includes(agent.name)} onChange={(event) => setMentions(event.target.checked ? [...mentions, agent.name] : mentions.filter((name) => name !== agent.name))} />
-                  {agent.name}
-                </label>
-              ))}
-            </div>
-            <button className="btn primary" disabled={!body.trim() || action.busy} onClick={send}>Post to {mentions.length ? mentions.join(', ') : 'everyone'}</button>
-          </div>
-          {action.error ? <p className="error">{action.error}</p> : null}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 const STATES: Record<string, string> = { ready: 'Ready', working: 'Working', waiting: 'Waiting', blocked: 'Blocked' };
 
 function Team({ state }: { state: RunState }) {
@@ -339,7 +257,7 @@ function Team({ state }: { state: RunState }) {
             <div>
               <div className="agent-name">{agent.name}</div>
               <div className={agent.state === 'blocked' ? 'error' : ''}>
-                {what}{agent.reviewing && live ? ', reviewing' : ''}{agent.unread ? `, ${agent.unread} unread` : ''}, {agent.calls} call{agent.calls === 1 ? '' : 's'}
+                {what}{live && agent.turnMs !== null && agent.turnMs >= 60_000 ? `, ${clock(agent.turnMs)} into this turn` : ''}{agent.reviewing && live ? ', reviewing' : ''}{agent.unread ? `, ${agent.unread} unread` : ''}, {agent.calls} call{agent.calls === 1 ? '' : 's'}
               </div>
               <div className="small muted">{agent.connectionName} · {agent.model} · {agent.turns} turn{agent.turns === 1 ? '' : 's'}</div>
               {agent.detail ? <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>{agent.detail}</div> : null}
@@ -372,7 +290,7 @@ function UsagePanel({ state }: { state: RunState }) {
               <table className="table small tight">
                 <tbody>
                   <tr><th>This run, app tally {usage.app.estimated ? <span className="chip est">estimated</span> : null}</th><td>{money(usage.app.cost, connection.currency)}</td><td className="muted">{tokens(usage.app.input)} in · {tokens(usage.app.output)} out</td></tr>
-                  <tr><th>This run, provider-reported</th><td>{money(usage.provider.cost, connection.currency)}</td><td className="muted">{tokens(usage.provider.input)} in · {tokens(usage.provider.output)} out · {usage.provider.requestsReported}/{usage.requests} reported</td></tr>
+                  <tr><th>This run, provider-reported</th><td>{money(usage.provider.cost, connection.currency)}</td><td className="muted">{tokens(usage.provider.input)} in ({tokens(usage.provider.cached)} cached) · {tokens(usage.provider.output)} out · {usage.provider.requestsReported}/{usage.requests} reported</td></tr>
                 </tbody>
               </table>
             ) : <div className="small muted">No requests yet.</div>}

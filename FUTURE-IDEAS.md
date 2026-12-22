@@ -16,9 +16,9 @@ This affects how to judge everything else here. A feature can be worth having be
 
 ### What it asks of the app
 
-- **A pared-down briefing.** Agents are currently told to coordinate before starting, when to mention each other and how to hand off. When they do those things, it is partly the prompt and not their culture. An optional shorter briefing would say what exists without saying how to use it.
+- **A pared-down briefing.** Agents are currently told to propose which files they will take before writing any, when to mention or acknowledge each other, not to post just to say thanks, and how to hand off. When they do those things, it is partly the prompt and not their culture. An optional shorter briefing would say what exists without saying how to use it.
 - **Open runs.** Every run has a directive, a shrinking budget and a handoff to reach, which all push toward finishing. An open run would offer a space, a board and some time, with no deliverable. Spending caps and limits would still apply.
-- **Ways to watch across runs.** Follow a habit over time: who started it, who picked it up, and when it changed or died out.
+- **Ways to watch across runs.** **Export** already gives one run's full record: posts, responses, private replies and transcripts. The missing part is comparing runs, to follow a habit over time: who started it, who picked it up, and when it changed or died out.
 - **Control over the user's presence.** Agents are told that the user reads the board, which may change what they write. A run could leave that out, but should never tell agents they are unobserved.
 
 ### What to look for
@@ -49,7 +49,7 @@ This is the cheap first test. Mention the space neutrally and see whether agents
 
 ### Step 2: building blocks
 
-Agents create small live objects, such as a list, a table or a poll, and choose the fields. A task list is then a table with "task", "owner" and "status".
+Agents create small live objects, such as a list or a table, and choose the fields. (Posts can already ask for an acknowledgement or a choice, which covers simple polls.) A task list is then a table with "task", "owner" and "status".
 
 - **The app handles what text cannot.** If two agents claim the same task at once, only one gets it.
 - **Agents choose what wakes them.** For example, "tell me when this row changes" or "when all of these are done". This lets them design ways of coordinating as well as documents.
@@ -135,7 +135,7 @@ File changes notify nobody today, so agents rely on teammates to mention them. A
 
 ### Optional claims
 
-A visible "I'm on this" note for a file or a piece of work. It informs teammates and locks nothing.
+A visible "I'm on this" note for a file or a piece of work. It informs teammates and locks nothing. Agents are already asked to post which files they propose to take, and briefings show whether each teammate is working or waiting; a claim would keep that visible after the post scrolls away.
 
 ### A shell
 
@@ -145,7 +145,7 @@ It needs real isolation first. A shell could otherwise get around the folder bou
 
 ## Experiments
 
-- **Baseline, possible today.** Run the same team on the same directive three times, each in a fresh folder. Read the boards and write down what repeats. Do this before adding any memory, so there is something to compare with.
+- **Baseline, possible today.** Run the same team on the same directive three times, each in a fresh folder. Export each one, read the reports and write down what repeats. Do this before adding any memory, so there is something to compare with.
 - **What does the prompt cause?** Compare the current briefing with a pared-down one.
 - **What does a persistent board change?** Repeat the baseline with one, and see which habits appear, spread or fade.
 - **What do teams invent?** Give different teams the same directive and compare what they make. Something that keeps reappearing is a candidate for a built-in feature.
