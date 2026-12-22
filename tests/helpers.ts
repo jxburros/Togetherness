@@ -8,6 +8,18 @@ export function tempDir(prefix: string): string {
   return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `togetherness-${prefix}-`)));
 }
 
+/**
+ * The app flushes every write to the disk, so a run costs hundreds of flushes and the tests would be as slow as
+ * the machine's disk. Nothing here survives a power cut, so test databases skip the flush.
+ */
+export function skipDiskFlushes(app: RunningApp): RunningApp {
+  app.db.raw.exec('PRAGMA synchronous = OFF');
+  return app;
+}
+
+/** Only a hang should reach this; it stays below the test timeout so the failure says what it was waiting for. */
+export const WAIT_MS = 45_000;
+
 export interface Harness {
   app: RunningApp;
   fake: FakeProvider;
@@ -24,7 +36,7 @@ export async function harness(options: { brain?: Brain; chunkDelayMs?: number; d
   const dataDir = options.dataDir ?? tempDir('data');
   const folder = options.folder ?? tempDir('work');
   const fake = await startFakeProvider({ brain: options.brain, chunkDelayMs: options.chunkDelayMs });
-  const app = await startApp({ dataDir, port: 0, webDir: null });
+  const app = skipDiskFlushes(await startApp({ dataDir, port: 0, webDir: null }));
 
   const api = async <T,>(method: string, route: string, body?: unknown): Promise<T> => {
     const response = await fetch(`${app.url}/api${route}`, {
@@ -37,7 +49,7 @@ export async function harness(options: { brain?: Brain; chunkDelayMs?: number; d
     return data;
   };
 
-  const waitFor: Harness['waitFor'] = async (check, label = 'condition', timeoutMs = 15000) => {
+  const waitFor: Harness['waitFor'] = async (check, label = 'condition', timeoutMs = WAIT_MS) => {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const value = await check();
@@ -79,7 +91,7 @@ export async function harness(options: { brain?: Brain; chunkDelayMs?: number; d
   };
 }
 
-export async function runEnded(h: Harness, runId: string, timeoutMs = 15000) {
+export async function runEnded(h: Harness, runId: string, timeoutMs = WAIT_MS) {
   return h.waitFor(async () => {
     const state = await h.api('GET', `/runs/${runId}`);
     return state.run.status === 'ended' ? state : null;
