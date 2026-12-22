@@ -5,6 +5,7 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { Db, newId } from './db.js';
 import { EventHub } from './events.js';
+import { FolderDialog } from './folder-dialog.js';
 import { nextLook, prunePictures, readPicture, savePicture } from './pictures.js';
 import { ensureDataDir, resolveDataDir } from './paths.js';
 import { InputError, presets, Providers } from './providers.js';
@@ -29,6 +30,8 @@ export interface AppOptions {
   quit?: () => void;
   /** The browser agents see pages in. Left out, one is looked for; null means none. */
   browser?: string | null;
+  /** Opens the system's folder window; tests bring their own. */
+  folderDialog?: FolderDialog;
   /** It runs without a window of its own. */
   background?: boolean;
 }
@@ -119,6 +122,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   app.use(localOnly(options.devOrigins ?? ['http://127.0.0.1:5173', 'http://localhost:5173']));
   app.use(express.json({ limit: '2mb' }));
   const api = express.Router();
+  let latest: Response | null = null;
 
   api.get('/events', (_req, res) => hub.attach(res));
   api.get('/meta', wrap(() => ({
@@ -258,6 +262,14 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
 
   // ---- folder picker ----
+  const folderDialog = options.folderDialog ?? new FolderDialog();
+  api.post('/fs/pick', wrap((req, res) => {
+    // Leaving the page closes the window; nobody is waiting for its answer.
+    res.on('close', () => { if (!res.writableFinished && latest === res) folderDialog.close(); });
+    latest = res;
+    return folderDialog.pick(req.body?.start);
+  }));
+  // The page's own list, for when there is no window to open.
   api.get('/fs', wrap((req) => {
     const wanted = typeof req.query.path === 'string' && req.query.path.trim() ? req.query.path.trim() : os.homedir();
     if (!path.isAbsolute(wanted)) throw new InputError('Enter an absolute path.');
@@ -265,7 +277,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     try { real = fs.realpathSync.native(wanted); } catch { throw new InputError('That folder does not exist.'); }
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(real, { withFileTypes: true }); } catch { throw new InputError('That folder cannot be read.'); }
-    const dirs = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('$')).map((entry) => entry.name).sort((a, b) => a.localeCompare(b));
+    const dirs = entries.filter((entry) => entry.isDirectory() && !/^[$.]/.test(entry.name)).map((entry) => entry.name).sort((a, b) => a.localeCompare(b));
     const parent = path.dirname(real);
     const drives = process.platform === 'win32'
       ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((letter) => `${letter}:\\`).filter((drive) => fs.existsSync(drive))
@@ -356,6 +368,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     recovered,
     async close() {
       updater.close();
+      folderDialog.close();
       runs.activeRun()?.stop();
       hub.close();
       server.closeAllConnections();

@@ -202,7 +202,12 @@ td:first-child > .btn.link { padding-left: 0; }
 .capbar .mark { position: absolute; top: -4px; bottom: -4px; width: 3px; background: var(--text); }
 .capbar .mark.stop { background: var(--stop); }
 
-.picker, .dirs { display: flex; flex-wrap: wrap; gap: .35rem; margin: .6rem 0; max-height: 14rem; overflow: auto; }
+ul.dirs { list-style: none; margin: .6rem 0; padding: 0; max-height: 18rem; overflow: auto; background: var(--bg); border: 1px solid var(--rule); }
+.dirs li + li { border-top: 1px solid var(--rule); }
+.dirs li.muted { padding: .5rem .8rem; }
+.dirs button { font: inherit; color: inherit; display: block; width: 100%; padding: .5rem .8rem; text-align: left; background: none; border: 0; cursor: pointer; overflow-wrap: anywhere; }
+.dirs button:hover { background: var(--empty); }
+.dirs button:focus-visible { outline: 3px solid var(--cut-2); outline-offset: -3px; }
 .browser { padding: .9rem 1rem; margin: .5rem 0; background: var(--empty); }
 
 /* Agent icons: a quilt block, or a picture edged with the agent's cloth. */

@@ -47,7 +47,7 @@ Then open the address it prints, normally http://127.0.0.1:47317. If that port i
 
 1. **Providers**: add a connection for each account you want to use, paste its API key and save. The connection opens on its models: search the provider's list and add the ones you want. **Test connection** checks the key. Models in the bundled rate catalog get their rates filled in; any other managed model needs an input and output rate before it can run. Set the two caps.
 2. **Agents**: create three agents. Each is a name, a model, and one free-form instructions field.
-3. **New Run**: enter the directive, tick the agents, choose an empty folder, and press **Start**.
+3. **New Run**: enter the directive, tick the agents, choose an empty folder (**Browse…** opens your system's own folder window), and press **Start**.
 
 ### Try it without an API key
 
@@ -247,6 +247,7 @@ npm run smoke
 - OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) ran about three and a half times too high in the real run; it now allows for cached input, which has not been compared with real usage yet.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
 - Rates that are tiered by prompt size are stored at the lower tier.
+- The Windows folder window is prepared but never shown in the automated tests.
 - Updating has only been tested automatically against a stand-in for GitHub.
 - Agents cannot run what they build, apart from looking at web pages, so their handoff checks are mostly read-throughs.
 - Looking at pages has been tested with Chromium on Linux and scripted agents, not yet with Edge on Windows outside automated tests, or with real models.

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AgentView } from './Agents';
 import { api, money, useAction, useLive } from './api';
 import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
@@ -35,6 +35,22 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
   const [editDefaults, setEditDefaults] = useState<Record<string, string>>({});
   const action = useAction();
   const defaultsAction = useAction();
+  const picking = useAction();
+  /** Counts the folder windows opened, so that one replaced by a second press of Browse is ignored. */
+  const asked = useRef(0);
+  const [asking, setAsking] = useState(false);
+  const browse = () => picking.run(async () => {
+    const mine = asked.current += 1;
+    setAsking(true);
+    try {
+      const picked = await api<{ path?: string; unavailable?: true }>('POST', '/fs/pick', { start: folder });
+      if (mine !== asked.current) return;
+      if (picked.path) setFolder(picked.path);
+      setBrowsing(!!picked.unavailable);
+    } finally {
+      if (mine === asked.current) setAsking(false);
+    }
+  });
 
   useEffect(() => {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering }));
@@ -120,9 +136,11 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
         <h3>Working folder</h3>
         <div className="row">
           <input className="grow" value={folder} placeholder="Absolute path to the folder the agents will work in" onChange={(event) => setFolder(event.target.value)} />
-          <button className="btn" onClick={() => setBrowsing(!browsing)}>{browsing ? 'Close' : 'Browse…'}</button>
+          <button className="btn" onClick={browse}>Browse…</button>
         </div>
-        {browsing ? <FolderBrowser start={folder} onPick={(path) => { setFolder(path); setBrowsing(false); }} /> : null}
+        {asking ? <p className="small" role="status">Choose a folder in the window that opened. If you do not see it, look behind this one or press Browse again.</p> : null}
+        {picking.error ? <p className="error">{picking.error}</p> : null}
+        {browsing ? <FolderBrowser start={folder} onPick={(path) => { setFolder(path); setBrowsing(false); }} onClose={() => setBrowsing(false)} /> : null}
         <p className="small muted">Agents can only list, read and write text files inside this folder. Links that lead out of it, <code>.git</code> and <code>.env</code> files are off limits to them.</p>
 
         {meta.data ? <p className="small muted">{meta.data.browser ? `Agents can also look at web pages in the folder. ${meta.data.browser} shows them, hidden and without internet.` : 'Agents cannot see web pages they make, because no Edge or Chrome was found on this computer.'}</p> : null}
@@ -172,7 +190,8 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
   );
 }
 
-function FolderBrowser({ start, onPick }: { start: string; onPick: (path: string) => void }) {
+/** Stands in for the system's folder window on a computer that cannot show one. */
+function FolderBrowser({ start, onPick, onClose }: { start: string; onPick: (path: string) => void; onClose: () => void }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [name, setName] = useState('');
   const action = useAction();
@@ -191,16 +210,24 @@ function FolderBrowser({ start, onPick }: { start: string; onPick: (path: string
     <div className="browser">
       <div className="row between">
         <code>{listing.path}</code>
-        <button className="btn primary" onClick={() => onPick(listing.path)}>Use this folder</button>
+        <div className="row">
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn primary" onClick={() => onPick(listing.path)}>Use this folder</button>
+        </div>
       </div>
-      <div className="small muted">{listing.dirs.length} folder{listing.dirs.length === 1 ? '' : 's'}, {listing.files} file{listing.files === 1 ? '' : 's'} here</div>
+      {listing.drives.length > 1 ? (
+        <label className="row">Drive
+          <select value={listing.drives.find((drive) => listing.path.toLowerCase().startsWith(drive.toLowerCase())) ?? ''} onChange={(event) => void open(event.target.value)}>
+            {listing.drives.map((drive) => <option key={drive} value={drive}>{drive}</option>)}
+          </select>
+        </label>
+      ) : null}
       {action.error ? <p className="error">{action.error}</p> : null}
-      <div className="dirs">
-        {listing.drives.map((drive) => <button key={drive} className="btn chipbtn" onClick={() => open(drive)}>{drive}</button>)}
-        <button className="btn chipbtn" onClick={() => open(listing.home)}>Home</button>
-        {listing.parent ? <button className="btn chipbtn" onClick={() => open(listing.parent!)}>↑ Up</button> : null}
-        {listing.dirs.map((dir) => <button key={dir} className="btn chipbtn dir" onClick={() => open(join(dir))}>{dir}</button>)}
-      </div>
+      <ul className="dirs">
+        {listing.parent ? <li><button onClick={() => open(listing.parent!)}>↑ Up one folder</button></li> : null}
+        {listing.dirs.map((dir) => <li key={dir}><button onClick={() => open(join(dir))}>{dir}</button></li>)}
+        {listing.dirs.length === 0 ? <li className="muted">No folders in here.</li> : null}
+      </ul>
       <div className="row">
         <input value={name} placeholder="New folder name" onChange={(event) => setName(event.target.value)} />
         <button className="btn" disabled={!name.trim()} onClick={() => action.run(async () => { const made = await api<{ path: string }>('POST', '/fs/mkdir', { path: listing.path, name }); setName(''); await open(made.path); })}>Create folder</button>
