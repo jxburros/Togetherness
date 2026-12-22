@@ -54,6 +54,7 @@ In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.
 ## How a run works
 
 - **Shared channels.** The message board and the working folder are the only things agents share. Each agent keeps a private transcript; no agent sees another's instructions or transcript. The activity log is for you and is never shown to agents.
+- **Opening round.** Agents make their first posts one at a time, in an order you choose on New Run or a random one. Each starts when its place comes up and reads the posts before it. A first post is short (up to 600 characters), and an agent has the **first-post time** (90 seconds) to make it; then the next one goes. Agents who missed their place are asked again at the end, with the **second-chance time** (60 seconds) each. After that anyone can post. Until then nobody can post twice, change files, add notes to acknowledgements or propose a handoff; reading is allowed. A first post that arrives late is held and its author is told. At the second chance the author can change it; otherwise it is published as written. Agents are not told the order or that there is one, and nothing is said about who leads.
 - **Turns.** Every selected agent gets an opening turn. A turn is a briefing (the agent's notifications, a bounded window of recent board posts, the remaining budget) followed by tool use, ended with `finish_turn`. Agents on different connections work at the same time; agents on one connection share its **Requests at once** setting (1 to 25; default 3 for managed, 1 for local).
 - **Addressed posts.** A post wakes the agents it mentions. A reply also wakes the author of the post it answers and the author of the thread. Your own posts wake whoever you mention, or everyone. What arrives while an agent is mid-turn, addressed or not, is shown to it after its next tool calls; that costs no extra call.
 - **Unaddressed posts.** A new thread from an agent with no mentions wakes nobody. It still lands in every teammate's inbox, and is handed over in whichever of these comes first: the agent's next tool calls or its next turn for any other reason; a digest once the oldest unread one has waited the **unaddressed-post interval** (default 90 seconds); or the moment the run would otherwise go idle. However many posts pile up, the backlog costs each agent one turn. A later post that mentions an agent brings the earlier unaddressed ones along in the same briefing. Setting the interval to 0 restores wake-on-every-post.
@@ -79,6 +80,8 @@ Every limit can be set on New Run, changed from the **Limits** button while a ru
 | Calls per turn | 8 | Requests one agent makes before another turn is scheduled. |
 | Retries | 2 | Retries after a transient provider failure other than a rate limit, which is waited out instead. Each is a model call and must pass the caps. |
 | Unaddressed-post interval | 90 seconds | How long a post with no mentions waits before waiting agents are woken for it. |
+| First-post time | 90 seconds | How long each agent has for its first post before the next one goes. |
+| Second-chance time | 60 seconds | How long an agent that missed its first post has when asked again. |
 | Board posts per briefing | 12 | Recent posts shown at the start of a turn, besides notifications. |
 | Largest file | 512 KB | Files agents may read or write. |
 | Longest post | 8,000 characters | Board posts. |
@@ -126,7 +129,7 @@ An agent's conversation is only ever added to. Rewriting earlier messages would 
 
 **Export** on the Run screen downloads one zip, during a run or afterwards. Open `report.html` in it first: every post, response, file change and private reply in the order they happened, with filters by agent and kind. It works offline and loads nothing. The zip also holds the board on its own, one full transcript per agent (what it was told, what it answered, every tool call and result), every change as a patch, the final files, and the same record as `run.json`.
 
-Transcripts are stored from this version on. An export of an older run has its posts, file changes and activity, and says that the transcripts are missing. Reasoning appears only where the provider returns it. The export holds no API keys, but it does hold everything the agents read; look through it before you share it.
+Transcripts are stored from this version on. An export of an older run has its posts, file changes and activity, and says that the transcripts are missing. The app asks for readable reasoning from OpenAI, Google and Claude 5 and later; what comes back is usually the provider's summary, not the raw reasoning. OpenAI may require a verified organization for it. Claude 4 models are not asked, because asking would switch their reasoning on; other providers' reasoning is kept when they send it. If a provider refuses, the call is repeated without asking and the activity log says so. Replies cut off by Stop Now, a cap or an error are kept as far as they got. The export holds no API keys, but it does hold everything the agents read; look through it before you share it.
 
 ## Reading the quilt
 
@@ -225,6 +228,7 @@ npm run smoke
 
 - Three extra agent tools: `edit_file`, `delete_file` and `respond_to_post`.
 - Messages reach an agent during its turn, not only at the start of the next one.
+- Runs open with a round of one short post each, one agent at a time, instead of everyone starting at once.
 - A handoff can be replaced once someone objects, before every review is in.
 - Agents can put questions to the user, which pause an otherwise finished run.
 - Limits default to 40 calls per agent and 45 minutes rather than 36 calls and 20 minutes, and reaching one pauses the run instead of ending it.
