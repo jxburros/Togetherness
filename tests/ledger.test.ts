@@ -1,9 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Db } from '../server/db.js';
 import { EventHub } from '../server/events.js';
 import { Providers } from '../server/providers.js';
 import { bundledCatalog, findRate } from '../server/rates.js';
 import { Ledger } from '../server/usage.js';
+import { tempDir } from './helpers.js';
 
 let db: Db;
 let ledger: Ledger;
@@ -132,5 +135,84 @@ describe('rate catalog', () => {
     providers.saveModel(anthropic, 'claude-sonnet-5-6', {});
     const model = providers.view(providers.row(anthropic)!).models[0]!;
     expect(model).toMatchObject({ inputRate: 2, outputRate: 10, rateSource: 'catalog', runnable: true });
+  });
+});
+
+describe('live estimate for hidden reasoning', () => {
+  const ask = (extra: Record<string, unknown> = {}) => ledger.begin({ connectionId: conn, runId: 'r', agentId: 'a', model: 'm', inputTokens: 10_000, forecast: { maxOutput: 50_000 }, ...extra });
+  const app = () => ledger.connectionUsage(conn).current!.app;
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => {
+    ledger.close();
+    vi.useRealTimers();
+  });
+
+  it('climbs while nothing is streamed, learns the pace, and gives way to the reported figure', () => {
+    const first = ask();
+    vi.advanceTimersByTime(5000);
+    expect(app().output).toBe(0); // not accepted yet, so nothing is being generated
+    ledger.accepted(first);
+    vi.advanceTimersByTime(5000);
+    expect(app().output).toBe(600); // 60 a second since it was sent
+    expect(ledger.tally(conn)).toBeCloseTo((10_000 * 10 + 600 * 20) / 1e6);
+    ledger.reconcile(first, { inputTokens: 10_000, outputTokens: 2_000, cachedInputTokens: 8_000, estimated: false });
+    ledger.finish(first, 'done');
+    const settled = (2_000 * 10 + 8_000 * 1 + 2_000 * 20) / 1e6;
+    expect(ledger.tally(conn)).toBeCloseTo(settled);
+
+    // 2,000 tokens in 10 seconds: 200 a second from now on, with 80% of the input cached.
+    const second = ask();
+    ledger.accepted(second);
+    expect(ledger.tally(conn) - settled).toBeCloseTo((2_000 * 10 + 8_000 * 1) / 1e6);
+    vi.advanceTimersByTime(3000);
+    expect(ledger.tally(conn) - settled).toBeCloseTo((2_000 * 10 + 8_000 * 1 + 600 * 20) / 1e6);
+    // Never past what the model may produce.
+    vi.advanceTimersByTime(20 * 60_000);
+    expect(app().output).toBe(600 + 50_000);
+  });
+
+  it('follows the visible output when there is more of it, and keeps the estimate of a canceled request', () => {
+    const id = ask();
+    ledger.accepted(id);
+    ledger.addOutput(id, 'x'.repeat(4_000));
+    vi.advanceTimersByTime(1000);
+    expect(app().output).toBe(1_000);
+    vi.advanceTimersByTime(29_000);
+    ledger.finish(id, 'canceled');
+    expect(app().output).toBe(1_800);
+  });
+
+  it('charges nothing for a refused request and leaves other providers to their visible count', () => {
+    ledger.finish(ask(), 'error', 'HTTP 429', true);
+    expect(ledger.tally(conn)).toBe(0);
+    const other = ask({ forecast: undefined });
+    ledger.accepted(other);
+    vi.advanceTimersByTime(30_000);
+    expect(app().output).toBe(0);
+  });
+});
+
+describe('output limit', () => {
+  it('defaults to 50,000 and moves models left at the old default once', () => {
+    const file = path.join(tempDir('db'), 'app.sqlite');
+    const limit = (from: Db) => from.get<{ max_output_tokens: number }>("SELECT max_output_tokens FROM models WHERE model = 'm'")!.max_output_tokens;
+    let store = new Db(file);
+    const hub = new EventHub();
+    const own = new Providers(store, new Ledger(store, hub), hub);
+    const id = own.create({ name: 'T', provider: 'openai', capNoMore: 1, capStop: 2 }).id;
+    own.saveModel(id, 'm', {});
+    expect(limit(store)).toBe(50_000);
+    own.saveModel(id, 'm', { maxOutputTokens: 16_000 });
+    store.raw.exec('PRAGMA user_version = 0; ALTER TABLE requests DROP COLUMN app_cached'); // as an earlier build left it
+    store.close();
+    store = new Db(file);
+    expect(limit(store)).toBe(50_000);
+    store.run('UPDATE models SET max_output_tokens = 16000');
+    store.close();
+    store = new Db(file);
+    expect(limit(store)).toBe(16_000);
+    store.close();
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
   });
 });

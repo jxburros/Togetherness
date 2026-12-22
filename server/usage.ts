@@ -19,6 +19,8 @@ interface RequestRow {
   status: string;
   app_input: number;
   app_output: number;
+  /** Part of app_input expected to be billed at the cached rate. */
+  app_cached: number;
   app_estimated: number;
   prov_input: number | null;
   prov_output: number | null;
@@ -35,15 +37,24 @@ interface LiveRequest {
   connectionId: string;
   cycleId: string;
   outputChars: number;
+  startedAt: number;
+  /** Set when output is generated out of sight: expected tokens per millisecond, and the most there can be. */
+  forecast: { pace: number; max: number } | null;
+  accepted: boolean;
   row: RequestRow;
   dirty: boolean;
 }
 
 const PER_MILLION = 1_000_000;
+/** Tokens per second assumed for a model that has not completed a request yet. A guess; the first report replaces it. */
+const FIRST_PACE = 60;
+/** How many recent requests a model's pace is taken from. */
+const PACE_SAMPLE = 20;
+const FORECAST_TICK_MS = 1000;
 
 /** Cost of the app's own count for a request, at the rates snapshotted when it was dispatched. */
-export function appCost(row: Pick<RequestRow, 'app_input' | 'app_output' | 'rate_input' | 'rate_output'>): number {
-  return (row.app_input * row.rate_input + row.app_output * row.rate_output) / PER_MILLION;
+export function appCost(row: Pick<RequestRow, 'app_input' | 'app_output' | 'app_cached' | 'rate_input' | 'rate_output' | 'rate_cached'>): number {
+  return ((row.app_input - row.app_cached) * row.rate_input + row.app_cached * (row.rate_cached ?? row.rate_input) + row.app_output * row.rate_output) / PER_MILLION;
 }
 
 /** Cost of the provider-reported usage for a request, or null when the provider has not reported it. */
@@ -100,6 +111,7 @@ export class Ledger {
   private settled = new Map<string, number>();
   private listeners = new Set<(connectionId: string) => void>();
   private flushTimer: NodeJS.Timeout | undefined;
+  private forecastTimer: NodeJS.Timeout | undefined;
 
   constructor(private db: Db, private hub: EventHub) {
     // A request still marked in flight at startup belonged to a process that
@@ -137,12 +149,19 @@ export class Ledger {
     return null;
   }
 
-  begin(info: { connectionId: string; runId?: string; agentId?: string; agentName?: string; model: string; attempt?: number; inputTokens: number }): string {
+  /**
+   * `forecast` is for providers that reason without streaming it. The app count
+   * then follows a forecast learned from what the provider reported for earlier
+   * requests, instead of only what could be seen, until this one is reported.
+   */
+  begin(info: { connectionId: string; runId?: string; agentId?: string; agentName?: string; model: string; attempt?: number; inputTokens: number; forecast?: { maxOutput: number | null } }): string {
     const conn = this.db.get<{ cycle_id: string }>('SELECT cycle_id FROM connections WHERE id = ?', info.connectionId);
     if (!conn) throw new Error('Unknown connection');
     const rates = this.ratesFor(info.connectionId, info.model);
     if (!rates) throw new Error(`No rate is set for ${info.model}.`);
     const id = newId('req');
+    const now = Date.now();
+    const appInput = Math.max(0, Math.round(info.inputTokens));
     const row: RequestRow = {
       id,
       connection_id: info.connectionId,
@@ -150,8 +169,9 @@ export class Ledger {
       run_id: info.runId ?? null,
       model: info.model,
       status: 'in_flight',
-      app_input: Math.max(0, Math.round(info.inputTokens)),
+      app_input: appInput,
       app_output: 0,
+      app_cached: info.forecast ? Math.round(appInput * this.cachedShare(info)) : 0,
       app_estimated: 1,
       prov_input: null,
       prov_output: null,
@@ -163,15 +183,69 @@ export class Ledger {
       rate_cache_write: rates.cacheWrite,
     };
     this.db.run(
-      `INSERT INTO requests (id, connection_id, cycle_id, run_id, agent_id, agent_name, model, attempt, status, started_at, app_input, app_output, app_estimated,
+      `INSERT INTO requests (id, connection_id, cycle_id, run_id, agent_id, agent_name, model, attempt, status, started_at, app_input, app_cached, app_output, app_estimated,
         rate_input, rate_output, rate_cached, rate_cache_write, currency)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, 0, 1, ?, ?, ?, ?, ?)`,
-      id, row.connection_id, row.cycle_id, row.run_id, info.agentId ?? null, info.agentName ?? null, info.model, info.attempt ?? 1, Date.now(), row.app_input,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, ?, 0, 1, ?, ?, ?, ?, ?)`,
+      id, row.connection_id, row.cycle_id, row.run_id, info.agentId ?? null, info.agentName ?? null, info.model, info.attempt ?? 1, now, row.app_input, row.app_cached,
       rates.input, rates.output, rates.cached, rates.cacheWrite, rates.currency,
     );
-    this.live.set(id, { id, connectionId: row.connection_id, cycleId: row.cycle_id, outputChars: 0, row, dirty: false });
+    this.live.set(id, { id, connectionId: row.connection_id, cycleId: row.cycle_id, outputChars: 0, startedAt: now, accepted: false, row, dirty: false,
+      forecast: info.forecast ? { pace: this.pace(info.connectionId, info.model), max: info.forecast.maxOutput ?? Infinity } : null });
     this.changed(row.connection_id);
     return id;
+  }
+
+  /** Output tokens per millisecond this model has been producing on this connection, hidden reasoning included. */
+  private pace(connectionId: string, model: string): number {
+    const seen = this.db.get<{ tokens: number | null; ms: number | null }>(
+      `SELECT SUM(prov_output) AS tokens, SUM(finished_at - started_at) AS ms FROM (
+         SELECT prov_output, started_at, finished_at FROM requests
+         WHERE connection_id = ? AND model = ? AND status = 'done' AND prov_output > 0 AND finished_at > started_at
+         ORDER BY rowid DESC LIMIT ?)`, connectionId, model, PACE_SAMPLE,
+    );
+    return seen?.tokens && seen.ms ? seen.tokens / seen.ms : FIRST_PACE / 1000;
+  }
+
+  /**
+   * How much of this agent's previous request the provider served from cache.
+   * Each request repeats the one before it, so the next does about as well.
+   */
+  private cachedShare(info: { connectionId: string; runId?: string; agentId?: string; model: string }): number {
+    if (!info.runId || !info.agentId) return 0;
+    const last = this.db.get<{ prov_input: number; prov_cached: number | null }>(
+      'SELECT prov_input, prov_cached FROM requests WHERE run_id = ? AND agent_id = ? AND connection_id = ? AND model = ? AND prov_input > 0 ORDER BY rowid DESC LIMIT 1',
+      info.runId, info.agentId, info.connectionId, info.model,
+    );
+    return last ? Math.min(1, (last.prov_cached ?? 0) / last.prov_input) : 0;
+  }
+
+  /** The provider took the request, so its output is being generated even if none of it can be seen yet. */
+  accepted(id: string): void {
+    const live = this.live.get(id);
+    if (!live?.forecast) return;
+    live.accepted = true;
+    if (this.forecastTimer) return;
+    this.forecastTimer = setInterval(() => {
+      const waiting = [...this.live.values()].filter((entry) => entry.accepted);
+      if (waiting.length === 0) {
+        clearInterval(this.forecastTimer);
+        this.forecastTimer = undefined;
+      }
+      for (const entry of waiting) if (this.countOutput(entry)) this.changed(entry.connectionId);
+    }, FORECAST_TICK_MS);
+    this.forecastTimer.unref?.();
+  }
+
+  /** Bring a live request's output count up to date. It never goes down before the provider reports. */
+  private countOutput(live: LiveRequest): boolean {
+    const seen = Math.ceil(live.outputChars / 4);
+    const expected = live.forecast && live.accepted ? Math.min(live.forecast.max, Math.round((Date.now() - live.startedAt) * live.forecast.pace)) : 0;
+    const tokens = Math.max(seen, expected, live.row.app_output);
+    if (tokens === live.row.app_output) return false;
+    live.row.app_output = tokens;
+    live.dirty = true;
+    this.scheduleFlush();
+    return true;
   }
 
   /** Streamed output (answer text, reasoning, tool-call arguments) as it arrives. */
@@ -179,12 +253,7 @@ export class Ledger {
     const live = this.live.get(id);
     if (!live || !text) return;
     live.outputChars += text.length;
-    const tokens = Math.ceil(live.outputChars / 4);
-    if (tokens === live.row.app_output) return;
-    live.row.app_output = tokens;
-    live.dirty = true;
-    this.scheduleFlush();
-    this.changed(live.connectionId);
+    if (this.countOutput(live)) this.changed(live.connectionId);
   }
 
   /** Total generated characters when the response did not stream them piecemeal. */
@@ -238,11 +307,14 @@ export class Ledger {
     return true;
   }
 
-  finish(id: string, status: 'done' | 'error' | 'canceled', error?: string): void {
+  /** `refused` marks a request the provider turned away before running it (a rate limit), which costs nothing. */
+  finish(id: string, status: 'done' | 'error' | 'canceled', error?: string, refused = false): void {
     const live = this.live.get(id);
     if (!live) return;
+    this.countOutput(live);
+    if (refused && live.outputChars === 0) Object.assign(live.row, { app_input: 0, app_cached: 0, app_output: 0 });
     this.live.delete(id);
-    this.db.run('UPDATE requests SET status = ?, finished_at = ?, app_output = ?, error = ? WHERE id = ?', status, Date.now(), live.row.app_output, error ?? null, id);
+    this.db.run('UPDATE requests SET status = ?, finished_at = ?, app_input = ?, app_cached = ?, app_output = ?, error = ? WHERE id = ?', status, Date.now(), live.row.app_input, live.row.app_cached, live.row.app_output, error ?? null, id);
     if (this.settled.has(live.cycleId)) this.settled.set(live.cycleId, (this.settled.get(live.cycleId) ?? 0) + cappedCost(live.row));
     this.changed(live.connectionId);
   }
@@ -369,6 +441,7 @@ export class Ledger {
 
   close(): void {
     if (this.flushTimer) clearTimeout(this.flushTimer);
+    if (this.forecastTimer) clearInterval(this.forecastTimer);
     this.flushLive();
   }
 }

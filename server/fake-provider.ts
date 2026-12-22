@@ -26,6 +26,9 @@ export interface FakeReply {
   toolCalls?: Array<{ name: string; arguments: Record<string, unknown> }>;
   /** Respond with this HTTP status instead of a completion. */
   status?: number;
+  /** With `status`: extra response headers and fields for the error object. */
+  headers?: Record<string, string>;
+  error?: Record<string, unknown>;
   /** Wait this long before the first byte. */
   delayMs?: number;
   /** Pause between streamed chunks. */
@@ -97,8 +100,8 @@ export async function startFakeProvider(options: { port?: number; brain?: Brain;
     if (reply.delayMs) await wait(reply.delayMs);
     if (aborted) return;
     if (reply.status && reply.status >= 400) {
-      res.writeHead(reply.status, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: { message: `fake provider error ${reply.status}`, type: 'server_error' } }));
+      res.writeHead(reply.status, { 'Content-Type': 'application/json', ...reply.headers });
+      res.end(JSON.stringify({ error: { message: `fake provider error ${reply.status}`, type: 'server_error', ...reply.error } }));
       return;
     }
 
