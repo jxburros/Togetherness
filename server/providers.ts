@@ -331,6 +331,20 @@ export class Providers {
     return { tools: tools.map(({ name, description, parameters }) => ({ type: 'function', name, description, parameters, strict: false })) };
   }
 
+  /**
+   * Ask the provider to send back readable reasoning, which most leave out
+   * unless asked. This only covers models that reason anyway: it changes what
+   * is shown, not how the model works or what it costs. Other providers either
+   * send their reasoning unasked or have no way to ask.
+   */
+  reasoningOptions(row: ConnectionRow, model: string): Record<string, unknown> | undefined {
+    if (this.responsesApi(row)) return { reasoning: { summary: 'auto' } };
+    // Claude 4 and earlier think only when told to, and this would switch it on. Later models always do by default.
+    if (row.provider === 'anthropic') return /^claude-(?:[1-3]|(?:opus|sonnet|haiku)-4)/.test(model) ? undefined : { thinking: { type: 'adaptive', display: 'summarized' } };
+    if (row.provider === 'google') return { generationConfig: { thinkingConfig: { includeThoughts: true } } };
+    return undefined;
+  }
+
   /** The connection as the model library wants it. The key is only ever a reference here. */
   connection(row: ConnectionRow, transport?: typeof fetch): Connection {
     return {

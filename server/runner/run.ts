@@ -65,6 +65,8 @@ interface AgentRt extends AgentSeed {
   system: string | null;
   /** Transcript size, in characters, at which older tool results are next trimmed. */
   compactAt: number;
+  /** Ask the provider for readable reasoning; off once it has refused to give any. */
+  askReasoning: boolean;
   /** The team has been told this agent cannot continue. */
   announcedDown: boolean;
 }
@@ -233,6 +235,7 @@ export class RunController {
         system: null,
         // Local models are often short on context and cost nothing to re-read, so theirs is trimmed every turn.
         compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
+        askReasoning: true,
         announcedDown: false,
       };
     });
@@ -852,7 +855,7 @@ export class RunController {
   /** The agent's standing instructions, built once: they must not vary between its requests. */
   private systemFor(agent: AgentRt): string {
     if (agent.system === null) {
-      agent.system = systemPrompt(agent, { directive: this.directive, teammates: this.agents.map((candidate) => candidate.name), toolMode: agent.toolMode, tools: TOOL_SCHEMAS });
+      agent.system = systemPrompt(agent, { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: TOOL_SCHEMAS });
       this.record(agent, 'system', agent.system);
     }
     return agent.system;
@@ -1058,6 +1061,7 @@ export class RunController {
       let truncated = false;
       let providerState: ChatMessage['providerState'];
       const calls: ToolCall[] = [];
+      const askReasoning = agent.askReasoning && row ? this.providers.reasoningOptions(row, agent.model) : undefined;
       try {
         if (!row) throw new Halt('blocked', { kind: 'unavailable', detail: `Connection ${agent.connectionName} no longer exists.` });
         const tools: ToolSchema[] = TOOL_SCHEMAS;
@@ -1097,7 +1101,7 @@ export class RunController {
           messages,
           tools: agent.toolMode === 'native' ? tools : undefined,
           maxTokens: model?.max_output_tokens ?? undefined,
-          providerOptions: agent.toolMode === 'native' ? this.providers.toolOptions(row, tools) : undefined,
+          providerOptions: { ...(agent.toolMode === 'native' ? this.providers.toolOptions(row, tools) : undefined), ...askReasoning },
           promptCache: { key: `${this.id}:${agent.id}` },
           signal: controller.signal,
         });
@@ -1148,6 +1152,10 @@ export class RunController {
         this.releaseSlot(agent.connectionId);
       }
 
+      // A reply that was cut off is never acted on, but what the agent had said and thought is kept.
+      if (failure && (text || reasoning || calls.length)) {
+        this.record(agent, 'reply', { text, reasoning: reasoning || undefined, calls: calls.map((call) => ({ name: call.name, arguments: call.arguments ?? call.raw })), failed: failure.kind });
+      }
       if (!failure) {
         const throttle = this.throttles.get(agent.connectionId);
         if (throttle && sentAt > throttle.at) {
@@ -1162,6 +1170,11 @@ export class RunController {
       const message = String(explanation ?? failure.message ?? failure.kind);
       if (isSignatureMismatch(failure) && this.forgetSigned(agent, true)) {
         this.log(agent, 'provider', `${agent.connectionName} would not accept ${agent.name}'s earlier reasoning; it was dropped and the call is being repeated.`);
+        continue;
+      }
+      if (askReasoning && (failure.status === 400 || failure.status === 403) && failure.kind !== 'context_length' && /thinking|thought|reasoning|summar/i.test(message)) {
+        agent.askReasoning = false;
+        this.log(agent, 'provider', `${agent.connectionName} would not send ${agent.name}'s reasoning, so it will not be recorded; the call is being repeated without asking. ${message.slice(0, 300)}`);
         continue;
       }
       if (failure.kind === 'context_length' && this.trim(agent)) {

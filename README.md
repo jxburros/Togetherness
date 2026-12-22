@@ -129,7 +129,7 @@ An agent's conversation is only ever added to. Rewriting earlier messages would 
 
 **Export** on the Run screen downloads one zip, during a run or afterwards. Open `report.html` in it first: every post, response, file change and private reply in the order they happened, with filters by agent and kind. It works offline and loads nothing. The zip also holds the board on its own, one full transcript per agent (what it was told, what it answered, every tool call and result), every change as a patch, the final files, and the same record as `run.json`.
 
-Transcripts are stored from this version on. An export of an older run has its posts, file changes and activity, and says that the transcripts are missing. Reasoning appears only where the provider returns it. The export holds no API keys, but it does hold everything the agents read; look through it before you share it.
+Transcripts are stored from this version on. An export of an older run has its posts, file changes and activity, and says that the transcripts are missing. The app asks for readable reasoning from OpenAI, Google and Claude 5 and later; what comes back is usually the provider's summary, not the raw reasoning. OpenAI may require a verified organization for it. Claude 4 models are not asked, because asking would switch their reasoning on; other providers' reasoning is kept when they send it. If a provider refuses, the call is repeated without asking and the activity log says so. Replies cut off by Stop Now, a cap or an error are kept as far as they got. The export holds no API keys, but it does hold everything the agents read; look through it before you share it.
 
 ## Reading the quilt
 
