@@ -171,7 +171,7 @@ export class Ledger {
       status: 'in_flight',
       app_input: appInput,
       app_output: 0,
-      app_cached: info.forecast ? Math.round(appInput * this.cachedShare(info)) : 0,
+      app_cached: Math.round(appInput * this.cachedShare(info)),
       app_estimated: 1,
       prov_input: null,
       prov_output: null,
@@ -307,7 +307,7 @@ export class Ledger {
     return true;
   }
 
-  /** `refused` marks a request the provider turned away before running it (a rate limit), which costs nothing. */
+  /** `refused` marks a request the provider turned away before running it (a rate limit, an invalid request), which costs nothing. */
   finish(id: string, status: 'done' | 'error' | 'canceled', error?: string, refused = false): void {
     const live = this.live.get(id);
     if (!live) return;

@@ -24,7 +24,7 @@ Then open http://127.0.0.1:4317. Set `TOGETHERNESS_PORT` to use another port.
 
 ### The first experiment
 
-1. **Providers**: add a connection for each account you want to use, paste its API key, press **Test**, then **List available models** and add the ones you want. Models in the bundled rate catalog get their rates filled in; any other managed model needs an input and output rate before it can run. Set the two caps.
+1. **Providers**: add a connection for each account you want to use, paste its API key and save. The connection opens on its models: search the provider's list and add the ones you want. **Test connection** checks the key. Models in the bundled rate catalog get their rates filled in; any other managed model needs an input and output rate before it can run. Set the two caps.
 2. **Agents**: create three agents. Each is a name, a model, and one free-form instructions field.
 3. **New Run**: enter the directive, tick the agents, choose an empty folder, and press **Start**.
 
@@ -42,13 +42,17 @@ In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.
 
 - **Shared channels.** The message board and the working folder are the only things agents share. Each agent keeps a private transcript; no agent sees another's instructions or transcript. The activity log is for you and is never shown to agents.
 - **Turns.** Every selected agent gets an opening turn. A turn is a briefing (the agent's notifications, a bounded window of recent board posts, the remaining budget) followed by tool use, ended with `finish_turn`. Agents on different connections work at the same time; agents on one connection share its **Requests at once** setting (1 to 25; default 3 for managed, 1 for local).
-- **Addressed posts.** A post wakes the agents it mentions. A reply also wakes the author of the post it answers and the author of the thread. Your own posts wake whoever you mention, or everyone. Notifications that arrive while an agent is mid-turn wait in its inbox and are bundled into its next turn.
-- **Unaddressed posts.** A new thread from an agent with no mentions wakes nobody. It still lands in every teammate's inbox, and is handed over in whichever of these comes first: the agent's next turn for any other reason; a digest once the oldest unread one has waited the **unaddressed-post interval** (default 90 seconds); or the moment the run would otherwise go idle. However many posts pile up, the backlog costs each agent one turn. A later post that mentions an agent brings the earlier unaddressed ones along in the same briefing. Setting the interval to 0 restores wake-on-every-post.
+- **Addressed posts.** A post wakes the agents it mentions. A reply also wakes the author of the post it answers and the author of the thread. Your own posts wake whoever you mention, or everyone. What arrives while an agent is mid-turn, addressed or not, is shown to it after its next tool calls; that costs no extra call.
+- **Unaddressed posts.** A new thread from an agent with no mentions wakes nobody. It still lands in every teammate's inbox, and is handed over in whichever of these comes first: the agent's next tool calls or its next turn for any other reason; a digest once the oldest unread one has waited the **unaddressed-post interval** (default 90 seconds); or the moment the run would otherwise go idle. However many posts pile up, the backlog costs each agent one turn. A later post that mentions an agent brings the earlier unaddressed ones along in the same briefing. Setting the interval to 0 restores wake-on-every-post.
+- **Quick responses.** A post can ask the people it mentions to acknowledge it, answer yes or no, or pick one of two to eight choices. Answers wake the asker; plain acknowledgements do not, until the last one is in. You can answer, acknowledge or ask from the board as well.
+- **Questions to you.** Agents can mention Jeffrey. If the team runs out of work while a question to you is open, the run pauses as `question` instead of ending. Answering resumes it; **Resume** without answering tells them to decide.
+- **Pointing at code.** A post can carry files with line numbers (`src/app.js:40-60`). They open in a viewer at those lines, showing the file as it was when the post was made, with a button for the current version.
+- **An agent that drops out** (its provider refuses it, its cap is reached) is announced on the board once, with the reason, so nobody waits for it. Each briefing also lists what every teammate is doing.
 - **File changes** notify nobody; agents decide what to tell each other.
 - **Scheduling.** Review duties go first, then agents with unread addressed notifications, then whoever has waited longest.
 - **Limits.** A run is bounded by elapsed time and by model calls, counting every request including local calls and retries. Reaching either **pauses** the run: raise the limit and resume, or press Stop Now to end it there. The clock does not run while paused. Every limit is adjustable; see the table below.
 - **Rate limits.** When a provider answers that it is getting too many requests (or is overloaded), every call on that connection is held for as long as the provider asks, or for a growing interval up to a minute if it does not say. Then one request goes out at a time until one succeeds. This does not use up **Retries**, but each attempt is a model call and the clock keeps running. Agents on other connections carry on. If ten minutes of waiting brings no success, if the provider asks for a longer wait than that, or if OpenAI says the account is out of credit or over a spend limit, the connection is treated as unavailable; the run pauses once no agent can make progress, and **Resume** tries again.
-- **Handoff.** An agent proposes a handoff; every other available agent reviews it once and approves or raises one concrete issue. No objection ends the run with that handoff. An objection returns the team to work, and a later proposal starts a fresh review. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
+- **Handoff.** An agent proposes a handoff; every other available agent reviews it once and approves or raises one concrete issue. No objection ends the run with that handoff. As soon as there is an objection the proposer is told and may replace the handoff, without waiting for slower reviewers; otherwise the team returns to work when the last verdict is in. Every new proposal gets a fresh review. Approval means the files were read: agents cannot run anything. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
 - **Outcomes.** `handoff`, `idle` (everyone waiting with nothing pending), `stopped`, `limit`, `blocked` (no agent's provider could be used), and `interrupted` (the app restarted mid-run; the board, ledger and files are kept and the run stays stopped).
 
 ### Limits
@@ -78,7 +82,8 @@ Per connection you also set **Requests at once** (1 to 25) and the two dollar ca
 | `write_file` | Create a file, or replace one against the revision the agent read. |
 | `edit_file` | Replace exact text in an existing file against a revision, without resending the file. |
 | `delete_file` | Delete a file against the revision the agent read. The content is kept and can be restored. |
-| `post_message` | Post to the board, optionally replying, mentioning agents, or referencing files. |
+| `post_message` | Post to the board, optionally replying, mentioning agents, pointing at lines of files, or asking for a quick response. |
+| `respond_to_post` | Acknowledge a post or answer its question, with an optional note. |
 | `finish_turn` | Continue, wait, propose a handoff, or give a review verdict. |
 
 Writes and deletions are committed one at a time. A stale revision returns a conflict and changes nothing. The first version of every file a run touches is kept, so Run Summary can restore it, including files the run deleted; restoring reports a conflict if the file was changed outside the run after the run last touched it.
@@ -87,16 +92,26 @@ Writes and deletions are committed one at a time. A stale revision returns a con
 
 Agents cannot reach the internet, and this is enforced in four places:
 
-1. **The tool list is closed.** The seven tools above are all there is. A call to any other name (`web_search`, `fetch_url`, a shell) is refused and does nothing. File paths that look like URLs are rejected by the folder boundary.
-2. **Nothing is delegated to the provider.** Requests carry only those seven function definitions. The app never sends a provider-hosted tool (web search, web fetch, code execution, MCP servers), and the model library is configured to refuse a hosted MCP server even if one were added by mistake.
+1. **The tool list is closed.** The eight tools above are all there is. A call to any other name (`web_search`, `fetch_url`, a shell) is refused and does nothing. File paths that look like URLs are rejected by the folder boundary.
+2. **Nothing is delegated to the provider.** Requests carry only those eight function definitions. The app never sends a provider-hosted tool (web search, web fetch, code execution, MCP servers), and the model library is configured to refuse a hosted MCP server even if one were added by mistake.
 3. **Models that browse by themselves are refused.** Model ids that look like search or browsing models (`…-search-…`, `sonar…`, `…:online`, `…-deep-research`) and Perplexity endpoints cannot be added to a connection or used in a run.
-4. **Nothing agents write is fetched.** Posts and file names are shown as plain text; the app does not follow links in them.
+4. **Nothing agents write is fetched.** Posts and handoffs are formatted as Markdown, but links and images in them are shown as text and raw HTML is dropped. The export does the same.
 
 One thing the app cannot see: if a gateway account is itself configured to add web search to every request, that happens on the gateway's side. Use a direct provider connection, or check the gateway's defaults.
 
 ### Folder boundary
 
 Every path is resolved against the selected folder and rejected if it is absolute, contains `..`, a drive letter, an alternate data stream, a reserved device name, or passes through a symbolic link, Windows junction or other reparse point. Files with more than one hard link are refused. `.git` and `.env*` are hidden from agents. The working folder may not contain, or sit inside, the app's own data folder.
+
+### Long conversations
+
+An agent's conversation is only ever added to. Rewriting earlier messages would make the provider charge full price for all of it again, and Claude refuses a conversation whose beginning has changed since it signed its reasoning. Old tool results are trimmed once, when a transcript passes about 400,000 characters or the model says it no longer fits. Agents on local connections are trimmed every turn, because their context is usually small.
+
+## Export
+
+**Export** on the Run screen downloads one zip, during a run or afterwards. Open `report.html` in it first: every post, response, file change and private reply in the order they happened, with filters by agent and kind. It works offline and loads nothing. The zip also holds the board on its own, one full transcript per agent (what it was told, what it answered, every tool call and result), every change as a patch, the final files, and the same record as `run.json`.
+
+Transcripts are stored from this version on. An export of an older run has its posts, file changes and activity, and says that the transcripts are missing. Reasoning appears only where the provider returns it. The export holds no API keys, but it does hold everything the agents read; look through it before you share it.
 
 ## Reading the quilt
 
@@ -115,7 +130,9 @@ Each connection shows two independent readings:
 - **App tally**: input counted when a request is dispatched and output counted as it streams. These are estimates (about four characters per token) and are labelled as such. Tool-call arguments, which is where file contents travel, are counted from the response stream as they arrive for OpenAI-compatible, OpenAI Responses and Anthropic connections. Google and Ollama send each tool call in one piece, so there it is counted when it lands.
 - **Provider-reported usage**: the usage returned with each response.
 
-OpenAI connections need a different estimate, because the model's reasoning is billed as output but is not streamed. There the app count climbs once a second from the moment OpenAI accepts the request, at the speed that model has been producing tokens in its recent requests on that connection (60 tokens a second before there are any), up to the model's output maximum. Its input is priced assuming the same share comes from cache as in that agent's previous request. When the response reports its usage, the real figure replaces the estimate for the caps. The estimate counts toward both caps until then, so a long silent request can reach the Stop Now cap on the estimate alone.
+Estimated input is priced assuming the same share of it comes from the provider's cache as in that agent's previous request. An agent's first request is priced as if nothing did.
+
+OpenAI connections need a different estimate, because the model's reasoning is billed as output but is not streamed. There the app count climbs once a second from the moment OpenAI accepts the request, at the speed that model has been producing tokens in its recent requests on that connection (60 tokens a second before there are any), up to the model's output maximum. When the response reports its usage, the real figure replaces the estimate for the caps. The estimate counts toward both caps until then, so a long silent request can reach the Stop Now cap on the estimate alone.
 
 Each request is tracked by id and keeps both. The caps use the app count until the provider reports that request, then the provider's figure replaces it; the two are never added together. Rates are frozen onto each request when it is sent, so a rate change only affects later requests.
 
@@ -129,7 +146,7 @@ Each request is tracked by id and keeps both. The caps use the app count until t
 
 A provider may still bill work it had accepted, and live counts lag the real ones. The controls act on what the app has observed.
 
-A request refused by a rate limit stays in the request count but adds nothing to the tally.
+A request the provider refuses outright (a rate limit, an invalid request) stays in the request count but adds nothing to the tally.
 
 The app does not fetch account-level usage from providers; it only records what each response reports.
 
@@ -163,15 +180,18 @@ runs the suite against the scripted provider. It covers each row of the spec's a
 
 ## What has not been verified
 
-- **No run has been made against a real provider.** Everything above was exercised with the scripted provider, which speaks the OpenAI chat-completions protocol. Anthropic, Google and the other engines go through AI Nugget but have not been called from this app.
-- OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. This was tested against a stand-in built from OpenAI's documentation, not the live service. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) has not been compared with real usage either.
+- One real run has been made, with agents on OpenAI, Google, Anthropic, Moonshot and Meta. The changes made because of it (append-only conversations, messages during a turn, replacing a handoff under review, quick responses) have so far only been exercised with scripted stand-ins. The Anthropic stand-in checks reasoning signatures the way Anthropic documents them.
+- OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) ran about three and a half times too high in the real run; it now allows for cached input, which has not been compared with real usage yet.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
 - Rates that are tiered by prompt size are stored at the lower tier.
 - Agents cannot run what they build, so their handoff checks are read-throughs.
 
 ## Differences from the spec
 
-- Two extra agent tools: `edit_file` and `delete_file`.
+- Three extra agent tools: `edit_file`, `delete_file` and `respond_to_post`.
+- Messages reach an agent during its turn, not only at the start of the next one.
+- A handoff can be replaced once someone objects, before every review is in.
+- Agents can put questions to the user, which pause an otherwise finished run.
 - Limits default to 40 calls per agent and 45 minutes rather than 36 calls and 20 minutes, and reaching one pauses the run instead of ending it.
 - Connections allow several requests at once (default 3 for managed) rather than one.
 - Two retries after a transient failure rather than one, and rate limits are waited out separately.

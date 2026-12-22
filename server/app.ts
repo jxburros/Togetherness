@@ -9,6 +9,7 @@ import { nextLook, prunePictures, readPicture, savePicture } from './pictures.js
 import { ensureDataDir, resolveDataDir } from './paths.js';
 import { InputError, presets, Providers } from './providers.js';
 import { applyCatalogRates, priceCandidates } from './rates.js';
+import { buildExport } from './export.js';
 import { RunManager } from './runner/manager.js';
 import { Ledger } from './usage.js';
 
@@ -252,11 +253,18 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.get('/runs/:id', wrap((req) => runs.state(param(req, 'id'))));
   api.get('/runs/:id/files', wrap((req) => runs.files(param(req, 'id'))));
   api.get('/runs/:id/changes/:change', wrap((req) => runs.change(param(req, 'id'), Number(param(req, 'change')))));
+  api.get('/runs/:id/file', wrap((req) => runs.file(param(req, 'id'), req.query.path, req.query.revision)));
+  api.get('/runs/:id/export', wrap((req, res) => {
+    const { name, zip } = buildExport(db, runs, param(req, 'id'));
+    res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${name}.zip"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(zip);
+  }));
   api.post('/runs/:id/pause', wrap((req) => runs.controller(param(req, 'id')).pause('user')));
   api.post('/runs/:id/resume', wrap((req) => runs.controller(param(req, 'id')).resume()));
   api.post('/runs/:id/stop', wrap((req) => runs.controller(param(req, 'id')).stop()));
   api.post('/runs/:id/limits', wrap((req) => runs.controller(param(req, 'id')).setLimits(req.body ?? {})));
   api.post('/runs/:id/posts', wrap((req) => runs.controller(param(req, 'id')).userPost(req.body ?? {})));
+  api.post('/runs/:id/posts/:post/respond', wrap((req) => runs.controller(param(req, 'id')).userRespond(param(req, 'post'), req.body ?? {})));
   api.post('/runs/:id/restore', wrap((req) => ({ results: runs.restore(param(req, 'id'), req.body?.paths, req.body?.force) })));
 
   app.use('/api', api);

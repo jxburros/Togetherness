@@ -10,13 +10,13 @@ import { meteredFetch } from '../meter.js';
 import { estimateRequestTokens, type Ledger } from '../usage.js';
 import { BoundaryError, ConflictError, FileError, Workspace } from '../workspace.js';
 import { mergeLimits, type Limits } from './limits.js';
-import { briefing, systemPrompt } from './prompt.js';
+import { briefing, midTurnUpdate, systemPrompt, type ReviewRequest } from './prompt.js';
 import { TOOL_SCHEMAS, checkArguments } from './tools.js';
 
 export type { Limits };
 
 export type RunStatus = 'running' | 'paused' | 'ended';
-export type PauseReason = 'user' | 'limit_calls' | 'limit_time' | 'blocked';
+export type PauseReason = 'user' | 'limit_calls' | 'limit_time' | 'blocked' | 'question';
 export type Outcome = 'handoff' | 'idle' | 'stopped' | 'limit' | 'blocked' | 'interrupted';
 
 export interface AgentSeed {
@@ -32,6 +32,9 @@ export interface AgentSeed {
 type BlockKind = 'cap' | 'rate' | 'unavailable' | 'agent' | 'context';
 
 interface Turn {
+  startedAt: number;
+  /** A handoff proposal was sent back once so the agent could read new messages first. */
+  held: boolean;
   fenced: boolean;
   reviewing: number | null;
   steps: number;
@@ -57,6 +60,12 @@ interface AgentRt extends AgentSeed {
   blocked: { kind: BlockKind; detail: string } | null;
   note: string | null;
   hardCompacted: boolean;
+  /** Built on the first call and then fixed; see systemPrompt. */
+  system: string | null;
+  /** Transcript size, in characters, at which older tool results are next trimmed. */
+  compactAt: number;
+  /** The team has been told this agent cannot continue. */
+  announcedDown: boolean;
 }
 
 interface Review {
@@ -87,6 +96,9 @@ interface Throttle {
 /** Too many requests, or (529) the provider is overloaded: wait, then the same request can work. */
 const isThrottled = (failure: AIError) => failure.kind === 'rate_limit' || failure.status === 529;
 
+/** The provider turned the request away without running it, so it is not billed. */
+const isRefused = (failure: AIError) => isThrottled(failure) || (failure.status !== undefined && failure.status >= 400 && failure.status < 500);
+
 /** Ends an agent's turn from inside: the run stopped, the call was fenced off, or the provider cannot be used. */
 class Halt extends Error {
   constructor(readonly kind: 'ended' | 'fenced' | 'blocked', readonly block?: { kind: BlockKind; detail: string }) {
@@ -100,6 +112,13 @@ const RATE_LIMIT_STEP_MAX_MS = 60_000;
 /** Waiting this long in a row without one successful call means the limit is not a passing one. */
 const RATE_LIMIT_GIVE_UP_MS = Number(process.env.TOGETHERNESS_RATE_LIMIT_GIVE_UP_MS ?? 10 * 60_000);
 const TRIM_OVER_CHARS = 1200;
+/** A managed agent's transcript is left alone until it is about this long (roughly 100,000 tokens). */
+const COMPACT_AT_CHARS = Number(process.env.TOGETHERNESS_COMPACT_AT_CHARS ?? 400_000);
+/** Enough of a provider's error to include its suggested fix. */
+const ERROR_DETAIL_CHARS = 1000;
+
+/** Claude signs its thinking against everything before it and refuses the conversation if that has changed. */
+const isSignatureMismatch = (failure: AIError) => failure.kind === 'invalid_request' && /signature|thinking.{0,40}block/i.test(String(failure.message ?? ''));
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
   if (signal.aborted) return resolve();
@@ -144,6 +163,8 @@ export class RunController {
   private ticker: NodeJS.Timeout | undefined;
   private pumpQueued = false;
   private stopSignal = new AbortController();
+  /** Questions to the user that the run stopped waiting for. */
+  private waived = new Set<number>();
   private unsubscribe: () => void = () => undefined;
   private onEnded: () => void = () => undefined;
 
@@ -179,15 +200,22 @@ export class RunController {
         blocked: null,
         note: null,
         hardCompacted: false,
+        system: null,
+        // Local models are often short on context and cost nothing to re-read, so theirs is trimmed every turn.
+        compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
+        announcedDown: false,
       };
     });
     this.board = new Board(db, hub, id, this.agents.map((agent) => ({ id: agent.id, name: agent.name })));
     this.workspace = new Workspace(db, id, folder);
+    this.board.revisionOf = (file) => {
+      try { return this.workspace.read(file).revision; } catch { return null; }
+    };
     this.applyLimits();
     this.board.setNotifier((agentId) => {
       if (this.status === 'ended') return;
       const agent = this.agents.find((candidate) => candidate.id === agentId);
-      // An agent that is mid-turn keeps the message in its inbox; it is picked up on its next turn.
+      // An agent that is mid-turn keeps the message in its inbox; it is shown after its next tool calls.
       if (agent && !agent.inTurn) agent.wantsTurn = true;
       this.schedulePump();
     });
@@ -279,18 +307,25 @@ export class RunController {
       limit_calls: `Paused at the model-call limit (${this.callsUsed} of ${this.limits.maxCalls}). Raise the limit and resume, or stop the run.`,
       limit_time: `Paused at the time limit (${this.limits.maxMinutes} minutes). Raise the limit and resume, or stop the run.`,
       blocked: `Paused: no agent can make progress. ${this.blockedSummary()}`,
+      question: `Paused: the team is waiting for your answer to ${this.openQuestions().map((post) => `#${post.id}`).join(', ')}. Answer on the board, or resume to let them decide.`,
     };
     this.reason = text[reason];
     this.log(null, 'run', text[reason]);
     this.persistRun();
   }
 
-  resume(): void {
+  resume(answered = false): void {
     if (this.status !== 'paused') throw new InputError('The run is not paused.');
     if (this.callsUsed >= this.limits.maxCalls && this.pauseReason === 'limit_calls') {
       throw new InputError(`All ${this.limits.maxCalls} model calls are used. Raise the call limit before resuming.`);
     }
     if (this.accumulatedMs >= this.limits.maxMinutes * 60_000) throw new InputError('The time limit is used up. Raise it before resuming.');
+    if (this.pauseReason === 'question' && !answered) {
+      for (const post of this.openQuestions()) {
+        this.waived.add(post.id);
+        this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `Jeffrey resumed the run without answering #${post.id}. Decide it yourselves.` }, 'system', { to: [post.authorId] });
+      }
+    }
     // Resuming is also "try again": forget transient provider failures and let blocked agents re-check.
     this.unavailable.clear();
     for (const agent of this.agents) {
@@ -347,11 +382,32 @@ export class RunController {
     this.onEnded();
   }
 
-  userPost(input: { body: unknown; replyTo?: unknown; mentions?: unknown }): PostView {
+  /** Questions agents put to the user that are still open and still worth waiting for. */
+  private openQuestions(): PostView[] {
+    return this.board.owedBy(USER_ID).filter((post) => !this.waived.has(post.id) && !this.agents.find((agent) => agent.id === post.authorId)?.blocked);
+  }
+
+  /** The user acknowledges a post or answers its question. */
+  userRespond(postId: unknown, input: { choice?: unknown; note?: unknown }): PostView {
+    if (this.status === 'ended') throw new InputError('This run has ended.');
+    try {
+      const post = this.board.respond({ id: USER_ID, name: 'Jeffrey' }, { postId, choice: input.choice, note: input.note });
+      const mine = post.responses.find((response) => response.authorId === USER_ID);
+      this.log(null, 'response', `Jeffrey ${mine?.choice ? `answered "${mine.choice}" to` : 'acknowledged'} #${post.id}.`, { post: post.id });
+      if (this.status === 'paused' && this.pauseReason === 'question') this.resume(true);
+      return post;
+    } catch (error) {
+      if (error instanceof BoardError) throw new InputError(error.message);
+      throw error;
+    }
+  }
+
+  userPost(input: { body: unknown; replyTo?: unknown; mentions?: unknown; files?: unknown; ask?: unknown; choices?: unknown }): PostView {
     if (this.status === 'ended') throw new InputError('This run has ended.');
     try {
       const post = this.board.post({ id: USER_ID, name: 'Jeffrey' }, input);
-      this.log(null, 'post', `Jeffrey posted #${post.id}.`);
+      this.log(null, 'post', `Jeffrey posted #${post.id}.`, { post: post.id });
+      if (this.status === 'paused' && this.pauseReason === 'question') this.resume(true);
       return post;
     } catch (error) {
       if (error instanceof BoardError || error instanceof BoundaryError) throw new InputError(error.message);
@@ -483,6 +539,7 @@ export class RunController {
       if (block) {
         agent.blocked = block;
         this.setState(agent, 'blocked', block.detail);
+        this.announceDown(agent, block);
         continue;
       }
       if (this.callsUsed >= this.limits.maxCalls) {
@@ -520,6 +577,10 @@ export class RunController {
     const stuck = this.agents.filter((agent) => agent.wantsTurn);
     if (stuck.length > 0) {
       this.pause('blocked');
+      return;
+    }
+    if (this.openQuestions().length > 0) {
+      this.pause('question');
       return;
     }
     this.finish('idle', 'Every agent was waiting and there were no pending messages, calls or actions.');
@@ -565,14 +626,83 @@ export class RunController {
     return true;
   }
 
+  /** Tell the team, once, that an agent has dropped out, so nobody waits for it. */
+  private announceDown(agent: AgentRt, block: { kind: BlockKind; detail: string }): void {
+    if (agent.announcedDown || this.status === 'ended') return;
+    agent.announcedDown = true;
+    // A cap can be raised or a provider can recover while the review is open; these two do not fix themselves.
+    if ((block.kind === 'agent' || block.kind === 'context') && this.review?.pending.has(agent.id)) this.recordVerdict(agent, agent.id, 'abstain', 'Could not continue.');
+    const others = this.agents.filter((other) => other !== agent && !other.blocked);
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, {
+      body: `**${agent.name} cannot continue** and will not answer for now. ${agent.name}'s finished work is still in the folder. If someone needs what ${agent.name} was doing, agree on the board who takes it over.\n\nReason: ${block.detail}`,
+    }, 'system', { to: others.map((other) => other.id) });
+  }
+
+  /** One line per teammate, for a briefing. */
+  private teamStatus(viewer: AgentRt): string[] {
+    return this.agents.filter((agent) => agent !== viewer).map((agent) => {
+      if (agent.blocked) return `${agent.name}: cannot continue (${agent.blocked.detail.slice(0, 160)})`;
+      if (agent.turn) {
+        const minutes = Math.floor((Date.now() - agent.turn.startedAt) / 60_000);
+        return `${agent.name}: working, on turn ${agent.turns}${minutes >= 1 ? ` for ${minutes} minute${minutes === 1 ? '' : 's'}` : ''}${agent.reviewDuty !== null ? ', still owes a handoff review' : ''}`;
+      }
+      if (agent.turns === 0) return `${agent.name}: about to start`;
+      return `${agent.name}: ${agent.wantsTurn ? 'about to take a turn' : 'waiting for a message'}`;
+    });
+  }
+
+  /** What the agent was told, said and did, for the export. */
+  private record(agent: AgentRt, kind: 'system' | 'briefing' | 'update' | 'reply' | 'results' | 'notice', content: unknown): void {
+    this.db.run('INSERT INTO transcript (run_id, agent_id, turn, kind, content, ts) VALUES (?, ?, ?, ?, ?, ?)', this.id, agent.id, agent.turns, kind, JSON.stringify(content), Date.now());
+  }
+
+  /** The agent's standing instructions, built once: they must not vary between its requests. */
+  private systemFor(agent: AgentRt): string {
+    if (agent.system === null) {
+      agent.system = systemPrompt(agent, { directive: this.directive, teammates: this.agents.map((candidate) => candidate.name), toolMode: agent.toolMode, tools: TOOL_SCHEMAS });
+      this.record(agent, 'system', agent.system);
+    }
+    return agent.system;
+  }
+
+  /** Add a message from the runner to an agent's conversation. */
+  private tell(agent: AgentRt, kind: 'briefing' | 'update' | 'notice', content: string): void {
+    agent.messages.push({ role: 'user', content });
+    this.record(agent, kind, content);
+  }
+
+  /** The handoff this agent has to review and has not been shown yet in this turn. */
+  private takeReview(agent: AgentRt, turn: Turn): ReviewRequest | null {
+    if (!this.review || agent.reviewDuty !== this.review.handoffId || turn.reviewing === this.review.handoffId) return null;
+    const row = this.db.get<{ id: number; proposer_name: string; body: string; outstanding: string }>('SELECT * FROM handoffs WHERE id = ?', this.review.handoffId);
+    if (!row) return null;
+    turn.reviewing = row.id;
+    return { id: row.id, proposer: row.proposer_name, body: row.body, outstanding: parseJson<string[]>(row.outstanding, []) };
+  }
+
+  /** Hand over what arrived since the agent's last request, without waiting for its next turn. Costs no extra call. */
+  private deliverMidTurn(agent: AgentRt, turn: Turn): void {
+    // A review needs a call to look at the files and one to give the verdict.
+    const review = this.limits.turnSteps - turn.steps >= 2 ? this.takeReview(agent, turn) : null;
+    const notifications = this.board.takeNotifications(agent.id);
+    if (!review && !notifications.length) return;
+    this.tell(agent, 'update', midTurnUpdate(notifications, review));
+    this.log(agent, 'turn', `${agent.name} was shown ${[review ? `handoff #${review.id} to review` : '', notifications.length ? `${notifications.length} new notification${notifications.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')} mid-turn.`);
+  }
+
   // ---- turns -----------------------------------------------------------
 
   private startTurn(agent: AgentRt): void {
-    const turn: Turn = { fenced: false, reviewing: null, steps: 0, nudges: 0, finished: null };
+    const turn: Turn = { startedAt: Date.now(), held: false, fenced: false, reviewing: null, steps: 0, nudges: 0, finished: null };
     agent.inTurn = true;
     agent.wantsTurn = false;
     agent.turn = turn;
     agent.blocked = null;
+    agent.hardCompacted = false;
+    if (agent.announcedDown) {
+      agent.announcedDown = false;
+      this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `**${agent.name} is trying again.**` }, 'system', { to: this.agents.filter((other) => other !== agent).map((other) => other.id), reason: 'broadcast' });
+    }
     this.setState(agent, 'working', null);
     this.runTurn(agent, turn)
       .catch((error) => {
@@ -581,6 +711,7 @@ export class RunController {
           this.log(agent, 'error', `Turn failed: ${error instanceof Error ? error.message : 'unknown error'}`);
           agent.blocked = { kind: 'agent', detail: 'An internal error ended this agent\'s turn.' };
           this.setState(agent, 'blocked', agent.blocked.detail);
+          this.announceDown(agent, agent.blocked);
         }
       })
       .finally(() => {
@@ -600,28 +731,23 @@ export class RunController {
     const notifications = this.board.takeNotifications(agent.id);
     const recent = this.limits.boardWindow > 0 ? this.board.recent(this.limits.boardWindow, agent.lastSeenPostId) : [];
     agent.lastSeenPostId = this.board.lastPostId();
-    let review: { id: number; proposer: string; body: string; outstanding: string[] } | null = null;
-    if (this.review && agent.reviewDuty === this.review.handoffId) {
-      const row = this.db.get<{ id: number; proposer_name: string; body: string; outstanding: string }>('SELECT * FROM handoffs WHERE id = ?', this.review.handoffId);
-      if (row) {
-        review = { id: row.id, proposer: row.proposer_name, body: row.body, outstanding: parseJson<string[]>(row.outstanding, []) };
-        turn.reviewing = row.id;
-      }
-    }
+    const review = this.takeReview(agent, turn);
+    const notified = new Set(notifications.map((notification) => notification.post.id));
     agent.turnStarts.push(agent.messages.length);
-    agent.messages.push({
-      role: 'user',
-      content: briefing({
-        turn: agent.turns,
-        notifications,
-        recent,
-        callsLeft: Math.max(0, this.limits.maxCalls - this.callsUsed),
-        minutesLeft: (this.limits.maxMinutes * 60_000 - this.activeMs()) / 60_000,
-        note: agent.note,
-        review,
-        opening,
-      }),
-    });
+    this.systemFor(agent);
+    this.tell(agent, 'briefing', briefing({
+      turn: agent.turns,
+      notifications,
+      recent,
+      team: this.teamStatus(agent),
+      owed: this.board.owedBy(agent.id).filter((post) => !notified.has(post.id)),
+      turnSteps: this.limits.turnSteps,
+      callsLeft: Math.max(0, this.limits.maxCalls - this.callsUsed),
+      minutesLeft: (this.limits.maxMinutes * 60_000 - this.activeMs()) / 60_000,
+      note: agent.note,
+      review,
+      opening,
+    }));
     agent.note = null;
     this.log(agent, 'turn', `${agent.name} started turn ${agent.turns}${review ? ` (reviewing handoff #${review.id})` : ''}${notifications.length ? ` with ${notifications.length} notification${notifications.length === 1 ? '' : 's'}` : ''}.`);
 
@@ -629,11 +755,12 @@ export class RunController {
       while (turn.steps < this.limits.turnSteps && !turn.finished) {
         const reply = await this.modelCall(agent, turn);
         turn.steps += 1;
+        this.record(agent, 'reply', { text: reply.text, reasoning: reply.reasoning || undefined, calls: reply.calls.map((call) => ({ name: call.name, arguments: call.arguments ?? call.raw })), truncated: reply.truncated || undefined });
         if (turn.fenced || this.status === 'ended') throw new Halt(this.status === 'ended' ? 'ended' : 'fenced');
 
         if (reply.truncated) {
           agent.messages.push({ role: 'assistant', content: reply.text || '(response cut off)' });
-          agent.messages.push({ role: 'user', content: 'Your last response hit the output limit and was cut off, so none of its tool calls ran. Send smaller pieces: write large files in sections with write_file followed by edit_file, or split them across files.' });
+          this.tell(agent, 'notice', 'Your last response hit the output limit and was cut off, so none of its tool calls ran. Send smaller pieces: write large files in sections with write_file followed by edit_file, or split them across files.');
           this.log(agent, 'error', `${agent.name}'s response was cut off at the output limit; no tool calls ran.`);
           continue;
         }
@@ -644,7 +771,7 @@ export class RunController {
             turn.finished = { action: 'wait', note: 'Ended the turn without calling finish_turn.' };
             break;
           }
-          agent.messages.push({ role: 'user', content: 'That reply called no tool, so nobody saw it. Use post_message to tell the team something, and end your turn with finish_turn.' });
+          this.tell(agent, 'notice', 'That reply called no tool, so nobody saw it. Use post_message to tell the team something, and end your turn with finish_turn.');
           continue;
         }
 
@@ -658,7 +785,9 @@ export class RunController {
           ? { role: 'assistant', content: reply.text }
           : { role: 'assistant', content: reply.text, providerState: reply.providerState, toolCalls: reply.calls });
         agent.messages.push(...results);
+        this.record(agent, 'results', results.map((result) => ({ name: result.name, result: result.content })));
         if (turn.fenced) throw new Halt('fenced');
+        if (!turn.finished && turn.steps < this.limits.turnSteps && this.stillRunning()) this.deliverMidTurn(agent, turn);
       }
     } catch (error) {
       if (!(error instanceof Halt)) throw error;
@@ -670,9 +799,15 @@ export class RunController {
       agent.note = 'Your previous turn was interrupted before it finished. Check the board and the files before continuing; an action you intended may not have happened.';
       this.setState(agent, 'blocked', block.detail);
       this.log(agent, 'provider', `${agent.name} cannot continue: ${block.detail}`);
+      this.announceDown(agent, block);
       return;
     }
     this.applyFinish(agent, turn);
+  }
+
+  /** Read through a method because awaited work can end the run between two checks. */
+  private stillRunning(): boolean {
+    return this.status !== 'ended';
   }
 
   private applyFinish(agent: AgentRt, turn: Turn): void {
@@ -704,32 +839,27 @@ export class RunController {
 
   // ---- model calls -----------------------------------------------------
 
-  private async modelCall(agent: AgentRt, turn: Turn): Promise<{ text: string; calls: ToolCall[]; providerState: ChatMessage['providerState']; truncated: boolean }> {
+  private async modelCall(agent: AgentRt, turn: Turn): Promise<{ text: string; calls: ToolCall[]; providerState: ChatMessage['providerState']; truncated: boolean; reasoning: string }> {
     let retries = 0;
     for (let attempt = 1; ; attempt += 1) {
       await this.requestSlot(agent, turn);
       const sentAt = Date.now();
       let cutOff: Usage | null = null;
       let quotaExhausted = false;
+      let explanation: string | null = null;
       const row = this.providers.row(agent.connectionId);
       let requestId: string | null = null;
       let failure: AIError | null = null;
       let text = '';
+      let reasoning = '';
       let truncated = false;
       let providerState: ChatMessage['providerState'];
       const calls: ToolCall[] = [];
       try {
         if (!row) throw new Halt('blocked', { kind: 'unavailable', detail: `Connection ${agent.connectionName} no longer exists.` });
         const tools: ToolSchema[] = TOOL_SCHEMAS;
-        const system = systemPrompt(agent, {
-          directive: this.directive,
-          teammates: this.agents.map((candidate) => candidate.name),
-          turnSteps: this.limits.turnSteps,
-          toolMode: agent.toolMode,
-          tools,
-        });
         const history = agent.toolMode === 'promptJson' ? agent.messages.map(toPromptJsonMessage) : agent.messages;
-        const messages: ChatMessage[] = [{ role: 'system', content: system }, ...history];
+        const messages: ChatMessage[] = [{ role: 'system', content: this.systemFor(agent) }, ...history];
         const model = this.providers.models(agent.connectionId).find((candidate) => candidate.model === agent.model);
         requestId = this.ledger.begin({
           connectionId: agent.connectionId,
@@ -757,6 +887,7 @@ export class RunController {
           onAccepted: () => this.ledger.accepted(meter),
           onIncomplete: (usage) => { cutOff = usage; },
           onQuotaExhausted: () => { quotaExhausted = true; },
+          onErrorMessage: (full) => { explanation = full; },
         });
         const stream = this.providers.handler.stream(this.providers.connection(row, transport), {
           model: agent.model,
@@ -772,6 +903,7 @@ export class RunController {
             text += event.text;
             this.ledger.addOutput(requestId, event.text);
           } else if (event.type === 'reasoning') {
+            reasoning += event.text;
             this.ledger.addOutput(requestId, event.text);
           } else if (event.type === 'context' && event.kind === 'tool_arguments_delta') {
             const delta = (event.data as { delta?: unknown } | null)?.delta;
@@ -808,7 +940,7 @@ export class RunController {
         if (requestId) {
           this.inflight.delete(requestId);
           const canceled = !!failure && (failure.kind === 'canceled' || turn.fenced);
-          this.ledger.finish(requestId, failure ? (canceled ? 'canceled' : 'error') : 'done', failure ? String(failure.message ?? failure.kind).slice(0, 500) : undefined, !!failure && isThrottled(failure));
+          this.ledger.finish(requestId, failure ? (canceled ? 'canceled' : 'error') : 'done', failure ? String(explanation ?? failure.message ?? failure.kind).slice(0, ERROR_DETAIL_CHARS) : undefined, !!failure && isRefused(failure));
         }
         this.releaseSlot(agent.connectionId);
       }
@@ -820,11 +952,19 @@ export class RunController {
           this.schedulePump();
         }
       }
-      if (!failure) return { text, calls: truncated ? [] : calls, providerState, truncated };
+      if (!failure) return { text, calls: truncated ? [] : calls, providerState, truncated, reasoning };
       if (this.status === 'ended') throw new Halt('ended');
       if (turn.fenced || failure.kind === 'canceled') throw new Halt('fenced');
 
-      const message = String(failure.message ?? failure.kind);
+      const message = String(explanation ?? failure.message ?? failure.kind);
+      if (isSignatureMismatch(failure) && this.forgetSigned(agent, true)) {
+        this.log(agent, 'provider', `${agent.connectionName} would not accept ${agent.name}'s earlier reasoning; it was dropped and the call is being repeated.`);
+        continue;
+      }
+      if (failure.kind === 'context_length' && this.trim(agent)) {
+        this.log(agent, 'error', `${agent.name}'s context was too large for ${agent.model}; older tool results were trimmed.`);
+        continue;
+      }
       if (failure.kind === 'context_length' && !agent.hardCompacted) {
         agent.hardCompacted = true;
         this.hardCompact(agent);
@@ -846,7 +986,7 @@ export class RunController {
       // The provider stays unavailable for the rest of this stretch of the run; other agents carry on.
       const modelSpecific = failure.kind === 'invalid_request' || failure.kind === 'not_found' || failure.kind === 'invalid_response';
       const why = quotaExhausted ? 'the account is out of credit or over its spend limit' : throttled ? 'its rate limit did not clear' : failure.kind;
-      const detail = `${agent.connectionName} failed for ${agent.model}: ${why} - ${message.slice(0, 240)}`;
+      const detail = `${agent.connectionName} failed for ${agent.model}: ${why} - ${message.slice(0, ERROR_DETAIL_CHARS)}`;
       if (modelSpecific) throw new Halt('blocked', { kind: 'agent', detail });
       this.unavailable.set(agent.connectionId, detail);
       throw new Halt('blocked', { kind: 'unavailable', detail });
@@ -896,9 +1036,16 @@ export class RunController {
           return { ok: true, path: result.path, deleted: true };
         }
         case 'post_message': {
-          const post = this.board.post(author, { body: args.body, replyTo: args.reply_to, mentions: args.mentions, files: args.files });
+          const post = this.board.post(author, { body: args.body, replyTo: args.reply_to, mentions: args.mentions, files: args.files, ask: args.ask, choices: args.choices });
           this.log(agent, 'post', `${agent.name} posted #${post.id}${post.replyTo ? ` (reply to #${post.replyTo})` : ''}${post.mentions.length ? ` to ${post.mentions.join(', ')}` : ''}.`, { post: post.id });
-          return { ok: true, post_id: post.id, thread_id: post.threadId, notified: post.mentions };
+          const unavailable = this.agents.filter((other) => other.blocked && post.mentions.includes(other.name)).map((other) => other.name);
+          return { ok: true, post_id: post.id, thread_id: post.threadId, notified: post.mentions, ...(unavailable.length ? { cannot_answer_now: unavailable } : {}) };
+        }
+        case 'respond_to_post': {
+          const post = this.board.respond(author, { postId: args.post_id, choice: args.choice, note: args.note });
+          const mine = post.responses.find((response) => response.authorId === agent.id);
+          this.log(agent, 'response', `${agent.name} ${mine?.choice ? `answered "${mine.choice}" to` : 'acknowledged'} #${post.id}${mine?.note ? `: ${mine.note}` : '.'}`, { post: post.id });
+          return { ok: true, post_id: post.id, recorded: mine?.choice ?? 'acknowledged' };
         }
         case 'finish_turn':
           return this.finishTurn(agent, turn, args);
@@ -926,6 +1073,8 @@ export class RunController {
 
     if (action === 'approve_handoff' || action === 'object_to_handoff') {
       if (!this.review || agent.reviewDuty !== this.review.handoffId) return { ok: false, error: 'There is no handoff waiting for your review.' };
+      // Never take a verdict on text the reviewer has not seen.
+      if (turn.reviewing !== this.review.handoffId) return { ok: false, error: `Handoff #${this.review.handoffId} is the one under review now and you have not been shown it yet. It will be shown to you; give your verdict then.` };
       const issue = typeof args.issue === 'string' ? args.issue.trim() : '';
       if (action === 'object_to_handoff' && !issue) return { ok: false, error: 'An objection needs a concrete issue in "issue".' };
       this.recordVerdict(agent, agent.id, action === 'approve_handoff' ? 'approve' : 'object', issue || undefined);
@@ -936,11 +1085,21 @@ export class RunController {
       return { ok: false, error: `You are reviewing handoff #${turn.reviewing}. End this turn with approve_handoff or object_to_handoff.` };
     }
     if (action === 'propose_handoff') {
-      if (this.review) return { ok: false, error: 'A handoff is already under review. Wait for its outcome.' };
+      const replaces = this.review;
+      if (replaces) {
+        const objected = replaces.verdicts.some((entry) => entry.verdict === 'object');
+        const proposer = this.agents.find((candidate) => candidate.id === replaces.proposerId);
+        if (!objected) return { ok: false, error: `Handoff #${replaces.handoffId} is under review and nobody has objected so far. Wait for its outcome.` };
+        if (proposer !== agent && !proposer?.blocked) return { ok: false, error: `Handoff #${replaces.handoffId} has an objection; ${proposer?.name ?? 'its proposer'} can replace it. Tell them what to change.` };
+      }
+      if (!turn.held && turn.steps < this.limits.turnSteps && this.board.hasUnread(agent.id)) {
+        turn.held = true;
+        return { ok: false, error: 'New messages arrived while you were writing this. Read them below, then propose the handoff again, corrected if needed.' };
+      }
       const body = typeof args.handoff === 'string' ? args.handoff.trim() : '';
       if (!body) return { ok: false, error: 'propose_handoff needs the handoff text in "handoff".' };
       const outstanding = Array.isArray(args.outstanding) ? args.outstanding.map((item) => String(item).trim()).filter(Boolean).slice(0, 30) : [];
-      this.startReview(agent, body, outstanding);
+      this.startReview(agent, body, outstanding, replaces);
       turn.finished = { action, note };
       return { ok: true, status: 'Under review by your teammates.' };
     }
@@ -953,7 +1112,12 @@ export class RunController {
 
   // ---- handoff review --------------------------------------------------
 
-  private startReview(proposer: AgentRt, body: string, outstanding: string[]): void {
+  private startReview(proposer: AgentRt, body: string, outstanding: string[], replaces: Review | null): void {
+    if (replaces) {
+      this.review = null;
+      this.db.run("UPDATE handoffs SET status = 'objected', resolved_at = ? WHERE id = ?", Date.now(), replaces.handoffId);
+      for (const agent of this.agents) agent.reviewDuty = null;
+    }
     const reviewers = this.agents.filter((agent) => agent.id !== proposer.id && !this.blockFor(agent));
     const handoffId = this.db.run(
       'INSERT INTO handoffs (run_id, proposer_id, proposer_name, body, outstanding, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -966,7 +1130,7 @@ export class RunController {
       if (!agent.inTurn) agent.wantsTurn = true;
     }
     const who = reviewers.length ? `Under review by ${reviewers.map((agent) => agent.name).join(', ')}.` : 'No other agent is available to review it.';
-    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `${proposer.name} proposed handoff #${handoffId}. ${who}\n\n${body.slice(0, 6000)}` }, 'system', []);
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `${proposer.name} proposed handoff #${handoffId}${replaces ? `, replacing #${replaces.handoffId}` : ''}. ${who}` }, 'system', { handoffId });
     this.log(proposer, 'handoff', `${proposer.name} proposed handoff #${handoffId}. ${who}`);
   }
 
@@ -979,6 +1143,12 @@ export class RunController {
     this.db.run('UPDATE handoffs SET reviews = ? WHERE id = ?', JSON.stringify(this.review.verdicts), this.review.handoffId);
     const text = verdict === 'approve' ? 'approved' : verdict === 'object' ? `objected to` : 'did not review';
     this.log(agent, 'handoff', `${name} ${text} handoff #${this.review.handoffId}${issue ? `: ${issue}` : '.'}`);
+    // The proposer hears about an objection at once and can fix it while slower reviewers are still reading.
+    if (verdict === 'object' && this.review.pending.size > 0) {
+      this.board.post({ id: SYSTEM_ID, name: 'Runner' }, {
+        body: `${name} objected to handoff #${this.review.handoffId}: ${issue ?? ''}\n\nYou can propose a corrected handoff now; it replaces this one. Still reviewing: ${[...this.review.pending].map((id) => this.agents.find((candidate) => candidate.id === id)?.name ?? id).join(', ')}.`,
+      }, 'system', { to: [this.review.proposerId], reason: 'handoff' });
+    }
   }
 
   private completeReview(): void {
@@ -994,30 +1164,59 @@ export class RunController {
       const parts = [`Handoff #${review.handoffId} by ${proposer?.name ?? 'an agent'} was accepted.`];
       parts.push(approvals.length ? `Approved by ${approvals.join(', ')}.` : 'No other agent reviewed it.');
       if (abstained.length) parts.push(`${abstained.join(', ')} did not complete a review.`);
-      this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: parts.join(' ') }, 'system', []);
+      this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: parts.join(' ') }, 'system');
       this.finish('handoff', parts.join(' '));
       return;
     }
     this.db.run("UPDATE handoffs SET status = 'objected', resolved_at = ? WHERE id = ?", Date.now(), review.handoffId);
     const body = `Handoff #${review.handoffId} was returned to work. Objections:\n${objections.map((entry) => `- ${entry.name}: ${entry.issue ?? ''}`).join('\n')}`;
     // Everyone hears about the objections, which also wakes agents that were waiting.
-    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body }, 'system', this.agents.map((agent) => agent.id));
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body }, 'system', { to: this.agents.map((agent) => agent.id), reason: 'handoff' });
     this.log(null, 'handoff', `Handoff #${review.handoffId} returned to work with ${objections.length} objection${objections.length === 1 ? '' : 's'}.`);
     this.schedulePump();
   }
 
   // ---- transcripts -----------------------------------------------------
 
-  /** Shrink large tool results from turns before the previous one; the agent can call the tool again. */
+  /**
+   * Keep a long transcript within bounds. Between these points it only ever
+   * grows at the end: rewriting earlier messages makes the provider re-read
+   * everything at full price, and Claude refuses the conversation outright.
+   */
   private compact(agent: AgentRt): void {
-    const cutoff = agent.turnStarts[agent.turnStarts.length - 1];
-    if (cutoff === undefined) return;
+    if (transcriptChars(agent.messages) <= agent.compactAt) return;
+    if (this.trim(agent)) this.log(agent, 'turn', `Older tool results were trimmed from ${agent.name}'s context.`);
+    // Leave room to grow, so a transcript that stays large is not rewritten every turn.
+    if (agent.compactAt > 0) agent.compactAt = Math.max(COMPACT_AT_CHARS, Math.round(transcriptChars(agent.messages) * 1.5));
+  }
+
+  /** Shrink large tool results from turns before the latest one; the agent can call the tool again. */
+  private trim(agent: AgentRt): boolean {
+    const cutoff = agent.turnStarts[agent.turnStarts.length - 1] ?? 0;
+    let trimmed = false;
     for (let i = 0; i < cutoff; i += 1) {
       const message = agent.messages[i]!;
       if (message.role === 'tool' && typeof message.content === 'string' && message.content.length > TRIM_OVER_CHARS) {
         message.content = JSON.stringify({ trimmed: true, note: 'This older tool result was removed to save context. Call the tool again if you need it.' });
+        trimmed = true;
       }
     }
+    if (trimmed) this.forgetSigned(agent);
+    return trimmed;
+  }
+
+  /**
+   * Drop the provider's own copy of past replies, which carries Claude's signed
+   * thinking. The text and tool calls stay. Needed whenever history is changed.
+   */
+  private forgetSigned(agent: AgentRt, everyProvider = false): boolean {
+    let dropped = false;
+    for (const message of agent.messages) {
+      if (!message.providerState || !(everyProvider || message.providerState.provider === 'anthropic')) continue;
+      delete message.providerState;
+      dropped = true;
+    }
+    return dropped;
   }
 
   /** Last resort when the model rejects the context: keep only the current turn. */
@@ -1029,6 +1228,7 @@ export class RunController {
       ...current,
     ];
     agent.turnStarts = [1];
+    this.forgetSigned(agent);
   }
 
   // ---- persistence and views --------------------------------------------
@@ -1059,7 +1259,7 @@ export class RunController {
   }
 
   /** Live details the database does not hold. */
-  liveAgents(): Array<{ id: string; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turns: number; calls: number }> {
+  liveAgents(): Array<{ id: string; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turns: number; calls: number; turnMs: number | null }> {
     const flying = new Set([...this.inflight.values()].map((entry) => entry.turn));
     return this.agents.map((agent) => ({
       id: agent.id,
@@ -1069,12 +1269,17 @@ export class RunController {
       reviewing: agent.reviewDuty !== null,
       turns: agent.turns,
       calls: agent.calls,
+      turnMs: agent.turn ? Date.now() - agent.turn.startedAt : null,
     }));
   }
 
   liveCounters(): { callsUsed: number; activeMs: number; inFlight: number; queued: number } {
     return { callsUsed: this.callsUsed, activeMs: Math.round(this.activeMs()), inFlight: this.inflight.size, queued: this.waiters.length };
   }
+}
+
+function transcriptChars(messages: ChatMessage[]): number {
+  return messages.reduce((sum, message) => sum + (typeof message.content === 'string' ? message.content.length : 0) + (message.toolCalls ? JSON.stringify(message.toolCalls).length : 0), 0);
 }
 
 function toPromptJsonMessage(message: ChatMessage): ChatMessage {

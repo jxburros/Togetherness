@@ -83,10 +83,25 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       properties: {
         body: { type: 'string', description: 'The message.' },
         reply_to: { type: 'integer', description: 'Post number to reply to, to continue its thread.' },
-        mentions: { type: 'array', items: { type: 'string' }, description: 'Names of agents to notify. "all" notifies everyone.' },
-        files: { type: 'array', items: { type: 'string' }, description: 'Relative paths of files the message is about.' },
+        mentions: { type: 'array', items: { type: 'string' }, description: 'Names of agents to notify. "all" notifies every agent. "Jeffrey" addresses Jeffrey.' },
+        files: { type: 'array', items: { type: 'string' }, description: 'Files the message is about, as relative paths. Point at a place in the file with line numbers: "src/app.js:40" or "src/app.js:40-60".' },
+        ask: { type: 'string', enum: ['acknowledge', 'yes_no', 'choice'], description: 'Ask everyone in mentions for a quick response: "acknowledge" (they confirm they have seen it), "yes_no", or "choice" (one of the options in choices). Leave out when you do not need one.' },
+        choices: { type: 'array', items: { type: 'string' }, description: 'For ask "choice": 2 to 8 short options.' },
       },
       required: ['body'],
+    },
+  },
+  {
+    name: 'respond_to_post',
+    description: 'Acknowledge a post, or pick an answer to a question a post asks, without writing a reply. Use it instead of posting "thanks" or "got it".',
+    parameters: {
+      type: 'object',
+      properties: {
+        post_id: { type: 'integer', description: 'The post you are responding to.' },
+        choice: { type: 'string', description: 'For a question: one of its choices, exactly as written. Leave out to acknowledge.' },
+        note: { type: 'string', description: 'Optional: one short line of explanation. A note on an acknowledgement also wakes the author.' },
+      },
+      required: ['post_id'],
     },
   },
   {
@@ -119,7 +134,12 @@ export function checkArguments(call: ToolCall): { ok: true; args: Record<string,
   // Models often send a post number as a string.
   if (normalized && typeof normalized === 'object' && !Array.isArray(normalized)) {
     const record = { ...(normalized as Record<string, unknown>) };
-    if (typeof record.reply_to === 'string' && /^#?\d+$/.test(record.reply_to.trim())) record.reply_to = Number(record.reply_to.trim().replace('#', ''));
+    for (const key of ['reply_to', 'post_id']) {
+      const value = record[key];
+      if (typeof value === 'string' && /^#?\d+$/.test(value.trim())) record[key] = Number(value.trim().replace('#', ''));
+    }
+    // Optional arguments some models fill in with nothing.
+    for (const key of ['ask', 'choices', 'choice', 'note']) if (record[key] === null || record[key] === '') delete record[key];
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;
     if (record.base_revision === null) delete record.base_revision;
     normalized = record;

@@ -172,6 +172,20 @@ describe('live estimate for hidden reasoning', () => {
     expect(app().output).toBe(600 + 50_000);
   });
 
+  it('allows for cached input on providers that stream everything too', () => {
+    const plain = { forecast: undefined };
+    const first = ask(plain);
+    expect(ledger.tally(conn)).toBeCloseTo((10_000 * 10) / 1e6); // nothing to go by yet
+    ledger.reconcile(first, { inputTokens: 10_000, outputTokens: 0, cachedInputTokens: 9_000, estimated: false });
+    ledger.finish(first, 'done');
+    const settled = ledger.tally(conn);
+    const second = ask(plain);
+    expect(ledger.tally(conn) - settled).toBeCloseTo((1_000 * 10 + 9_000 * 1) / 1e6);
+    // Refused outright, so it is not billed.
+    ledger.finish(second, 'error', 'HTTP 400', true);
+    expect(ledger.tally(conn)).toBeCloseTo(settled);
+  });
+
   it('follows the visible output when there is more of it, and keeps the estimate of a canceled request', () => {
     const id = ask();
     ledger.accepted(id);
