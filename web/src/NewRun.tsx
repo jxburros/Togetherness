@@ -1,0 +1,169 @@
+import { useEffect, useState } from 'react';
+import type { AgentView } from './Agents';
+import { api, money, useAction, useLive } from './api';
+import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
+import type { ConnectionView } from './Providers';
+
+interface Meta {
+  defaults: DefaultValues;
+}
+
+interface Listing {
+  path: string;
+  parent: string | null;
+  dirs: string[];
+  files: number;
+  drives: string[];
+  home: string;
+}
+
+const STORAGE_KEY = 'togetherness.newRun';
+
+export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null; onStarted: (id: string) => void }) {
+  const meta = useLive<Meta>('/meta', ['providers']);
+  const agents = useLive<AgentView[]>('/agents', ['agents']);
+  const connections = useLive<ConnectionView[]>('/connections', ['providers', 'usage']);
+  const saved = (() => { try { return JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '{}'); } catch { return {}; } })();
+  const [directive, setDirective] = useState<string>(saved.directive ?? '');
+  const [selected, setSelected] = useState<string[]>(saved.selected ?? []);
+  const [folder, setFolder] = useState<string>(saved.folder ?? '');
+  const [browsing, setBrowsing] = useState(false);
+  const [limits, setLimits] = useState<Record<string, string>>({});
+  const [editDefaults, setEditDefaults] = useState<Record<string, string>>({});
+  const action = useAction();
+  const defaultsAction = useAction();
+
+  useEffect(() => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder }));
+  }, [directive, selected, folder]);
+
+  const known = new Set((agents.data ?? []).map((agent) => agent.id));
+  const chosen = selected.filter((id) => known.has(id));
+  const defaults = meta.data?.defaults;
+  const defaultCalls = defaults ? defaults.callsPerAgent * Math.max(1, chosen.length) : 0;
+  const byId = new Map((connections.data ?? []).map((connection) => [connection.id, connection]));
+  const usedConnections = [...new Set((agents.data ?? []).filter((agent) => chosen.includes(agent.id)).map((agent) => agent.connectionId))]
+    .map((id) => byId.get(id)).filter((connection): connection is ConnectionView => !!connection);
+
+  const start = () => action.run(async () => {
+    const result = await api<{ id: string }>('POST', '/runs', {
+      directive,
+      agentIds: chosen,
+      folder,
+      ...filled(limits),
+    });
+    onStarted(result.id);
+  });
+
+  return (
+    <section>
+      <h1>New Run</h1>
+      {activeRunId ? <div className="notice">A run is active. <a href={`#/run/${activeRunId}`}>Open it</a>; only one run can be active at a time.</div> : null}
+      <div className="card form">
+        <label className="full">Directive <span className="muted">(shared by every agent on the run)</span>
+          <textarea rows={7} value={directive} onChange={(event) => setDirective(event.target.value)} placeholder="What should the team deliver?" />
+        </label>
+
+        <h3>Agents</h3>
+        {agents.data?.length === 0 ? <p className="muted">No agents yet. <a href="#/agents">Create some</a>.</p> : null}
+        <div className="checks">
+          {agents.data?.map((agent) => {
+            const connection = byId.get(agent.connectionId);
+            return (
+              <label key={agent.id} className="check">
+                <input type="checkbox" checked={chosen.includes(agent.id)} onChange={(event) => setSelected(event.target.checked ? [...chosen, agent.id] : chosen.filter((id) => id !== agent.id))} />
+                <span><strong>{agent.name}</strong> <span className="muted small">{connection?.name ?? 'missing connection'} · {agent.model}</span></span>
+              </label>
+            );
+          })}
+        </div>
+
+        <h3>Working folder</h3>
+        <div className="row">
+          <input className="grow" value={folder} placeholder="Absolute path to the folder the agents will work in" onChange={(event) => setFolder(event.target.value)} />
+          <button className="btn" onClick={() => setBrowsing(!browsing)}>{browsing ? 'Close' : 'Browse…'}</button>
+        </div>
+        {browsing ? <FolderBrowser start={folder} onPick={(path) => { setFolder(path); setBrowsing(false); }} /> : null}
+        <p className="small muted">Agents can only list, read and write text files inside this folder. Links that lead out of it, <code>.git</code> and <code>.env</code> files are off limits to them.</p>
+
+        <h3>Limits</h3>
+        <p className="small muted">
+          Leave a field empty to use the default shown in it. Every limit can also be changed while the run is going. Reaching the call or time limit pauses the run so you can raise it and resume, or stop.
+        </p>
+        <LimitFields
+          keys={RUN_LIMIT_KEYS}
+          values={limits}
+          placeholders={defaults ? { ...defaults, maxCalls: defaultCalls, maxMinutes: defaults.minutes } : {}}
+          onChange={setLimits}
+        />
+        <details>
+          <summary className="muted small">Change the defaults for new runs</summary>
+          <LimitFields keys={DEFAULT_KEYS} values={editDefaults} placeholders={defaults ? { ...defaults } : {}} onChange={setEditDefaults} />
+          {defaultsAction.error ? <p className="error">{defaultsAction.error}</p> : null}
+          <button
+            className="btn"
+            disabled={defaultsAction.busy || Object.keys(filled(editDefaults)).length === 0}
+            onClick={() => defaultsAction.run(async () => { await api('PUT', '/settings', { runDefaults: filled(editDefaults) }); setEditDefaults({}); })}
+          >Save defaults</button>
+        </details>
+
+        <h3>This run will use</h3>
+        {chosen.length === 0 ? <p className="muted small">Select agents to see the folder and providers.</p> : (
+          <table className="table small">
+            <tbody>
+              <tr><th>Folder</th><td><code>{folder || 'not chosen'}</code></td></tr>
+              {usedConnections.map((connection) => (
+                <tr key={connection.id}>
+                  <th>{connection.name}</th>
+                  <td>
+                    {connection.kind} · {money(connection.cap.tally, connection.currency)} of {money(connection.capNoMore, connection.currency)} / {money(connection.capStop, connection.currency)} caps
+                    {connection.cap.noMore ? <span className="chip nomore"> at cap: will not accept calls</span> : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {action.error ? <p className="error">{action.error}</p> : null}
+        <button className="btn primary big" disabled={action.busy || !!activeRunId || chosen.length === 0 || !directive.trim() || !folder.trim()} onClick={start}>Start</button>
+      </div>
+    </section>
+  );
+}
+
+function FolderBrowser({ start, onPick }: { start: string; onPick: (path: string) => void }) {
+  const [listing, setListing] = useState<Listing | null>(null);
+  const [name, setName] = useState('');
+  const action = useAction();
+  const open = (path?: string) => action.run(async () => setListing(await api<Listing>('GET', `/fs${path ? `?path=${encodeURIComponent(path)}` : ''}`)));
+  useEffect(() => {
+    void (async () => {
+      const ok = start.trim() ? await open(start.trim()) : false;
+      if (!ok) await open();
+    })();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!listing) return <div className="browser">{action.error ? <span className="error">{action.error}</span> : 'Loading…'}</div>;
+  const separator = listing.path.includes('\\') ? '\\' : '/';
+  const join = (dir: string) => (listing.path.endsWith(separator) ? `${listing.path}${dir}` : `${listing.path}${separator}${dir}`);
+  return (
+    <div className="browser">
+      <div className="row between">
+        <code>{listing.path}</code>
+        <button className="btn primary" onClick={() => onPick(listing.path)}>Use this folder</button>
+      </div>
+      <div className="small muted">{listing.dirs.length} folder{listing.dirs.length === 1 ? '' : 's'}, {listing.files} file{listing.files === 1 ? '' : 's'} here</div>
+      {action.error ? <p className="error">{action.error}</p> : null}
+      <div className="dirs">
+        {listing.drives.map((drive) => <button key={drive} className="btn chipbtn" onClick={() => open(drive)}>{drive}</button>)}
+        <button className="btn chipbtn" onClick={() => open(listing.home)}>Home</button>
+        {listing.parent ? <button className="btn chipbtn" onClick={() => open(listing.parent!)}>↑ Up</button> : null}
+        {listing.dirs.map((dir) => <button key={dir} className="btn chipbtn dir" onClick={() => open(join(dir))}>{dir}</button>)}
+      </div>
+      <div className="row">
+        <input value={name} placeholder="New folder name" onChange={(event) => setName(event.target.value)} />
+        <button className="btn" disabled={!name.trim()} onClick={() => action.run(async () => { const made = await api<{ path: string }>('POST', '/fs/mkdir', { path: listing.path, name }); setName(''); await open(made.path); })}>Create folder</button>
+      </div>
+    </div>
+  );
+}

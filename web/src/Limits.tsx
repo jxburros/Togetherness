@@ -1,0 +1,82 @@
+import { useId } from 'react';
+
+export interface LimitValues {
+  maxCalls: number;
+  maxMinutes: number;
+  turnSteps: number;
+  retries: number;
+  boardWindow: number;
+  digestSeconds: number;
+  maxFileKb: number;
+  maxPostChars: number;
+  maxListEntries: number;
+}
+
+export interface DefaultValues extends Omit<LimitValues, 'maxCalls' | 'maxMinutes'> {
+  callsPerAgent: number;
+  minutes: number;
+}
+
+interface Field {
+  label: string;
+  hint: string;
+  step?: string;
+}
+
+const FIELDS: Record<string, Field> = {
+  maxCalls: { label: 'Model calls', hint: 'Every request counts, including local calls and retries.' },
+  callsPerAgent: { label: 'Model calls per agent', hint: 'A new run starts with this many calls for each selected agent.' },
+  maxMinutes: { label: 'Minutes', hint: 'Active time; the clock stops while paused.', step: 'any' },
+  minutes: { label: 'Minutes', hint: 'Active time; the clock stops while paused.', step: 'any' },
+  turnSteps: { label: 'Calls per turn', hint: 'Most model calls one agent makes before another turn is scheduled.' },
+  retries: { label: 'Retries', hint: 'After a transient provider failure. Each retry is a model call.' },
+  digestSeconds: { label: 'Unaddressed-post interval (seconds)', hint: 'How long a post with no mentions may wait before waiting agents are woken to read it. 0 wakes them at once.', step: 'any' },
+  boardWindow: { label: 'Board posts per briefing', hint: 'Recent posts shown at the start of a turn, besides notifications.' },
+  maxFileKb: { label: 'Largest file (KB)', hint: 'Bigger files cannot be read or written by agents.' },
+  maxPostChars: { label: 'Longest post (characters)', hint: 'Longer content belongs in a file.' },
+  maxListEntries: { label: 'Files listed', hint: 'Most entries list_files returns.' },
+};
+
+export const RUN_LIMIT_KEYS = ['maxCalls', 'maxMinutes', 'turnSteps', 'retries', 'digestSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries'] as const;
+export const DEFAULT_KEYS = ['callsPerAgent', 'minutes', 'turnSteps', 'retries', 'digestSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries'] as const;
+
+/** Number inputs for a set of limits. Empty means "leave as it is" and shows the current value as a placeholder. */
+export function LimitFields({ keys, values, placeholders, onChange }: {
+  keys: readonly string[];
+  values: Record<string, string>;
+  placeholders: Record<string, number | undefined>;
+  onChange: (next: Record<string, string>) => void;
+}) {
+  const prefix = useId();
+  return (
+    <div className="fields limits">
+      {keys.map((key) => {
+        const field = FIELDS[key]!;
+        const id = `${prefix}-${key}`;
+        return (
+          <div className="field" key={key}>
+            <label htmlFor={id}>{field.label}</label>
+            <input
+              id={id}
+              type="number"
+              min={0}
+              step={field.step ?? 1}
+              aria-describedby={`${id}-hint`}
+              value={values[key] ?? ''}
+              placeholder={placeholders[key] === undefined ? '' : String(placeholders[key])}
+              onChange={(event) => onChange({ ...values, [key]: event.target.value })}
+            />
+            <span id={`${id}-hint`} className="hint">{field.hint}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Only the fields the user filled in, as numbers. */
+export function filled(values: Record<string, string>): Record<string, number> {
+  const result: Record<string, number> = {};
+  for (const [key, value] of Object.entries(values)) if (value.trim() !== '') result[key] = Number(value);
+  return result;
+}

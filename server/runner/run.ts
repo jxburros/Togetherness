@@ -1,0 +1,1008 @@
+import type { AIError, ChatMessage, ToolCall, ToolSchema } from '@jxburros/ai-nugget';
+import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
+import { Board, BoardError, SYSTEM_ID, USER_ID, type PostView } from '../board.js';
+import type { Db } from '../db.js';
+import { parseJson } from '../db.js';
+import type { EventHub } from '../events.js';
+import type { Providers } from '../providers.js';
+import { InputError } from '../providers.js';
+import { meteredFetch } from '../meter.js';
+import { estimateRequestTokens, type Ledger } from '../usage.js';
+import { BoundaryError, ConflictError, FileError, Workspace } from '../workspace.js';
+import { mergeLimits, type Limits } from './limits.js';
+import { briefing, systemPrompt } from './prompt.js';
+import { TOOL_SCHEMAS, checkArguments } from './tools.js';
+
+export type { Limits };
+
+export type RunStatus = 'running' | 'paused' | 'ended';
+export type PauseReason = 'user' | 'limit_calls' | 'limit_time' | 'blocked';
+export type Outcome = 'handoff' | 'idle' | 'stopped' | 'limit' | 'blocked' | 'interrupted';
+
+export interface AgentSeed {
+  id: string;
+  position: number;
+  name: string;
+  connectionId: string;
+  connectionName: string;
+  model: string;
+  instructions: string;
+}
+
+type BlockKind = 'cap' | 'rate' | 'unavailable' | 'agent' | 'context';
+
+interface Turn {
+  fenced: boolean;
+  reviewing: number | null;
+  steps: number;
+  nudges: number;
+  finished: { action: string; note?: string } | null;
+}
+
+interface AgentRt extends AgentSeed {
+  toolMode: 'native' | 'promptJson';
+  messages: ChatMessage[];
+  turnStarts: number[];
+  state: 'ready' | 'working' | 'waiting' | 'blocked';
+  detail: string | null;
+  wantsTurn: boolean;
+  inTurn: boolean;
+  turn: Turn | null;
+  turns: number;
+  calls: number;
+  lastTurnEndedAt: number;
+  lastSeenPostId: number;
+  reviewDuty: number | null;
+  reviewAttempts: number;
+  blocked: { kind: BlockKind; detail: string } | null;
+  note: string | null;
+  hardCompacted: boolean;
+}
+
+interface Review {
+  handoffId: number;
+  proposerId: string;
+  pending: Set<string>;
+  verdicts: Array<{ agentId: string; name: string; verdict: 'approve' | 'object' | 'abstain'; issue?: string }>;
+}
+
+interface Waiter {
+  agent: AgentRt;
+  turn: Turn;
+  seq: number;
+  resolve: () => void;
+  reject: (error: Error) => void;
+}
+
+/** Ends an agent's turn from inside: the run stopped, the call was fenced off, or the provider cannot be used. */
+class Halt extends Error {
+  constructor(readonly kind: 'ended' | 'fenced' | 'blocked', readonly block?: { kind: BlockKind; detail: string }) {
+    super(kind);
+  }
+}
+
+const RETRY_BASE_MS = Number(process.env.TOGETHERNESS_RETRY_BASE_MS ?? 1500);
+const TRIM_OVER_CHARS = 1200;
+
+const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+  if (signal.aborted) return resolve();
+  const timer = setTimeout(done, ms);
+  function done() {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', done);
+    resolve();
+  }
+  signal.addEventListener('abort', done, { once: true });
+});
+
+/**
+ * One run: the scheduler, the agents' private transcripts, and the gate every
+ * model call and every tool action passes through.
+ *
+ * Each agent's turn runs as its own task. Before every model request the turn
+ * asks for a slot; slots are granted only while the run is running, the run's
+ * limits have room, the agent's provider is under its No More Requests cap,
+ * and the connection has a free in-flight place. That single gate is what
+ * Pause, the limits, and the provider caps act on.
+ */
+export class RunController {
+  readonly board: Board;
+  readonly workspace: Workspace;
+  status: RunStatus = 'running';
+  pauseReason: PauseReason | null = null;
+  outcome: Outcome | null = null;
+  reason: string | null = null;
+
+  private agents: AgentRt[];
+  private waiters: Waiter[] = [];
+  private seq = 0;
+  private active = new Map<string, number>();
+  private inflight = new Map<string, { controller: AbortController; connectionId: string; turn: Turn }>();
+  private unavailable = new Map<string, string>();
+  private review: Review | null = null;
+  private callsUsed = 0;
+  private accumulatedMs = 0;
+  private resumedAt = Date.now();
+  private ticker: NodeJS.Timeout | undefined;
+  private pumpQueued = false;
+  private stopSignal = new AbortController();
+  private unsubscribe: () => void = () => undefined;
+  private onEnded: () => void = () => undefined;
+
+  constructor(
+    private db: Db,
+    private hub: EventHub,
+    private providers: Providers,
+    private ledger: Ledger,
+    readonly id: string,
+    readonly directive: string,
+    readonly folder: string,
+    private limits: Limits,
+    seeds: AgentSeed[],
+  ) {
+    this.agents = seeds.map((seed) => {
+      const row = this.providers.row(seed.connectionId);
+      return {
+        ...seed,
+        toolMode: row ? this.providers.toolModeOf(row) : 'native',
+        messages: [],
+        turnStarts: [],
+        state: 'ready',
+        detail: null,
+        wantsTurn: true,
+        inTurn: false,
+        turn: null,
+        turns: 0,
+        calls: 0,
+        lastTurnEndedAt: 0,
+        lastSeenPostId: 0,
+        reviewDuty: null,
+        reviewAttempts: 0,
+        blocked: null,
+        note: null,
+        hardCompacted: false,
+      };
+    });
+    this.board = new Board(db, hub, id, this.agents.map((agent) => ({ id: agent.id, name: agent.name })));
+    this.workspace = new Workspace(db, id, folder);
+    this.applyLimits();
+    this.board.setNotifier((agentId) => {
+      if (this.status === 'ended') return;
+      const agent = this.agents.find((candidate) => candidate.id === agentId);
+      // An agent that is mid-turn keeps the message in its inbox; it is picked up on its next turn.
+      if (agent && !agent.inTurn) agent.wantsTurn = true;
+      this.schedulePump();
+    });
+  }
+
+  start(onEnded: () => void): void {
+    this.onEnded = onEnded;
+    this.resumedAt = Date.now();
+    this.unsubscribe = this.ledger.onUpdate((connectionId) => this.onUsage(connectionId));
+    this.ticker = setInterval(() => this.tick(), 1000);
+    this.ticker.unref?.();
+    this.log(null, 'run', `Run started with ${this.agents.map((agent) => agent.name).join(', ')}.`);
+    this.schedulePump();
+  }
+
+  // ---- time and limits -------------------------------------------------
+
+  activeMs(): number {
+    return this.accumulatedMs + (this.status === 'running' ? Date.now() - this.resumedAt : 0);
+  }
+
+  private tick(): void {
+    if (this.status !== 'running') return;
+    this.persistRun();
+    if (this.activeMs() >= this.limits.maxMinutes * 60_000) {
+      this.pause('limit_time');
+      return;
+    }
+    if (this.deliverDigests(false)) this.schedulePump();
+    this.hub.emit(`run:${this.id}`);
+  }
+
+  /** Push the limits that other parts enforce out to them. */
+  private applyLimits(): void {
+    this.workspace.limits.maxFileBytes = this.limits.maxFileKb * 1024;
+    this.workspace.limits.maxListEntries = this.limits.maxListEntries;
+    this.board.maxPostChars = this.limits.maxPostChars;
+    this.board.unaddressedWakes = this.limits.digestSeconds === 0;
+  }
+
+  /**
+   * Unaddressed posts do not wake anyone when they are posted. A waiting agent
+   * is given its backlog in one turn once the oldest unread one has waited the
+   * digest interval, or straight away (`now`) when the run would otherwise go
+   * idle with posts nobody has read.
+   */
+  private deliverDigests(now: boolean): boolean {
+    const due: string[] = [];
+    for (const agent of this.agents) {
+      if (agent.inTurn || agent.wantsTurn || agent.blocked) continue;
+      const oldest = this.board.oldestUnaddressed(agent.id);
+      if (oldest === null) continue;
+      if (!now && Date.now() - oldest < this.limits.digestSeconds * 1000) continue;
+      agent.wantsTurn = true;
+      due.push(agent.name);
+    }
+    if (due.length) this.log(null, 'run', `Unaddressed posts handed to ${due.join(', ')}.`);
+    return due.length > 0;
+  }
+
+  getLimits(): Limits {
+    return { ...this.limits };
+  }
+
+  /** Any limit can be changed at any point in a run; the change applies from the next call. */
+  setLimits(input: Partial<Record<keyof Limits, unknown>>): void {
+    if (this.status === 'ended') throw new InputError('This run has ended.');
+    const before = this.limits;
+    const next = mergeLimits(before, input);
+    this.limits = next;
+    this.applyLimits();
+    const { maxCalls, maxMinutes, turnSteps, ...options } = next;
+    this.db.run('UPDATE runs SET max_calls = ?, max_minutes = ?, turn_steps = ?, options = ? WHERE id = ?', maxCalls, maxMinutes, turnSteps, JSON.stringify(options), this.id);
+    const changed = (Object.keys(next) as Array<keyof Limits>).filter((key) => next[key] !== before[key]).map((key) => `${key} ${before[key]} to ${next[key]}`);
+    if (changed.length) this.log(null, 'run', `Limits changed: ${changed.join(', ')}.`);
+    this.schedulePump();
+  }
+
+  // ---- controls --------------------------------------------------------
+
+  /** Hold new calls and let in-flight calls settle. */
+  pause(reason: PauseReason): void {
+    if (this.status !== 'running') return;
+    this.accumulatedMs = this.activeMs();
+    this.status = 'paused';
+    this.pauseReason = reason;
+    const text: Record<PauseReason, string> = {
+      user: 'Paused. New model calls are held; calls already in flight will finish.',
+      limit_calls: `Paused at the model-call limit (${this.callsUsed} of ${this.limits.maxCalls}). Raise the limit and resume, or stop the run.`,
+      limit_time: `Paused at the time limit (${this.limits.maxMinutes} minutes). Raise the limit and resume, or stop the run.`,
+      blocked: `Paused: no agent can make progress. ${this.blockedSummary()}`,
+    };
+    this.reason = text[reason];
+    this.log(null, 'run', text[reason]);
+    this.persistRun();
+  }
+
+  resume(): void {
+    if (this.status !== 'paused') throw new InputError('The run is not paused.');
+    if (this.callsUsed >= this.limits.maxCalls && this.pauseReason === 'limit_calls') {
+      throw new InputError(`All ${this.limits.maxCalls} model calls are used. Raise the call limit before resuming.`);
+    }
+    if (this.accumulatedMs >= this.limits.maxMinutes * 60_000) throw new InputError('The time limit is used up. Raise it before resuming.');
+    // Resuming is also "try again": forget transient provider failures and let blocked agents re-check.
+    this.unavailable.clear();
+    for (const agent of this.agents) {
+      if (agent.blocked && agent.blocked.kind !== 'context') {
+        agent.blocked = null;
+        agent.wantsTurn = true;
+        this.setState(agent, 'ready', null);
+      }
+    }
+    this.status = 'running';
+    this.pauseReason = null;
+    this.reason = null;
+    this.resumedAt = Date.now();
+    this.log(null, 'run', 'Resumed.');
+    this.persistRun();
+    this.schedulePump();
+  }
+
+  /** Global Stop Now. */
+  stop(): void {
+    if (this.status === 'ended') return;
+    if (this.status === 'paused' && (this.pauseReason === 'limit_calls' || this.pauseReason === 'limit_time')) {
+      const which = this.pauseReason === 'limit_calls' ? `the model-call limit (${this.callsUsed} of ${this.limits.maxCalls})` : `the time limit (${this.limits.maxMinutes} minutes)`;
+      this.finish('limit', `The run reached ${which} and was ended there.`);
+    } else if (this.status === 'paused' && this.pauseReason === 'blocked') {
+      this.finish('blocked', `No agent could make progress. ${this.blockedSummary()}`);
+    } else {
+      this.finish('stopped', 'Stopped by Jeffrey. Queued work was canceled and in-flight calls were aborted; anything they tried to do afterwards was rejected.');
+    }
+  }
+
+  private finish(outcome: Outcome, reason: string): void {
+    if (this.status === 'ended') return;
+    this.accumulatedMs = this.activeMs();
+    this.status = 'ended';
+    this.pauseReason = null;
+    this.outcome = outcome;
+    this.reason = reason;
+    if (this.ticker) clearInterval(this.ticker);
+    this.unsubscribe();
+    // Fence first, then abort: a call that completes in the same instant still cannot act.
+    for (const agent of this.agents) {
+      if (agent.turn) agent.turn.fenced = true;
+      if (agent.state === 'working') this.setState(agent, 'ready', null);
+    }
+    this.stopSignal.abort();
+    for (const entry of this.inflight.values()) entry.controller.abort();
+    for (const waiter of this.waiters.splice(0)) waiter.reject(new Halt('ended'));
+    this.log(null, 'run', `Run ended: ${outcome}. ${reason}`);
+    this.db.run('UPDATE runs SET status = ?, pause_reason = NULL, outcome = ?, reason = ?, ended_at = ?, active_ms = ?, calls_used = ? WHERE id = ?',
+      'ended', outcome, reason, Date.now(), Math.round(this.accumulatedMs), this.callsUsed, this.id);
+    this.hub.emit(`run:${this.id}`);
+    this.hub.emit('runs');
+    this.onEnded();
+  }
+
+  userPost(input: { body: unknown; replyTo?: unknown; mentions?: unknown }): PostView {
+    if (this.status === 'ended') throw new InputError('This run has ended.');
+    try {
+      const post = this.board.post({ id: USER_ID, name: 'Jeffrey' }, input);
+      this.log(null, 'post', `Jeffrey posted #${post.id}.`);
+      return post;
+    } catch (error) {
+      if (error instanceof BoardError || error instanceof BoundaryError) throw new InputError(error.message);
+      throw error;
+    }
+  }
+
+  // ---- provider caps ---------------------------------------------------
+
+  private onUsage(connectionId: string): void {
+    if (this.status === 'ended') return;
+    const cap = this.ledger.capState(connectionId);
+    if (cap.stop) this.cancelConnection(connectionId, `Provider Stop Now: ${this.connectionName(connectionId)} reached its stop cap.`);
+    if (!cap.noMore) {
+      // A cap was raised or the tally was reset: agents held back by it are eligible again.
+      for (const agent of this.agents) {
+        if (agent.connectionId === connectionId && agent.blocked && (agent.blocked.kind === 'cap' || agent.blocked.kind === 'rate')) {
+          agent.blocked = null;
+          agent.wantsTurn = true;
+          this.setState(agent, 'ready', null);
+        }
+      }
+    }
+    this.schedulePump();
+  }
+
+  /** Abort this connection's in-flight requests and fence off whatever they were about to do. */
+  private cancelConnection(connectionId: string, why: string): void {
+    let any = false;
+    for (const entry of this.inflight.values()) {
+      if (entry.connectionId !== connectionId || entry.turn.fenced) continue;
+      entry.turn.fenced = true;
+      entry.controller.abort();
+      any = true;
+    }
+    if (any) this.log(null, 'provider', `${why} Its in-flight requests were canceled.`);
+  }
+
+  private connectionName(connectionId: string): string {
+    return this.agents.find((agent) => agent.connectionId === connectionId)?.connectionName ?? connectionId;
+  }
+
+  /** Why this agent cannot dispatch a call right now, if it cannot. */
+  private blockFor(agent: AgentRt): { kind: BlockKind; detail: string } | null {
+    if (agent.blocked?.kind === 'context' || agent.blocked?.kind === 'agent') return agent.blocked;
+    const row = this.providers.row(agent.connectionId);
+    if (!row) return { kind: 'unavailable', detail: `Connection ${agent.connectionName} no longer exists.` };
+    const down = this.unavailable.get(agent.connectionId);
+    if (down) return { kind: 'unavailable', detail: down };
+    if (!this.ledger.ratesFor(agent.connectionId, agent.model)) {
+      return { kind: 'rate', detail: `${agent.model} on ${row.name} has no rate set, so it cannot run against the dollar caps.` };
+    }
+    const cap = this.ledger.capState(agent.connectionId);
+    if (cap.noMore) return { kind: 'cap', detail: `${row.name} is at its No More Requests cap (${cap.tally.toFixed(4)} of ${cap.capNoMore.toFixed(2)} ${row.currency}).` };
+    return null;
+  }
+
+  private blockedSummary(): string {
+    const details = [...new Set(this.agents.filter((agent) => agent.blocked).map((agent) => `${agent.name}: ${agent.blocked!.detail}`))];
+    return details.join(' ');
+  }
+
+  // ---- scheduling ------------------------------------------------------
+
+  private schedulePump(): void {
+    if (this.pumpQueued) return;
+    this.pumpQueued = true;
+    setImmediate(() => {
+      this.pumpQueued = false;
+      try {
+        this.pump();
+      } catch (error) {
+        console.error('[run] scheduler error', error);
+      }
+    });
+  }
+
+  /** Reviews first, then agents with messages addressed to them, then whoever has waited longest. */
+  private priority(agent: AgentRt): number {
+    if (agent.reviewDuty !== null) return 0;
+    if (this.board.hasUnread(agent.id)) return 1;
+    return 2;
+  }
+
+  private pump(): void {
+    if (this.status === 'ended') {
+      for (const waiter of this.waiters.splice(0)) waiter.reject(new Halt('ended'));
+      return;
+    }
+    // Fenced and blocked waiters leave the queue even while paused, so in-flight work can settle.
+    for (const waiter of [...this.waiters]) {
+      const block = waiter.turn.fenced ? null : this.blockFor(waiter.agent);
+      if (!waiter.turn.fenced && !block) continue;
+      this.waiters.splice(this.waiters.indexOf(waiter), 1);
+      waiter.reject(waiter.turn.fenced ? new Halt('fenced') : new Halt('blocked', block!));
+    }
+    if (this.status !== 'running') return;
+    if (this.activeMs() >= this.limits.maxMinutes * 60_000) {
+      this.pause('limit_time');
+      return;
+    }
+
+    const queue = [...this.waiters].sort((a, b) => this.priority(a.agent) - this.priority(b.agent) || a.seq - b.seq);
+    for (const waiter of queue) {
+      if (this.callsUsed >= this.limits.maxCalls) {
+        this.pause('limit_calls');
+        return;
+      }
+      const row = this.providers.row(waiter.agent.connectionId);
+      const inFlight = this.active.get(waiter.agent.connectionId) ?? 0;
+      if (!row || inFlight >= row.max_concurrent) continue;
+      this.waiters.splice(this.waiters.indexOf(waiter), 1);
+      this.active.set(waiter.agent.connectionId, inFlight + 1);
+      this.callsUsed += 1;
+      waiter.agent.calls += 1;
+      waiter.resolve();
+    }
+
+    const ready = this.agents
+      .filter((agent) => agent.wantsTurn && !agent.inTurn)
+      .sort((a, b) => this.priority(a) - this.priority(b) || a.lastTurnEndedAt - b.lastTurnEndedAt || a.position - b.position);
+    for (const agent of ready) {
+      const block = this.blockFor(agent);
+      if (block) {
+        agent.blocked = block;
+        this.setState(agent, 'blocked', block.detail);
+        continue;
+      }
+      if (this.callsUsed >= this.limits.maxCalls) {
+        this.pause('limit_calls');
+        return;
+      }
+      this.startTurn(agent);
+    }
+
+    if (this.agents.some((agent) => agent.inTurn) || this.waiters.length > 0 || this.inflight.size > 0) {
+      this.persistRun();
+      return;
+    }
+    this.settle();
+  }
+
+  /** Nothing is running and nothing is queued: decide what that means. */
+  private settle(): void {
+    if (this.review) {
+      // A reviewer whose provider cannot be used is not an available reviewer.
+      for (const id of [...this.review.pending]) {
+        const agent = this.agents.find((candidate) => candidate.id === id);
+        if (!agent || agent.blocked) this.recordVerdict(agent ?? null, id, 'abstain', 'Provider unavailable during review.');
+      }
+      if (this.review && this.review.pending.size === 0) {
+        this.completeReview();
+        return;
+      }
+    }
+    // Posts nobody has read are pending messages: hand them over rather than going idle.
+    if (this.deliverDigests(true)) {
+      this.schedulePump();
+      return;
+    }
+    const stuck = this.agents.filter((agent) => agent.wantsTurn);
+    if (stuck.length > 0) {
+      this.pause('blocked');
+      return;
+    }
+    this.finish('idle', 'Every agent was waiting and there were no pending messages, calls or actions.');
+  }
+
+  private requestSlot(agent: AgentRt, turn: Turn): Promise<void> {
+    if (this.status === 'ended') return Promise.reject(new Halt('ended'));
+    if (turn.fenced) return Promise.reject(new Halt('fenced'));
+    return new Promise<void>((resolve, reject) => {
+      this.waiters.push({ agent, turn, seq: this.seq += 1, resolve, reject });
+      this.schedulePump();
+    });
+  }
+
+  private releaseSlot(connectionId: string): void {
+    this.active.set(connectionId, Math.max(0, (this.active.get(connectionId) ?? 1) - 1));
+    this.schedulePump();
+  }
+
+  // ---- turns -----------------------------------------------------------
+
+  private startTurn(agent: AgentRt): void {
+    const turn: Turn = { fenced: false, reviewing: null, steps: 0, nudges: 0, finished: null };
+    agent.inTurn = true;
+    agent.wantsTurn = false;
+    agent.turn = turn;
+    agent.blocked = null;
+    this.setState(agent, 'working', null);
+    this.runTurn(agent, turn)
+      .catch((error) => {
+        if (!(error instanceof Halt)) {
+          console.error(`[run] turn failed for ${agent.name}`, error);
+          this.log(agent, 'error', `Turn failed: ${error instanceof Error ? error.message : 'unknown error'}`);
+          agent.blocked = { kind: 'agent', detail: 'An internal error ended this agent\'s turn.' };
+          this.setState(agent, 'blocked', agent.blocked.detail);
+        }
+      })
+      .finally(() => {
+        agent.inTurn = false;
+        agent.turn = null;
+        agent.lastTurnEndedAt = Date.now();
+        this.persistAgent(agent);
+        if (this.review && this.review.pending.size === 0) this.completeReview();
+        this.schedulePump();
+      });
+  }
+
+  private async runTurn(agent: AgentRt, turn: Turn): Promise<void> {
+    this.compact(agent);
+    const opening = agent.turns === 0;
+    agent.turns += 1;
+    const notifications = this.board.takeNotifications(agent.id);
+    const recent = this.limits.boardWindow > 0 ? this.board.recent(this.limits.boardWindow, agent.lastSeenPostId) : [];
+    agent.lastSeenPostId = this.board.lastPostId();
+    let review: { id: number; proposer: string; body: string; outstanding: string[] } | null = null;
+    if (this.review && agent.reviewDuty === this.review.handoffId) {
+      const row = this.db.get<{ id: number; proposer_name: string; body: string; outstanding: string }>('SELECT * FROM handoffs WHERE id = ?', this.review.handoffId);
+      if (row) {
+        review = { id: row.id, proposer: row.proposer_name, body: row.body, outstanding: parseJson<string[]>(row.outstanding, []) };
+        turn.reviewing = row.id;
+      }
+    }
+    agent.turnStarts.push(agent.messages.length);
+    agent.messages.push({
+      role: 'user',
+      content: briefing({
+        turn: agent.turns,
+        notifications,
+        recent,
+        callsLeft: Math.max(0, this.limits.maxCalls - this.callsUsed),
+        minutesLeft: (this.limits.maxMinutes * 60_000 - this.activeMs()) / 60_000,
+        note: agent.note,
+        review,
+        opening,
+      }),
+    });
+    agent.note = null;
+    this.log(agent, 'turn', `${agent.name} started turn ${agent.turns}${review ? ` (reviewing handoff #${review.id})` : ''}${notifications.length ? ` with ${notifications.length} notification${notifications.length === 1 ? '' : 's'}` : ''}.`);
+
+    try {
+      while (turn.steps < this.limits.turnSteps && !turn.finished) {
+        const reply = await this.modelCall(agent, turn);
+        turn.steps += 1;
+        if (turn.fenced || this.status === 'ended') throw new Halt(this.status === 'ended' ? 'ended' : 'fenced');
+
+        if (reply.truncated) {
+          agent.messages.push({ role: 'assistant', content: reply.text || '(response cut off)' });
+          agent.messages.push({ role: 'user', content: 'Your last response hit the output limit and was cut off, so none of its tool calls ran. Send smaller pieces: write large files in sections with write_file followed by edit_file, or split them across files.' });
+          this.log(agent, 'error', `${agent.name}'s response was cut off at the output limit; no tool calls ran.`);
+          continue;
+        }
+        if (reply.calls.length === 0) {
+          agent.messages.push({ role: 'assistant', content: reply.text || '(no content)' });
+          turn.nudges += 1;
+          if (turn.nudges >= 2) {
+            turn.finished = { action: 'wait', note: 'Ended the turn without calling finish_turn.' };
+            break;
+          }
+          agent.messages.push({ role: 'user', content: 'That reply called no tool, so nobody saw it. Use post_message to tell the team something, and end your turn with finish_turn.' });
+          continue;
+        }
+
+        const results: ChatMessage[] = [];
+        for (const call of reply.calls) {
+          const outcome = await this.executeCall(agent, turn, call);
+          results.push({ role: 'tool', toolCallId: call.id, name: call.name, content: JSON.stringify(outcome) });
+        }
+        // The assistant message and all of its results are added together so the transcript is never left half-answered.
+        agent.messages.push(agent.toolMode === 'promptJson'
+          ? { role: 'assistant', content: reply.text }
+          : { role: 'assistant', content: reply.text, providerState: reply.providerState, toolCalls: reply.calls });
+        agent.messages.push(...results);
+        if (turn.fenced) throw new Halt('fenced');
+      }
+    } catch (error) {
+      if (!(error instanceof Halt)) throw error;
+      if (error.kind === 'ended') return;
+      const block = error.block ?? this.blockFor(agent) ?? { kind: 'cap' as const, detail: 'The provider canceled this agent\'s request.' };
+      agent.blocked = block;
+      // An agent whose context no longer fits cannot be helped by waiting; the rest of the team carries on without it.
+      agent.wantsTurn = block.kind !== 'context';
+      agent.note = 'Your previous turn was interrupted before it finished. Check the board and the files before continuing; an action you intended may not have happened.';
+      this.setState(agent, 'blocked', block.detail);
+      this.log(agent, 'provider', `${agent.name} cannot continue: ${block.detail}`);
+      return;
+    }
+    this.applyFinish(agent, turn);
+  }
+
+  private applyFinish(agent: AgentRt, turn: Turn): void {
+    const finished = turn.finished ?? { action: 'continue', note: 'Used all the model calls allowed in one turn.' };
+    const verdictGiven = finished.action === 'approve_handoff' || finished.action === 'object_to_handoff';
+    if (turn.reviewing !== null && this.review?.handoffId === turn.reviewing && agent.reviewDuty === turn.reviewing && !verdictGiven) {
+      agent.reviewAttempts += 1;
+      if (agent.reviewAttempts >= 2) {
+        this.recordVerdict(agent, agent.id, 'abstain', 'Did not give a verdict in two review turns.');
+        agent.wantsTurn = this.board.hasUnread(agent.id);
+        this.setState(agent, agent.wantsTurn ? 'ready' : 'waiting', 'Did not complete the review.');
+      } else {
+        agent.wantsTurn = true;
+        agent.note = `You still owe a verdict on handoff #${turn.reviewing}. End this turn with approve_handoff or object_to_handoff.`;
+        this.setState(agent, 'ready', 'Review not finished.');
+      }
+      return;
+    }
+    if (finished.action === 'continue') {
+      agent.wantsTurn = true;
+      this.setState(agent, 'ready', finished.note ?? null);
+    } else {
+      // Messages that arrived during the turn are pending work: the agent goes again rather than idling.
+      agent.wantsTurn = this.board.hasUnread(agent.id) || agent.reviewDuty !== null;
+      this.setState(agent, agent.wantsTurn ? 'ready' : 'waiting', finished.note ?? null);
+    }
+    this.log(agent, 'turn', `${agent.name} ended turn ${agent.turns}: ${finished.action}${finished.note ? ` (${finished.note})` : ''}.`);
+  }
+
+  // ---- model calls -----------------------------------------------------
+
+  private async modelCall(agent: AgentRt, turn: Turn): Promise<{ text: string; calls: ToolCall[]; providerState: ChatMessage['providerState']; truncated: boolean }> {
+    for (let attempt = 1; ; attempt += 1) {
+      await this.requestSlot(agent, turn);
+      const row = this.providers.row(agent.connectionId);
+      let requestId: string | null = null;
+      let failure: AIError | null = null;
+      let text = '';
+      let truncated = false;
+      let providerState: ChatMessage['providerState'];
+      const calls: ToolCall[] = [];
+      try {
+        if (!row) throw new Halt('blocked', { kind: 'unavailable', detail: `Connection ${agent.connectionName} no longer exists.` });
+        const tools: ToolSchema[] = TOOL_SCHEMAS;
+        const system = systemPrompt(agent, {
+          directive: this.directive,
+          teammates: this.agents.map((candidate) => candidate.name),
+          turnSteps: this.limits.turnSteps,
+          toolMode: agent.toolMode,
+          tools,
+        });
+        const history = agent.toolMode === 'promptJson' ? agent.messages.map(toPromptJsonMessage) : agent.messages;
+        const messages: ChatMessage[] = [{ role: 'system', content: system }, ...history];
+        const model = this.providers.models(agent.connectionId).find((candidate) => candidate.model === agent.model);
+        requestId = this.ledger.begin({
+          connectionId: agent.connectionId,
+          runId: this.id,
+          agentId: agent.id,
+          agentName: agent.name,
+          model: agent.model,
+          attempt,
+          inputTokens: estimateRequestTokens(messages, agent.toolMode === 'native' ? tools : null),
+        });
+        const controller = new AbortController();
+        this.inflight.set(requestId, { controller, connectionId: agent.connectionId, turn });
+        this.hub.emit(`run:${this.id}`);
+        // The cap may already be crossed by this request's own input estimate.
+        this.onUsage(agent.connectionId);
+        // Tool-call arguments are counted from the wire as they stream; see meter.ts.
+        let tapped = false;
+        const meter = requestId;
+        const transport = meteredFetch((fragment) => {
+          tapped = true;
+          this.ledger.addOutput(meter, fragment);
+        });
+        const stream = this.providers.handler.stream(this.providers.connection(row, transport), {
+          model: agent.model,
+          messages,
+          tools: agent.toolMode === 'native' ? tools : undefined,
+          maxTokens: model?.max_output_tokens ?? undefined,
+          promptCache: { key: `${this.id}:${agent.id}` },
+          signal: controller.signal,
+        });
+        for await (const event of stream) {
+          if (event.type === 'delta') {
+            text += event.text;
+            this.ledger.addOutput(requestId, event.text);
+          } else if (event.type === 'reasoning') {
+            this.ledger.addOutput(requestId, event.text);
+          } else if (event.type === 'context' && event.kind === 'tool_arguments_delta') {
+            const delta = (event.data as { delta?: unknown } | null)?.delta;
+            if (!tapped && typeof delta === 'string') this.ledger.addOutput(requestId, delta);
+          } else if (event.type === 'tool_call') {
+            calls.push(event.call);
+            // Only for providers that send a tool call whole, with nothing to count on the way.
+            if (!tapped) this.ledger.addOutput(requestId, event.call.name + (event.call.raw ?? JSON.stringify(event.call.arguments ?? {})));
+          } else if (event.type === 'error') {
+            failure = event.error;
+          } else if (event.type === 'done') {
+            // The response is complete, so this request is no longer in flight: a Stop Now cap
+            // crossed by its own final usage must not cancel the work it already delivered.
+            this.inflight.delete(requestId);
+            text = event.result.text;
+            providerState = event.result.providerState;
+            truncated = event.result.finishReason === 'length';
+            if (agent.toolMode === 'promptJson' && calls.length === 0) calls.push(...callsFromPromptJson(text));
+            this.ledger.reconcile(requestId, event.result.usage, event.result.requestId);
+          }
+        }
+      } catch (error) {
+        if (error instanceof Halt) throw error;
+        failure = (error as AIError) ?? null;
+        if (!failure || typeof failure !== 'object') failure = { kind: 'network', message: String(error), retryable: false } as AIError;
+      } finally {
+        if (requestId) {
+          this.inflight.delete(requestId);
+          const canceled = !!failure && (failure.kind === 'canceled' || turn.fenced);
+          this.ledger.finish(requestId, failure ? (canceled ? 'canceled' : 'error') : 'done', failure ? String(failure.message ?? failure.kind).slice(0, 500) : undefined);
+        }
+        this.releaseSlot(agent.connectionId);
+      }
+
+      if (!failure) return { text, calls: truncated ? [] : calls, providerState, truncated };
+      if (this.status === 'ended') throw new Halt('ended');
+      if (turn.fenced || failure.kind === 'canceled') throw new Halt('fenced');
+
+      const message = String(failure.message ?? failure.kind);
+      if (failure.kind === 'context_length' && !agent.hardCompacted) {
+        agent.hardCompacted = true;
+        this.hardCompact(agent);
+        this.log(agent, 'error', `${agent.name}'s context was too large for ${agent.model}; older turns were dropped.`);
+        continue;
+      }
+      if (failure.kind === 'context_length') {
+        throw new Halt('blocked', { kind: 'context', detail: `${agent.name}'s context no longer fits ${agent.model}.` });
+      }
+      if (failure.retryable && attempt <= this.limits.retries) {
+        const delay = Math.min(30_000, failure.retryAfterMs ?? RETRY_BASE_MS * 2 ** (attempt - 1));
+        this.log(agent, 'provider', `${agent.connectionName} failed (${failure.kind}); retrying in ${Math.round(delay / 100) / 10}s. Retry ${attempt} of ${this.limits.retries}.`);
+        await sleep(delay, this.stopSignal.signal);
+        continue;
+      }
+      // The provider stays unavailable for the rest of this stretch of the run; other agents carry on.
+      const modelSpecific = failure.kind === 'invalid_request' || failure.kind === 'not_found' || failure.kind === 'invalid_response';
+      const detail = `${agent.connectionName} failed for ${agent.model}: ${failure.kind} - ${message.slice(0, 240)}`;
+      if (modelSpecific) throw new Halt('blocked', { kind: 'agent', detail });
+      this.unavailable.set(agent.connectionId, detail);
+      throw new Halt('blocked', { kind: 'unavailable', detail });
+    }
+  }
+
+  // ---- tools -----------------------------------------------------------
+
+  /** Validate and carry out one tool call. Every action an agent takes goes through here. */
+  private async executeCall(agent: AgentRt, turn: Turn, call: ToolCall): Promise<Record<string, unknown>> {
+    if (this.status === 'ended' || turn.fenced) {
+      return { ok: false, error: 'Canceled: the run or this provider was stopped, so this action was not carried out.' };
+    }
+    if (turn.finished) return { ok: false, error: 'Ignored: finish_turn was already called in this response.' };
+    const checked = checkArguments(call);
+    if (!checked.ok) {
+      this.log(agent, 'error', `${agent.name}: ${checked.error}`);
+      return { ok: false, error: checked.error };
+    }
+    const args = checked.args;
+    const author = { id: agent.id, name: agent.name };
+    try {
+      switch (call.name) {
+        case 'list_files': {
+          const listing = this.workspace.list();
+          this.log(agent, 'tool', `${agent.name} listed files (${listing.files.length}).`);
+          return { ok: true, files: listing.files, truncated: listing.truncated, not_listed: listing.skipped };
+        }
+        case 'read_file': {
+          const file = this.workspace.read(args.path);
+          this.log(agent, 'tool', `${agent.name} read ${file.path}.`, { path: file.path, revision: file.revision });
+          return { ok: true, path: file.path, revision: file.revision, content: file.content };
+        }
+        case 'write_file': {
+          const result = this.workspace.write(author, args.path, args.content, args.base_revision);
+          this.log(agent, 'file', result.unchanged ? `${agent.name} wrote ${result.path} (no change).` : `${agent.name} ${result.created ? 'created' : 'updated'} ${result.path} (${result.bytes} bytes).`, { path: result.path, revision: result.revision });
+          return { ok: true, path: result.path, revision: result.revision, created: result.created, unchanged: result.unchanged };
+        }
+        case 'edit_file': {
+          const result = this.workspace.edit(author, args.path, args.base_revision, args.edits);
+          this.log(agent, 'file', result.unchanged ? `${agent.name} edited ${result.path} (no change).` : `${agent.name} edited ${result.path} (${result.bytes} bytes).`, { path: result.path, revision: result.revision });
+          return { ok: true, path: result.path, revision: result.revision, unchanged: result.unchanged };
+        }
+        case 'delete_file': {
+          const result = this.workspace.delete(author, args.path, args.base_revision);
+          this.log(agent, 'file', `${agent.name} deleted ${result.path}.`, { path: result.path });
+          return { ok: true, path: result.path, deleted: true };
+        }
+        case 'post_message': {
+          const post = this.board.post(author, { body: args.body, replyTo: args.reply_to, mentions: args.mentions, files: args.files });
+          this.log(agent, 'post', `${agent.name} posted #${post.id}${post.replyTo ? ` (reply to #${post.replyTo})` : ''}${post.mentions.length ? ` to ${post.mentions.join(', ')}` : ''}.`, { post: post.id });
+          return { ok: true, post_id: post.id, thread_id: post.threadId, notified: post.mentions };
+        }
+        case 'finish_turn':
+          return this.finishTurn(agent, turn, args);
+        default:
+          return { ok: false, error: `Unknown tool: ${call.name}` };
+      }
+    } catch (error) {
+      if (error instanceof ConflictError) {
+        this.log(agent, 'conflict', `${agent.name}: ${error.message}`);
+        return { ok: false, conflict: true, error: error.message, current_revision: error.currentRevision };
+      }
+      if (error instanceof BoundaryError) {
+        this.log(agent, 'boundary', `${agent.name} was refused: ${error.message}`);
+        return { ok: false, error: error.message };
+      }
+      if (error instanceof FileError || error instanceof BoardError) return { ok: false, error: error.message };
+      throw error;
+    }
+  }
+
+  private finishTurn(agent: AgentRt, turn: Turn, args: Record<string, unknown>): Record<string, unknown> {
+    const action = String(args.action ?? '');
+    const note = typeof args.note === 'string' && args.note.trim() ? args.note.trim().slice(0, 300) : undefined;
+    const owesReview = turn.reviewing !== null && this.review?.handoffId === turn.reviewing && agent.reviewDuty === turn.reviewing;
+
+    if (action === 'approve_handoff' || action === 'object_to_handoff') {
+      if (!this.review || agent.reviewDuty !== this.review.handoffId) return { ok: false, error: 'There is no handoff waiting for your review.' };
+      const issue = typeof args.issue === 'string' ? args.issue.trim() : '';
+      if (action === 'object_to_handoff' && !issue) return { ok: false, error: 'An objection needs a concrete issue in "issue".' };
+      this.recordVerdict(agent, agent.id, action === 'approve_handoff' ? 'approve' : 'object', issue || undefined);
+      turn.finished = { action, note: note ?? (issue ? issue.slice(0, 300) : undefined) };
+      return { ok: true };
+    }
+    if (owesReview) {
+      return { ok: false, error: `You are reviewing handoff #${turn.reviewing}. End this turn with approve_handoff or object_to_handoff.` };
+    }
+    if (action === 'propose_handoff') {
+      if (this.review) return { ok: false, error: 'A handoff is already under review. Wait for its outcome.' };
+      const body = typeof args.handoff === 'string' ? args.handoff.trim() : '';
+      if (!body) return { ok: false, error: 'propose_handoff needs the handoff text in "handoff".' };
+      const outstanding = Array.isArray(args.outstanding) ? args.outstanding.map((item) => String(item).trim()).filter(Boolean).slice(0, 30) : [];
+      this.startReview(agent, body, outstanding);
+      turn.finished = { action, note };
+      return { ok: true, status: 'Under review by your teammates.' };
+    }
+    if (action === 'continue' || action === 'wait') {
+      turn.finished = { action, note };
+      return { ok: true };
+    }
+    return { ok: false, error: 'action must be one of: continue, wait, propose_handoff, approve_handoff, object_to_handoff.' };
+  }
+
+  // ---- handoff review --------------------------------------------------
+
+  private startReview(proposer: AgentRt, body: string, outstanding: string[]): void {
+    const reviewers = this.agents.filter((agent) => agent.id !== proposer.id && !this.blockFor(agent));
+    const handoffId = this.db.run(
+      'INSERT INTO handoffs (run_id, proposer_id, proposer_name, body, outstanding, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      this.id, proposer.id, proposer.name, body, JSON.stringify(outstanding), 'in_review', Date.now(),
+    ).lastInsertRowid;
+    this.review = { handoffId, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [] };
+    for (const agent of reviewers) {
+      agent.reviewDuty = handoffId;
+      agent.reviewAttempts = 0;
+      if (!agent.inTurn) agent.wantsTurn = true;
+    }
+    const who = reviewers.length ? `Under review by ${reviewers.map((agent) => agent.name).join(', ')}.` : 'No other agent is available to review it.';
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `${proposer.name} proposed handoff #${handoffId}. ${who}\n\n${body.slice(0, 6000)}` }, 'system', []);
+    this.log(proposer, 'handoff', `${proposer.name} proposed handoff #${handoffId}. ${who}`);
+  }
+
+  private recordVerdict(agent: AgentRt | null, agentId: string, verdict: 'approve' | 'object' | 'abstain', issue?: string): void {
+    if (!this.review || !this.review.pending.has(agentId)) return;
+    this.review.pending.delete(agentId);
+    const name = agent?.name ?? agentId;
+    if (agent) agent.reviewDuty = null;
+    this.review.verdicts.push({ agentId, name, verdict, issue });
+    this.db.run('UPDATE handoffs SET reviews = ? WHERE id = ?', JSON.stringify(this.review.verdicts), this.review.handoffId);
+    const text = verdict === 'approve' ? 'approved' : verdict === 'object' ? `objected to` : 'did not review';
+    this.log(agent, 'handoff', `${name} ${text} handoff #${this.review.handoffId}${issue ? `: ${issue}` : '.'}`);
+  }
+
+  private completeReview(): void {
+    const review = this.review;
+    if (!review || review.pending.size > 0 || this.status === 'ended') return;
+    this.review = null;
+    const proposer = this.agents.find((agent) => agent.id === review.proposerId);
+    const objections = review.verdicts.filter((entry) => entry.verdict === 'object');
+    const approvals = review.verdicts.filter((entry) => entry.verdict === 'approve').map((entry) => entry.name);
+    const abstained = review.verdicts.filter((entry) => entry.verdict === 'abstain').map((entry) => entry.name);
+    if (objections.length === 0) {
+      this.db.run("UPDATE handoffs SET status = 'accepted', resolved_at = ? WHERE id = ?", Date.now(), review.handoffId);
+      const parts = [`Handoff #${review.handoffId} by ${proposer?.name ?? 'an agent'} was accepted.`];
+      parts.push(approvals.length ? `Approved by ${approvals.join(', ')}.` : 'No other agent reviewed it.');
+      if (abstained.length) parts.push(`${abstained.join(', ')} did not complete a review.`);
+      this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: parts.join(' ') }, 'system', []);
+      this.finish('handoff', parts.join(' '));
+      return;
+    }
+    this.db.run("UPDATE handoffs SET status = 'objected', resolved_at = ? WHERE id = ?", Date.now(), review.handoffId);
+    const body = `Handoff #${review.handoffId} was returned to work. Objections:\n${objections.map((entry) => `- ${entry.name}: ${entry.issue ?? ''}`).join('\n')}`;
+    // Everyone hears about the objections, which also wakes agents that were waiting.
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body }, 'system', this.agents.map((agent) => agent.id));
+    this.log(null, 'handoff', `Handoff #${review.handoffId} returned to work with ${objections.length} objection${objections.length === 1 ? '' : 's'}.`);
+    this.schedulePump();
+  }
+
+  // ---- transcripts -----------------------------------------------------
+
+  /** Shrink large tool results from turns before the previous one; the agent can call the tool again. */
+  private compact(agent: AgentRt): void {
+    const cutoff = agent.turnStarts[agent.turnStarts.length - 1];
+    if (cutoff === undefined) return;
+    for (let i = 0; i < cutoff; i += 1) {
+      const message = agent.messages[i]!;
+      if (message.role === 'tool' && typeof message.content === 'string' && message.content.length > TRIM_OVER_CHARS) {
+        message.content = JSON.stringify({ trimmed: true, note: 'This older tool result was removed to save context. Call the tool again if you need it.' });
+      }
+    }
+  }
+
+  /** Last resort when the model rejects the context: keep only the current turn. */
+  private hardCompact(agent: AgentRt): void {
+    const start = agent.turnStarts[agent.turnStarts.length - 1] ?? 0;
+    const current = agent.messages.slice(start);
+    agent.messages = [
+      { role: 'user', content: 'Earlier turns were dropped because the conversation no longer fit the model. Reread files and the board as needed before acting.' },
+      ...current,
+    ];
+    agent.turnStarts = [1];
+  }
+
+  // ---- persistence and views --------------------------------------------
+
+  private setState(agent: AgentRt, state: AgentRt['state'], detail: string | null): void {
+    agent.state = state;
+    agent.detail = detail;
+    this.persistAgent(agent);
+  }
+
+  private persistAgent(agent: AgentRt): void {
+    this.db.run('UPDATE run_agents SET state = ?, state_detail = ?, turns = ?, calls = ? WHERE run_id = ? AND agent_id = ?',
+      agent.state, agent.detail, agent.turns, agent.calls, this.id, agent.id);
+    this.hub.emit(`run:${this.id}`);
+  }
+
+  private persistRun(): void {
+    if (this.status === 'ended') return;
+    this.db.run('UPDATE runs SET status = ?, pause_reason = ?, reason = ?, active_ms = ?, calls_used = ? WHERE id = ?',
+      this.status, this.pauseReason, this.reason, Math.round(this.activeMs()), this.callsUsed, this.id);
+    this.hub.emit(`run:${this.id}`);
+  }
+
+  private log(agent: AgentRt | null, kind: string, summary: string, data?: Record<string, unknown>): void {
+    this.db.run('INSERT INTO activity (run_id, ts, agent_id, agent_name, kind, summary, data) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      this.id, Date.now(), agent?.id ?? null, agent?.name ?? null, kind, summary, data ? JSON.stringify(data) : null);
+    this.hub.emit(`run:${this.id}`);
+  }
+
+  /** Live details the database does not hold. */
+  liveAgents(): Array<{ id: string; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turns: number; calls: number }> {
+    const flying = new Set([...this.inflight.values()].map((entry) => entry.turn));
+    return this.agents.map((agent) => ({
+      id: agent.id,
+      inFlight: !!agent.turn && flying.has(agent.turn),
+      queued: this.waiters.some((waiter) => waiter.agent === agent),
+      unread: this.board.unreadCount(agent.id),
+      reviewing: agent.reviewDuty !== null,
+      turns: agent.turns,
+      calls: agent.calls,
+    }));
+  }
+
+  liveCounters(): { callsUsed: number; activeMs: number; inFlight: number; queued: number } {
+    return { callsUsed: this.callsUsed, activeMs: Math.round(this.activeMs()), inFlight: this.inflight.size, queued: this.waiters.length };
+  }
+}
+
+function toPromptJsonMessage(message: ChatMessage): ChatMessage {
+  if (message.role === 'tool') {
+    const text = typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
+    return { role: 'user', content: `Tool ${message.name ?? message.toolCallId ?? 'unknown'} returned: ${text}` };
+  }
+  return { role: message.role, content: message.content };
+}

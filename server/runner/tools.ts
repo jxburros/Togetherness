@@ -1,0 +1,130 @@
+import type { ToolCall, ToolSchema } from '@jxburros/ai-nugget';
+import { validateToolArgs, type ToolSpec } from '@jxburros/ai-nugget/agent';
+
+/**
+ * Everything an agent can do. This list is closed: a call to any other name is
+ * refused. There is no shell, browser, network or settings tool, and no
+ * provider-hosted tool is ever sent with a request, so agents cannot reach the
+ * internet.
+ *
+ * The schemas stay within what every provider's function-calling accepts: no
+ * union types and no additionalProperties.
+ */
+export const TOOL_SCHEMAS: ToolSchema[] = [
+  {
+    name: 'list_files',
+    description: 'List the files in the working folder with their sizes and current revisions. Use it to see what exists and to notice files a teammate changed.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'read_file',
+    description: 'Read a text file from the working folder. Returns its content and its revision.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Path relative to the working folder, e.g. "src/app.js".' } },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'write_file',
+    description: 'Create a file, or replace the whole content of an existing file. To replace an existing file pass the revision you last read as base_revision; a stale revision returns a conflict and changes nothing.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path relative to the working folder.' },
+        content: { type: 'string', description: 'The complete new content of the file.' },
+        base_revision: { type: 'string', description: 'Revision from read_file. Required when the file already exists; omit when creating a file.' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'edit_file',
+    description: 'Change part of an existing file by replacing exact text, without resending the whole file. All edits apply together or not at all. A stale base_revision returns a conflict.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path relative to the working folder.' },
+        base_revision: { type: 'string', description: 'Revision from read_file.' },
+        edits: {
+          type: 'array',
+          description: 'Replacements applied in order.',
+          items: {
+            type: 'object',
+            properties: {
+              old_text: { type: 'string', description: 'Exact text to find. Must match once unless replace_all is true.' },
+              new_text: { type: 'string', description: 'Text to put in its place.' },
+              replace_all: { type: 'boolean', description: 'Replace every occurrence.' },
+            },
+            required: ['old_text', 'new_text'],
+          },
+        },
+      },
+      required: ['path', 'base_revision', 'edits'],
+    },
+  },
+  {
+    name: 'delete_file',
+    description: 'Delete a file from the working folder. Pass the revision you last read as base_revision; a stale revision returns a conflict and deletes nothing. Jeffrey can restore deleted files after the run.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path relative to the working folder.' },
+        base_revision: { type: 'string', description: 'Revision from read_file or list_files.' },
+      },
+      required: ['path', 'base_revision'],
+    },
+  },
+  {
+    name: 'post_message',
+    description: 'Publish a message on the team board. This is the only way to tell teammates or Jeffrey anything.',
+    parameters: {
+      type: 'object',
+      properties: {
+        body: { type: 'string', description: 'The message.' },
+        reply_to: { type: 'integer', description: 'Post number to reply to, to continue its thread.' },
+        mentions: { type: 'array', items: { type: 'string' }, description: 'Names of agents to notify. "all" notifies everyone.' },
+        files: { type: 'array', items: { type: 'string' }, description: 'Relative paths of files the message is about.' },
+      },
+      required: ['body'],
+    },
+  },
+  {
+    name: 'finish_turn',
+    description: 'End your turn. "continue": you have more work and want another turn. "wait": you are waiting for a teammate and should be woken by a notification. "propose_handoff": the directive is met; give the handoff text. "approve_handoff" / "object_to_handoff": your verdict when you were asked to review a handoff.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['continue', 'wait', 'propose_handoff', 'approve_handoff', 'object_to_handoff'] },
+        note: { type: 'string', description: 'One short line on what you did or what you are waiting for. Shown in the activity log.' },
+        handoff: { type: 'string', description: 'For propose_handoff: the handoff for Jeffrey. What was built, how to use it, which checks were actually performed, and what remains.' },
+        outstanding: { type: 'array', items: { type: 'string' }, description: 'For propose_handoff: known unfinished items, if any.' },
+        issue: { type: 'string', description: 'For object_to_handoff: the one concrete problem that must be fixed.' },
+      },
+      required: ['action'],
+    },
+  },
+];
+
+const SPECS = new Map<string, ToolSpec>(TOOL_SCHEMAS.map((schema) => [schema.name, { ...schema, execute: () => undefined }]));
+
+/** Shape-check a tool call before the runner acts on it. */
+export function checkArguments(call: ToolCall): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
+  const spec = SPECS.get(call.name);
+  if (!spec) return { ok: false, error: `Unknown tool: ${call.name}. Available: ${[...SPECS.keys()].join(', ')}.` };
+  if (call.raw?.trim()) {
+    try { JSON.parse(call.raw); } catch { return { ok: false, error: `Tool ${call.name} was called with malformed JSON arguments.` }; }
+  }
+  let normalized = call.arguments === undefined || call.arguments === null ? {} : call.arguments;
+  // Models often send a post number as a string.
+  if (normalized && typeof normalized === 'object' && !Array.isArray(normalized)) {
+    const record = { ...(normalized as Record<string, unknown>) };
+    if (typeof record.reply_to === 'string' && /^#?\d+$/.test(record.reply_to.trim())) record.reply_to = Number(record.reply_to.trim().replace('#', ''));
+    if (record.reply_to === null || record.reply_to === '') delete record.reply_to;
+    if (record.base_revision === null) delete record.base_revision;
+    normalized = record;
+  }
+  const result = validateToolArgs(spec, { ...call, arguments: normalized });
+  if (!result.ok) return { ok: false, error: result.message };
+  return { ok: true, args: result.args as Record<string, unknown> };
+}

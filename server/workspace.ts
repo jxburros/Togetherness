@@ -1,0 +1,462 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { Db } from './db.js';
+import { samePath } from './paths.js';
+
+export const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
+export const DEFAULT_MAX_LIST_ENTRIES = 500;
+
+/** Adjustable per run; the run controller keeps this object current. */
+export interface WorkspaceLimits {
+  maxFileBytes: number;
+  maxListEntries: number;
+}
+
+/** The path is outside what an agent may touch. */
+export class BoundaryError extends Error {
+  readonly code = 'boundary';
+}
+
+/** The file is not what the agent last read. */
+export class ConflictError extends Error {
+  readonly code = 'conflict';
+  constructor(message: string, readonly currentRevision: string | null) {
+    super(message);
+  }
+}
+
+/** A well-formed request that cannot be carried out (missing file, binary file, too large). */
+export class FileError extends Error {
+  readonly code = 'file';
+}
+
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+/**
+ * Turn an agent-supplied path into clean segments, or throw. The same rules
+ * apply on every platform so a run behaves the same on Windows and Linux:
+ * no absolute paths, drive letters, UNC paths, `..`, alternate data streams,
+ * device names, or names Windows would silently rewrite.
+ */
+export function normalizeRelative(input: unknown): string[] {
+  if (typeof input !== 'string' || input.trim() === '') throw new BoundaryError('A relative file path is required.');
+  if (input.length > 400) throw new BoundaryError('Path is too long.');
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f]/.test(input)) throw new BoundaryError('Path contains control characters.');
+  const unified = input.replace(/\\/g, '/');
+  if (unified.startsWith('/') || /^[A-Za-z]:/.test(unified) || unified.startsWith('~')) {
+    throw new BoundaryError('Use a path relative to the working folder, not an absolute path.');
+  }
+  const segments: string[] = [];
+  for (const segment of unified.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') throw new BoundaryError('Paths may not contain "..".');
+    if (/[:<>"|?*]/.test(segment)) throw new BoundaryError(`Path segment "${segment}" contains a character that is not allowed.`);
+    if (/[. ]$/.test(segment)) throw new BoundaryError(`Path segment "${segment}" may not end with a dot or space.`);
+    if (RESERVED.test(segment)) throw new BoundaryError(`"${segment}" is a reserved device name.`);
+    segments.push(segment);
+  }
+  if (segments.length === 0) throw new BoundaryError('A relative file path is required.');
+  return segments;
+}
+
+/** Files agents never see or touch even though they are inside the folder. */
+export function isHidden(segments: string[]): boolean {
+  if (segments.some((segment) => segment.toLowerCase() === '.git')) return true;
+  const base = segments[segments.length - 1] ?? '';
+  return /^\.env(\..*)?$/i.test(base);
+}
+
+export interface Resolved {
+  /** Absolute path, with the on-disk spelling for the part that exists. */
+  abs: string;
+  /** Canonical forward-slash relative path. */
+  rel: string;
+  exists: boolean;
+  isDirectory: boolean;
+}
+
+function lstatOrNull(target: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new BoundaryError(`Cannot inspect ${path.basename(target)}: ${(error as NodeJS.ErrnoException).code ?? 'error'}.`);
+  }
+}
+
+/**
+ * Resolve a relative path inside `root` (which must already be a real path).
+ * Every existing component is checked: a symbolic link, a Windows junction or
+ * any other reparse point that sends the path somewhere else is rejected, as
+ * is a file with more than one hard link (its content may also live outside
+ * the folder).
+ */
+export function resolveInside(root: string, input: unknown): Resolved {
+  const segments = normalizeRelative(input);
+  if (isHidden(segments)) throw new BoundaryError('That path is not available to agents.');
+  let current = root;
+  const canonical: string[] = [];
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i]!;
+    const next = path.join(current, segment);
+    const stat = lstatOrNull(next);
+    if (!stat) {
+      const rest = segments.slice(i);
+      return { abs: path.join(current, ...rest), rel: [...canonical, ...rest].join('/'), exists: false, isDirectory: false };
+    }
+    if (stat.isSymbolicLink()) throw new BoundaryError(`"${segment}" is a link; linked paths are outside the working folder boundary.`);
+    const last = i === segments.length - 1;
+    if (!last && !stat.isDirectory()) throw new BoundaryError(`"${segment}" is not a folder.`);
+    if (last && !stat.isDirectory() && !stat.isFile()) throw new BoundaryError(`"${segment}" is not a regular file.`);
+    if (last && stat.isFile() && stat.nlink > 1) throw new BoundaryError(`"${segment}" has more than one hard link; it may also exist outside the working folder.`);
+    // realpath catches what lstat does not report as a link: other reparse
+    // points, 8.3 short names, and case aliases. It must land on the very path
+    // we walked to.
+    let real: string;
+    try {
+      real = fs.realpathSync.native(next);
+    } catch {
+      throw new BoundaryError(`"${segment}" could not be resolved.`);
+    }
+    if (!samePath(real, next)) throw new BoundaryError(`"${segment}" resolves outside the path it appears at.`);
+    current = real;
+    canonical.push(path.basename(real));
+    if (last) return { abs: real, rel: canonical.join('/'), exists: true, isDirectory: stat.isDirectory() };
+  }
+  throw new BoundaryError('A relative file path is required.');
+}
+
+export function revisionOf(bytes: Buffer | string): string {
+  return crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+}
+
+function decodeText(bytes: Buffer, label: string): string {
+  if (bytes.includes(0)) throw new FileError(`${label} is not a text file.`);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new FileError(`${label} is not UTF-8 text.`);
+  }
+}
+
+export interface ListedFile {
+  path: string;
+  bytes: number;
+  revision: string | null;
+}
+
+export function listFiles(root: string, limits: WorkspaceLimits = { maxFileBytes: DEFAULT_MAX_FILE_BYTES, maxListEntries: DEFAULT_MAX_LIST_ENTRIES }): { files: ListedFile[]; truncated: boolean; skipped: string[] } {
+  const files: ListedFile[] = [];
+  const skipped: string[] = [];
+  let truncated = false;
+  const walk = (dir: string, prefix: string[]): void => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (truncated) return;
+      const segments = [...prefix, entry.name];
+      const rel = segments.join('/');
+      if (isHidden(segments)) continue;
+      if (entry.isSymbolicLink()) {
+        skipped.push(`${rel} (link)`);
+        continue;
+      }
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules') {
+          skipped.push(`${rel}/ (not listed)`);
+          continue;
+        }
+        // A junction can report as a directory through readdir on some
+        // setups; lstat is the authority.
+        const stat = lstatOrNull(full);
+        if (!stat || stat.isSymbolicLink()) {
+          skipped.push(`${rel} (link)`);
+          continue;
+        }
+        walk(full, segments);
+      } else if (entry.isFile()) {
+        if (files.length >= limits.maxListEntries) {
+          truncated = true;
+          return;
+        }
+        const stat = lstatOrNull(full);
+        if (!stat || stat.nlink > 1) {
+          skipped.push(`${rel} (hard link)`);
+          continue;
+        }
+        let revision: string | null = null;
+        if (stat.size <= limits.maxFileBytes) {
+          try { revision = revisionOf(fs.readFileSync(full)); } catch { revision = null; }
+        }
+        files.push({ path: rel, bytes: stat.size, revision });
+      }
+    }
+  };
+  walk(root, []);
+  return { files, truncated, skipped };
+}
+
+export function readText(root: string, input: unknown, maxBytes = DEFAULT_MAX_FILE_BYTES): { path: string; content: string; revision: string; bytes: number } {
+  const resolved = resolveInside(root, input);
+  if (!resolved.exists) throw new FileError(`No file at ${resolved.rel}.`);
+  if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder; use list_files.`);
+  const size = fs.statSync(resolved.abs).size;
+  if (size > maxBytes) throw new FileError(`${resolved.rel} is ${size} bytes; files over ${maxBytes} bytes cannot be read.`);
+  const bytes = fs.readFileSync(resolved.abs);
+  return { path: resolved.rel, content: decodeText(bytes, resolved.rel), revision: revisionOf(bytes), bytes: bytes.length };
+}
+
+export interface Author {
+  id: string;
+  name: string;
+}
+
+export interface WriteResult {
+  path: string;
+  revision: string;
+  created: boolean;
+  unchanged: boolean;
+  bytes: number;
+}
+
+export interface TextEdit {
+  old_text: string;
+  new_text: string;
+  replace_all?: boolean;
+}
+
+export interface RestoreResult {
+  path: string;
+  status: 'restored' | 'removed' | 'conflict' | 'already' | 'error';
+  detail?: string;
+}
+
+interface OriginalRow {
+  path: string;
+  existed: number;
+  content: string | null;
+  hash: string | null;
+  last_hash: string | null;
+  restored_at: number | null;
+}
+
+/**
+ * The working folder as one run sees it. Commits are fully synchronous, so
+ * writes land one at a time and a revision check cannot be overtaken by
+ * another agent's write.
+ */
+export class Workspace {
+  constructor(
+    private db: Db,
+    readonly runId: string,
+    readonly root: string,
+    readonly limits: WorkspaceLimits = { maxFileBytes: DEFAULT_MAX_FILE_BYTES, maxListEntries: DEFAULT_MAX_LIST_ENTRIES },
+  ) {}
+
+  list() {
+    return listFiles(this.root, this.limits);
+  }
+
+  read(input: unknown) {
+    return readText(this.root, input, this.limits.maxFileBytes);
+  }
+
+  /**
+   * Delete a file. Like an update, it needs the revision the agent last read,
+   * so a teammate's newer version is never deleted by accident. The content is
+   * kept in the run's records and can be restored.
+   */
+  delete(author: Author, input: unknown, baseRevision: unknown): { path: string; deleted: true } {
+    const base = typeof baseRevision === 'string' && baseRevision.trim() ? baseRevision.trim() : null;
+    if (!base) throw new FileError('base_revision is required: read the file before deleting it.');
+    const resolved = resolveInside(this.root, input);
+    if (!resolved.exists) throw new ConflictError(`${resolved.rel} no longer exists.`, null);
+    if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder; only files can be deleted.`);
+    const bytes = fs.readFileSync(resolved.abs);
+    if (bytes.length > this.limits.maxFileBytes) throw new FileError(`${resolved.rel} is too large to delete from here.`);
+    const before = decodeText(bytes, resolved.rel);
+    const beforeRevision = revisionOf(bytes);
+    if (base !== beforeRevision) throw new ConflictError(`${resolved.rel} changed since revision ${base}. Read it again and decide how to proceed.`, beforeRevision);
+    const known = this.db.get<OriginalRow>('SELECT * FROM file_originals WHERE run_id = ? AND path = ?', this.runId, resolved.rel);
+    fs.unlinkSync(resolved.abs);
+    this.db.tx(() => {
+      // A NULL last_hash records that the run's last action on this path was to delete it.
+      if (!known) {
+        this.db.run('INSERT INTO file_originals (run_id, path, existed, content, hash, last_hash) VALUES (?, ?, 1, ?, ?, NULL)', this.runId, resolved.rel, before, beforeRevision);
+      } else {
+        this.db.run('UPDATE file_originals SET last_hash = NULL, restored_at = NULL WHERE run_id = ? AND path = ?', this.runId, resolved.rel);
+      }
+      this.db.run(
+        "INSERT INTO file_changes (run_id, path, agent_id, agent_name, op, rev_before, rev_after, before, after, ts) VALUES (?, ?, ?, ?, 'delete', ?, '', ?, '', ?)",
+        this.runId, resolved.rel, author.id, author.name, beforeRevision, before, Date.now(),
+      );
+    });
+    return { path: resolved.rel, deleted: true };
+  }
+
+  write(author: Author, input: unknown, content: unknown, baseRevision: unknown): WriteResult {
+    if (typeof content !== 'string') throw new FileError('content must be a string.');
+    return this.commit(author, input, 'write', baseRevision, () => content);
+  }
+
+  edit(author: Author, input: unknown, baseRevision: unknown, edits: unknown): WriteResult {
+    if (!Array.isArray(edits) || edits.length === 0) throw new FileError('edits must be a non-empty list.');
+    if (typeof baseRevision !== 'string' || !baseRevision) throw new FileError('base_revision is required: read the file first.');
+    return this.commit(author, input, 'edit', baseRevision, (current) => {
+      if (current === null) throw new FileError('edit_file needs an existing file; use write_file to create one.');
+      let text = current;
+      for (const [index, raw] of (edits as TextEdit[]).entries()) {
+        if (!raw || typeof raw.old_text !== 'string' || typeof raw.new_text !== 'string' || raw.old_text === '') {
+          throw new FileError(`Edit ${index + 1} needs a non-empty old_text and a new_text.`);
+        }
+        const count = text.split(raw.old_text).length - 1;
+        if (count === 0) throw new FileError(`Edit ${index + 1}: old_text was not found in the file. Nothing was changed.`);
+        if (count > 1 && !raw.replace_all) {
+          throw new FileError(`Edit ${index + 1}: old_text appears ${count} times. Add surrounding text to make it unique, or set replace_all. Nothing was changed.`);
+        }
+        text = raw.replace_all ? text.split(raw.old_text).join(raw.new_text) : text.replace(raw.old_text, () => raw.new_text);
+      }
+      return text;
+    });
+  }
+
+  private commit(author: Author, input: unknown, op: 'write' | 'edit', baseRevision: unknown, produce: (current: string | null) => string): WriteResult {
+    const base = typeof baseRevision === 'string' && baseRevision.trim() ? baseRevision.trim() : null;
+    const resolved = resolveInside(this.root, input);
+    if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder.`);
+
+    let before: string | null = null;
+    let beforeRevision: string | null = null;
+    if (resolved.exists) {
+      const bytes = fs.readFileSync(resolved.abs);
+      if (bytes.length > this.limits.maxFileBytes) throw new FileError(`${resolved.rel} is too large to edit.`);
+      before = decodeText(bytes, resolved.rel);
+      beforeRevision = revisionOf(bytes);
+      if (!base) throw new ConflictError(`${resolved.rel} already exists. Read it and pass its revision as base_revision.`, beforeRevision);
+      if (base !== beforeRevision) throw new ConflictError(`${resolved.rel} changed since revision ${base}. Read it again and decide how to proceed.`, beforeRevision);
+    } else if (base) {
+      throw new ConflictError(`${resolved.rel} no longer exists. Omit base_revision to create it.`, null);
+    }
+
+    const after = produce(before);
+    const afterBytes = Buffer.from(after, 'utf8');
+    if (afterBytes.length > this.limits.maxFileBytes) throw new FileError(`Content is ${afterBytes.length} bytes; the limit is ${this.limits.maxFileBytes}.`);
+    const afterRevision = revisionOf(afterBytes);
+    if (before !== null && afterRevision === beforeRevision) {
+      return { path: resolved.rel, revision: afterRevision, created: false, unchanged: true, bytes: afterBytes.length };
+    }
+
+    if (!resolved.exists) fs.mkdirSync(path.dirname(resolved.abs), { recursive: true });
+    const known = this.db.get<OriginalRow>('SELECT * FROM file_originals WHERE run_id = ? AND path = ?', this.runId, resolved.rel);
+    fs.writeFileSync(resolved.abs, afterBytes);
+    this.db.tx(() => {
+      if (!known) {
+        this.db.run(
+          'INSERT INTO file_originals (run_id, path, existed, content, hash, last_hash) VALUES (?, ?, ?, ?, ?, ?)',
+          this.runId, resolved.rel, before === null ? 0 : 1, before, beforeRevision, afterRevision,
+        );
+      } else {
+        this.db.run('UPDATE file_originals SET last_hash = ?, restored_at = NULL WHERE run_id = ? AND path = ?', afterRevision, this.runId, resolved.rel);
+      }
+      this.db.run(
+        'INSERT INTO file_changes (run_id, path, agent_id, agent_name, op, rev_before, rev_after, before, after, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        this.runId, resolved.rel, author.id, author.name, before === null ? 'create' : op, beforeRevision, afterRevision, before, after, Date.now(),
+      );
+    });
+    return { path: resolved.rel, revision: afterRevision, created: before === null, unchanged: false, bytes: afterBytes.length };
+  }
+
+  /** Current on-disk state of a tracked path, without trusting it to still be inside the boundary. */
+  private currentState(rel: string): { ok: true; exists: boolean; hash: string | null; abs: string } | { ok: false; detail: string } {
+    try {
+      const resolved = resolveInside(this.root, rel);
+      if (!resolved.exists) return { ok: true, exists: false, hash: null, abs: resolved.abs };
+      if (resolved.isDirectory) return { ok: false, detail: 'A folder now exists at this path.' };
+      return { ok: true, exists: true, hash: revisionOf(fs.readFileSync(resolved.abs)), abs: resolved.abs };
+    } catch (error) {
+      return { ok: false, detail: error instanceof Error ? error.message : 'Path could not be checked.' };
+    }
+  }
+
+  changedFiles() {
+    const originals = this.db.all<OriginalRow>('SELECT * FROM file_originals WHERE run_id = ? ORDER BY path', this.runId);
+    return originals.map((original) => {
+      const changes = this.db.all<{ id: number; agent_name: string; op: string; rev_before: string | null; rev_after: string; ts: number; after: string }>(
+        'SELECT id, agent_name, op, rev_before, rev_after, ts, after FROM file_changes WHERE run_id = ? AND path = ? ORDER BY id', this.runId, original.path,
+      );
+      const final = changes[changes.length - 1];
+      const deleted = original.last_hash === null;
+      const state = this.currentState(original.path);
+      let disk: 'as_written' | 'changed_outside' | 'missing' | 'restored' | 'unknown';
+      if (!state.ok) disk = 'unknown';
+      else if (original.restored_at && ((original.existed && state.hash === original.hash) || (!original.existed && !state.exists))) disk = 'restored';
+      else if (deleted) disk = state.exists ? 'changed_outside' : 'as_written';
+      else if (!state.exists) disk = 'missing';
+      else disk = state.hash === original.last_hash ? 'as_written' : 'changed_outside';
+      return {
+        path: original.path,
+        created: !original.existed,
+        deleted,
+        original: original.content ?? '',
+        final: final?.after ?? '',
+        disk,
+        changes: changes.map(({ after: _after, ...rest }) => rest),
+      };
+    });
+  }
+
+  /**
+   * Put files back to how they were before the run. A file that no longer
+   * matches the run's last write was changed by something else afterwards;
+   * that is reported as a conflict unless `force` is set.
+   */
+  restore(paths: string[] | null, force: boolean): RestoreResult[] {
+    const originals = this.db.all<OriginalRow>('SELECT * FROM file_originals WHERE run_id = ? ORDER BY path', this.runId)
+      .filter((row) => !paths || paths.includes(row.path));
+    const results: RestoreResult[] = [];
+    for (const original of originals) {
+      const state = this.currentState(original.path);
+      if (!state.ok) {
+        results.push({ path: original.path, status: 'error', detail: state.detail });
+        continue;
+      }
+      const alreadyOriginal = original.existed ? state.exists && state.hash === original.hash : !state.exists;
+      if (alreadyOriginal) {
+        this.db.run('UPDATE file_originals SET restored_at = ? WHERE run_id = ? AND path = ?', Date.now(), this.runId, original.path);
+        results.push({ path: original.path, status: 'already' });
+        continue;
+      }
+      const matchesLastWrite = original.last_hash === null ? !state.exists : state.exists && state.hash === original.last_hash;
+      if (!matchesLastWrite && !force) {
+        results.push({
+          path: original.path,
+          status: 'conflict',
+          detail: state.exists ? 'This file was changed outside the run after the run last touched it.' : 'This file was deleted outside the run after its last recorded write.',
+        });
+        continue;
+      }
+      try {
+        if (original.existed) {
+          fs.mkdirSync(path.dirname(state.abs), { recursive: true });
+          fs.writeFileSync(state.abs, original.content ?? '', 'utf8');
+          results.push({ path: original.path, status: 'restored' });
+        } else {
+          if (state.exists) fs.unlinkSync(state.abs);
+          results.push({ path: original.path, status: 'removed' });
+        }
+        this.db.run('UPDATE file_originals SET restored_at = ? WHERE run_id = ? AND path = ?', Date.now(), this.runId, original.path);
+      } catch (error) {
+        results.push({ path: original.path, status: 'error', detail: error instanceof Error ? error.message : 'Restore failed.' });
+      }
+    }
+    return results;
+  }
+}
