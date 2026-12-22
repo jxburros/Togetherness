@@ -22,7 +22,7 @@ interface ChangeRow { id: number; path: string; agent_name: string; op: string; 
 interface TranscriptRow { id: number; agent_id: string; turn: number; kind: string; content: string; ts: number }
 interface ActivityRow { id: number; ts: number; agent_name: string | null; kind: string; summary: string }
 interface RequestRow { agent_name: string | null; model: string; status: string; attempt: number; started_at: number; finished_at: number | null; prov_input: number | null; prov_output: number | null; prov_cached: number | null; error: string | null }
-interface Reply { text?: string; reasoning?: string; calls?: Array<{ name: string; arguments: unknown }>; truncated?: boolean }
+interface Reply { text?: string; reasoning?: string; calls?: Array<{ name: string; arguments: unknown }>; truncated?: boolean; failed?: string }
 
 const OUTCOMES: Record<string, string> = {
   handoff: 'Handoff approved by the team (files read, nothing run)',
@@ -101,7 +101,7 @@ function transcriptMarkdown(name: string, model: string, rows: TranscriptRow[]):
     const content = parseJson<any>(row.content, '');
     if (row.kind === 'reply') {
       const reply = content as Reply;
-      parts.push(`### ${clock(row.ts)} ${name} replied${reply.truncated ? ' (cut off at the output limit)' : ''}`);
+      parts.push(`### ${clock(row.ts)} ${name} replied${reply.truncated ? ' (cut off at the output limit)' : reply.failed ? ` (cut off: ${reply.failed}; nothing in it was carried out)` : ''}`);
       if (reply.reasoning) parts.push('**Reasoning the provider returned**', fence(reply.reasoning));
       if (reply.text) parts.push('**Text (seen by nobody)**', fence(reply.text));
       for (const call of reply.calls ?? []) parts.push(`**Tool call: ${call.name}**`, fence(typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments, null, 2), 'json'));
@@ -128,7 +128,7 @@ function timeline(state: State, changes: ChangeRow[], transcript: TranscriptRow[
     const reply = parseJson<Reply>(row.content, {});
     if (!reply.text?.trim() && !reply.reasoning?.trim()) continue;
     const name = names.get(row.agent_id) ?? row.agent_id;
-    add(row.ts, name, 'thought', block(`${name}'s private ${reply.reasoning?.trim() ? 'reasoning' : 'text'}`,
+    add(row.ts, name, 'thought', block(`${name}'s private ${reply.reasoning?.trim() ? 'reasoning' : 'text'}${reply.failed ? ' (cut off)' : ''}`,
       `${reply.reasoning?.trim() ? `<pre>${escape(clip(reply.reasoning))}</pre>` : ''}${reply.text?.trim() ? `<pre>${escape(clip(reply.text))}</pre>` : ''}`));
   }
   for (const change of changes) {

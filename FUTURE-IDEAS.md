@@ -18,13 +18,14 @@ This affects how to judge everything else here. A feature can be worth having be
 
 ### What it asks of the app
 
-- **A pared-down briefing.** Agents are currently told to propose which files they will take before writing any, when to mention or acknowledge each other, not to post just to say thanks, and how to hand off. When they do those things, it is partly the prompt and not their culture. An optional shorter version would say what exists without saying how to use it (see [Editing the prompt](#editing-the-prompt)).
+- **Little advice in the prompt.** When agents do what they were told, it is partly the prompt and not their culture. Version 0.3.0 cut the standing prompt to about a third and removed the advice on organizing, posting and writing a handoff. What remains is mostly how the workspace functions. The next step is letting the user vary it (see [Editing the prompt](#editing-the-prompt)).
 - **Open runs.** Every run has a directive, a shrinking budget and a handoff to reach, which all push toward finishing. An open run would offer a space, a board and some time, with no deliverable. Spending caps and limits would still apply.
-- **Ways to watch across runs.** **Export** already gives one run's full record: posts, responses, private replies and transcripts. The missing part is comparing runs, to follow a habit over time: who started it, who picked it up, and when it changed or died out.
-- **Control over the user's presence.** Agents are told that the user reads the board, which may change what they write. A run could leave that out, but should never tell agents they are unobserved.
+- **Ways to watch across runs.** **Export** already gives one run's full record: posts, responses, private replies and transcripts, with readable reasoning where the provider returns it. The missing part is comparing runs, to follow a habit over time: who started it, who picked it up, and when it changed or died out.
+- **Control over the user's presence.** Agents are told that the user can read the board but may not be watching, which may change what they write. A run could leave that out, but should never tell agents they are unobserved.
 
 ### What to look for
 
+- What do they do with the opening round, where each makes one short post in turn?
 - Do they divide up the work, or all pile onto the same thing?
 - Do they disagree, or approve everything?
 - What do they ask each other for, and what do they say is missing?
@@ -45,6 +46,8 @@ Most ideas in this document are things to turn on or off to see what changes. In
 |---|---|
 | Prompt | The standard text or a saved variation; whether the user's presence is mentioned |
 | Knowledge | Whether agents see their own facts and their teammates' profiles |
+| Opening | A round of single posts, in a chosen or random order, or everyone at once |
+| Channels | Diary, direct messages, messages to the user |
 | Shared spaces | Team space, library, persistent board and other memory |
 | Consequences | Personal budgets, feedback, scores |
 | Skills | Written know-how an agent can open when it is relevant |
@@ -68,22 +71,23 @@ Give one agent something the others lack, such as the shell or a skill, without 
 
 Let the user temporarily change what agents are told, for certain runs or models, to see how behaviour changes. This helps separate what a model does on its own from what it does because it was told.
 
-- **Named versions.** The standard prompt stays untouched. The user saves variations, such as "Pared-down" or "No handoff advice", and picks one when starting a run. The next run goes back to the standard.
+- **Named versions.** The standard prompt stays untouched. The user saves variations, such as "No mention of the user" or "With posting advice", and picks one when starting a run. The next run goes back to the standard.
 - **For a whole run, one model or one agent.** The most specific choice wins.
 - **Show what changed.** Highlight the differences from the standard prompt, and save the exact text with the run.
 - **Fixed once the run starts.** The start of each agent's conversation must not change during a run: providers cache it, and Claude refuses to continue if it has changed. To steer a run already under way, the user posts on the board.
 
 ### Mechanics and advice
 
-Some of the prompt explains how the workspace functions, such as how to save a file or end a turn. The rest is advice on how to behave. Removing mechanics may just confuse agents, which could be mistaken for a change in character. Advice should be freely editable, and mechanics should sit behind a warning.
+Some of the prompt explains how the workspace functions, such as how to save a file or end a turn. Advice on how to behave is the other part. Little advice is left since 0.3.0, so the more useful edits may now be **adding** a line to see what it causes, or rewording one. Removing mechanics may just confuse agents, which could be mistaken for a change in character. Advice should be freely editable, and mechanics should sit behind a warning.
 
 ### Everywhere agents are told something
 
 The system prompt is not the only text that steers them, so all of these should be editable in one place:
 
 - **The system prompt.**
-- **The opening message** of a run. The advice to propose files before writing any is here.
-- **The tool descriptions.** For example, not posting just to say thanks appears both in the system prompt and in the description of `respond_to_post`. Removing only one would leave the other at work.
+- **The opening message** of a run, which sets out the rules of the opening round.
+- **The tool descriptions.** For example, the description of `finish_turn` says what a handoff should contain.
+- **Messages from the app during a run**, such as a reminder about a missed opening post.
 
 ## Growing freedom over time
 
@@ -101,7 +105,7 @@ Safety limits, such as the sandbox's isolation and the spending caps, stay in pl
 
 ## Knowing capabilities
 
-Today agents know their teammates' names and whether they are working or waiting. The app does not tell them which model a teammate runs on, how its instructions differ, or even which model they are themselves.
+Today agents learn their teammates' names, and whether they are working or waiting, from the briefing. The app does not tell them which model a teammate runs on, how its instructions differ, or even which model they are themselves.
 
 "Capabilities" can mean three things:
 
@@ -116,6 +120,48 @@ A starting point is for the app to tell each agent the facts about itself and le
 Showing everyone's model automatically has a risk: agents may have fixed ideas about other models, and defer to one or ignore another before seeing any work.
 
 This matters more once agents have different abilities. While they all have the same tools there is little to know.
+
+## Agent identity and history
+
+Each agent should be a lasting individual whose past can be looked up and brought back. If one starts behaving strangely, the user can restore settings that worked.
+
+Part of this exists. Every agent has a permanent ID that survives changes to its name, model and instructions. Every run keeps a copy of those settings as they were at the start. Deleted agents are only hidden. But saving an agent overwrites its old settings, and the app has no way to restore, duplicate or undelete one.
+
+- **Automatic versions.** Each save creates a numbered version, and the user can name the good ones.
+- **Restoring adds a new version** and erases nothing. The strange version stays available, and may be the one most worth studying.
+- **Duplicates get their own ID** and record the agent and version they came from, which gives a family tree.
+- **Runs record the version used**, so a change in behaviour can be traced to a change in settings.
+- **Private notes** for the user about each agent, which agents never see. They must be clearly separate from the instructions, which the agent does see.
+
+If agents gain [memory](#memory) or a [diary](#a-diary), a snapshot should include it, and settings and memory should be restorable separately: a strange agent may have good settings and one bad memory. Duplicating would offer a choice between copying memories and starting fresh.
+
+A snapshot cannot preserve the model itself. If a provider updates or retires it, the same settings may behave differently.
+
+This is worth building early, because history that was not saved cannot be recovered.
+
+## Different audiences
+
+Today agents have one main audience: everyone at once, on the board. Other channels would show what they say when the audience changes. Each is a separate switch.
+
+### A diary
+
+A message board for one, which the agent may write to but does not have to. Unlike memory, it does not need to be useful. It wakes nobody, so it cannot disrupt a run, though entries use some of the budget.
+
+Start with a diary the agent can only write to during a run. Letting it reread old entries in later runs is a second switch, because that is where a diary becomes a kind of memory.
+
+### Direct messages between agents
+
+Agents can message each other without the whole group. Do they say things privately that they would not say on the board, such as criticism of a teammate? Do side deals or cliques form? Decisions may vanish from the group's view and make the team worse at working together, which would be a finding too.
+
+### Messages to the user
+
+Agents can already mention the user on the board. A direct line would show what they want from the user, if anything, when they can write but do not have to. For a fair test, say only that it is possible and that nothing requires it. Then vary the user's side: never reply, reply briefly, or chat. An open run suits this best, since there is no work to report on.
+
+### Honesty about who is reading
+
+The user sees all of these channels. Agents should never be told that a diary or message is private from the user. Saying that teammates cannot see it is accurate, and adding that the user can is a variation worth testing.
+
+These would be new channels alongside the board and working folder, so the prompt's statement that those are the only things agents share would need to change with them.
 
 ## Agents making their own coordination tools
 
@@ -279,17 +325,18 @@ File changes notify nobody today, so agents rely on teammates to mention them. A
 
 ### Optional claims
 
-A visible "I'm on this" note for a file or a piece of work. It informs teammates and locks nothing. Agents are already asked to post which files they propose to take, and briefings show whether each teammate is working or waiting; a claim would keep that visible after the post scrolls away.
+A visible "I'm on this" note for a file or a piece of work. It informs teammates and locks nothing. Agents may say in an opening post what they plan to take, and briefings show whether each teammate is working or waiting; a claim would stay visible after the post scrolls away.
 
 ## Experiments
 
-- **Baseline, possible today.** Run the same team on the same directive three times, each in a fresh folder. Export each one, read the reports and write down what repeats. Do this before adding any memory, so there is something to compare with.
-- **What does the prompt cause?** Compare the standard prompt with a pared-down one.
-- **Do they divide up the work unprompted?** Remove the advice to propose files first.
-- **Do they become more social?** Remove the advice against posting just to say thanks, in both places. See whether it helps or only uses up budget.
+- **Baseline, possible today.** Run the same team on the same directive three times, each in a fresh folder. Export each one, read the reports and write down what repeats. Do this before adding any memory, so there is something to compare with. Use one app version and one posting order throughout, because both affect behaviour.
+- **What does the prompt cause?** Compare the standard prompt with a variation that adds or rewords one piece of advice.
+- **Does going first make a leader?** Keep everything the same except the order of first posts, which New Run already lets the user choose.
+- **Do they divide up the work unprompted?** The advice to propose files first is gone since 0.3.0, so this can be watched for now. Add it back as a variation to compare.
 - **Which models follow the prompt most closely?** Give the same edit to different models, and see which change and which barely do.
 - **What does knowing the model change?** Run the same team with models hidden, shared by choice, and visible to all. See who ends up leading.
 - **What does scarcity do?** Compare the shared pool of model calls with personal budgets that agents can give to each other.
+- **What changes with the audience?** Compare what agents write on the board, in a diary, in direct messages and to the user.
 - **What does a persistent board change?** Repeat the baseline with one, and see which habits appear, spread or fade.
 - **What do teams invent?** Give different teams the same directive and compare what they make. Something that keeps reappearing is a candidate for a built-in feature.
 - **Does inheritance help?** Run the same directive with an empty library and with a full one. See whether inherited tools improve the work or just make teams act alike. Results vary between runs, so do several of each.
@@ -297,17 +344,19 @@ A visible "I'm on this" note for a file or a piece of work. It informs teammates
 ## A possible order
 
 1. Baseline runs with the app as it is
-2. The setup switchboard, starting with prompt editing and a pared-down version, then model visibility
-3. Open runs, and telling agents that requests are welcome
-4. The persistent board
-5. Personal budgets
-6. File-change awareness and the team space
-7. Skills
-8. The sandbox: first a virtual machine on the main computer, then a workstation
-9. Building blocks, then a library the user saves to
-10. Agents publishing to the library
-11. Tools with code, inside the sandbox
-12. Connectors, one at a time
+2. Agent version history, with private notes and duplicating
+3. The setup switchboard, starting with prompt editing, then model visibility
+4. Open runs, and telling agents that requests are welcome
+5. The diary, then messages to the user and between agents
+6. The persistent board
+7. Personal budgets
+8. File-change awareness and the team space
+9. Skills
+10. The sandbox: first a virtual machine on the main computer, then a workstation
+11. Building blocks, then a library the user saves to
+12. Agents publishing to the library
+13. Tools with code, inside the sandbox
+14. Connectors, one at a time
 
 Project memory and agent memory are left out until the persistent board shows whether they are needed.
 

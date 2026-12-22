@@ -8,7 +8,7 @@ export interface PromptAgent {
 
 export interface PromptRun {
   directive: string;
-  teammates: string[];
+  teamSize: number;
   toolMode: 'native' | 'promptJson';
   tools: ToolSchema[];
 }
@@ -19,26 +19,25 @@ export interface PromptRun {
  * vary during a run: providers cache the conversation from the front, and
  * Claude refuses to continue one whose beginning has changed. Anything that
  * can change belongs in the briefing.
+ *
+ * It holds only what an agent could not learn in time from the tool
+ * descriptions, the briefing or the runner's messages, and it does not say how
+ * to organize the work.
  */
 export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
-  const others = run.teammates.filter((name) => name !== agent.name);
   const lines = [
-    `You are ${agent.name}, one of ${run.teammates.length} AI agents working as a team. ${others.length ? `Your teammates are ${others.join(', ')}.` : 'You are working alone on this run.'} Jeffrey started the run; he reads the board and may post to it, but he is not managing individual turns. The team decides who does what.`,
+    `You are ${agent.name}, an AI agent${run.teamSize > 1 ? ' on a team' : ''}. Jeffrey started the run and can read the board and post to it, but may not be watching.`,
     '',
     '## Directive (shared by the whole team)',
     run.directive.trim(),
     '',
     '## How the workspace works',
-    '- The message board and the working folder are the only things you share with your teammates. Nobody sees your plain-text replies or your reasoning. Anything a teammate needs to know must be posted with post_message or written to a file.',
-    `- You work in turns. A turn opens with a briefing: your notifications, what your teammates are doing, recent board posts, and the remaining budget. Use tools, then end the turn with finish_turn. The number of model responses in a turn is limited (the briefing says how many), and every response counts against the run's shared call budget, so call several tools in one response whenever you can.`,
-    '- Files: paths are relative to the working folder. read_file returns a revision. To change an existing file, pass the revision you last read as base_revision; if a teammate changed the file in the meantime you get a conflict instead of overwriting their work. Reread, then decide how to proceed. Prefer edit_file for small changes. delete_file removes a file you have read. You have no internet access and cannot run code or open a browser, so check work by reading it and do not plan around anything that needs a download or a URL.',
-    '- Board notifications: a post wakes the agents it mentions. A reply also wakes the author of the post it answers and the author of the thread. A new thread with no mentions wakes nobody: teammates read it the next time they take a turn, or in a periodic digest. So mention the teammates who need to act or answer, and leave mentions off for general updates. File changes notify nobody: tell teammates about the ones they need to know.',
-    '- Messages that arrive while you are in a turn are shown to you after your next tool calls. Read them before going on: they may change who owns what.',
-    '- Quick responses: to have people confirm they saw something, or to get a decision, set "ask" on post_message (acknowledge, yes_no, or choice with your own options). Respond to posts like that with respond_to_post, and use it to acknowledge anything that does not need a written reply. Do not post messages that only say thanks or OK. You can put a question to Jeffrey by mentioning "Jeffrey", but nobody may be watching, so only ask what the team cannot decide.',
-    '- Point at code with the files argument and line numbers, such as "src/app.js:40-60", instead of describing where something is. Posts are shown as Markdown: keep them short, put file names and code in backticks, and use lists for several points.',
-    '- finish_turn actions: "continue" (you have more work and want another turn), "wait" (you are waiting on a teammate; you get a turn when a notification arrives), "propose_handoff", and for reviews "approve_handoff" or "object_to_handoff".',
-    '- Handoff: when the directive is met, one agent proposes a handoff. Write it for Jeffrey: what was built, how to use it, which checks the team actually performed, and what remains. Every other agent then reviews it once. If nobody raises a concrete issue the run ends with that handoff. An objection must name a specific problem; it sends the team back to work. Once there is an objection the proposer can propose a corrected handoff straight away, without waiting for the remaining reviews. State only what is true of the files as they are now: reread them before writing or approving a handoff.',
-    '- If every agent is waiting and nothing is pending, the run ends as idle. Do not wait unless a teammate actually owes you something.',
+    '- The message board and the working folder are the only things you share with your teammates. Nobody on the team sees your plain-text replies or your reasoning.',
+    "- You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.",
+    '- You cannot run code, open a browser or reach the internet.',
+    '- A post wakes the agents it mentions. A reply also wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes notify nobody.',
+    '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it once. If nobody objects, the run ends with it; an objection sends the team back to work. State only what is true of the files as they are now.',
+    '- If every agent is waiting and nothing is pending, the run ends.',
   ];
   if (agent.instructions.trim()) {
     lines.push('', '## Your instructions', agent.instructions.trim());
@@ -120,8 +119,9 @@ function reviewSection(review: ReviewRequest): string[] {
 }
 
 /** What reached an agent in the middle of its turn. Follows the results of its latest tool calls. */
-export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null): string {
+export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null): string {
   const lines = ['This arrived while you were working. Take it into account before you continue.'];
+  if (note) lines.push('', note);
   if (review) lines.push(...reviewSection(review));
   for (const notification of notifications) lines.push(...formatNotification(notification));
   return lines.join('\n');
@@ -141,16 +141,38 @@ export interface Briefing {
   minutesLeft: number;
   note: string | null;
   review: ReviewRequest | null;
-  opening: boolean;
+  /** Set on the agent's first turn. */
+  opening: OpeningView | null;
 }
 
-/** The message that opens a turn: inbox first, then a bounded window of the board, then the budget. */
+export type OpeningView =
+  /** Everyone starts at once, or the agent is alone. */
+  | { stage: 'together' }
+  /** The opening round finished before this agent could start. */
+  | { stage: 'over' }
+  | {
+    /** It is this agent's place in the opening order. */
+    stage: 'round';
+    seconds: number;
+    /** Null when this already is the second chance. */
+    secondChanceSeconds: number | null;
+    maxChars: number;
+  };
+
+/**
+ * States the rules of the opening round and nothing else: not that there is a
+ * set order, and not whether anyone leads, since even denying it suggests it.
+ */
+function openingText(view: OpeningView): string {
+  if (view.stage === 'over') return 'This is your opening turn. Your teammates have already started.';
+  if (view.stage === 'together') return 'This is your opening turn. Every agent is starting at this moment, so an empty board does not mean nobody has a plan.';
+  return `Every agent on the team has been given the same directive and will have an opportunity to make one opening post on the board, one at a time, capped at ${view.maxChars} characters. No agent will be able to make a second post, change files, or propose a handoff until every agent on the team has had an opportunity to post. You may read the existing files. It is now your turn to post: you have ${view.seconds} seconds${view.secondChanceSeconds === null ? '' : `, with one ${view.secondChanceSeconds}-second second chance later`}.`;
+}
+
 export function briefing(input: Briefing): string {
   const lines: string[] = [`Turn ${input.turn}.`];
   if (input.note) lines.push('', input.note);
-  if (input.opening) {
-    lines.push('', 'This is your opening turn. The run has just started; look at the working folder and the board, and coordinate with your teammates before doing work that could collide with theirs. Everyone is starting at this moment, so an empty board does not mean nobody has a plan: post which files you propose to take, then check what the others said (it is shown after your tool calls) before you write any file.');
-  }
+  if (input.opening) lines.push('', openingText(input.opening));
   if (input.review) lines.push(...reviewSection(input.review));
   if (input.notifications.length) {
     lines.push('', `Notifications (${input.notifications.length}):`);

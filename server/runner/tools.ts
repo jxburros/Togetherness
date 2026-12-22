@@ -81,7 +81,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     parameters: {
       type: 'object',
       properties: {
-        body: { type: 'string', description: 'The message.' },
+        body: { type: 'string', description: 'The message. Shown as Markdown.' },
         reply_to: { type: 'integer', description: 'Post number to reply to, to continue its thread.' },
         mentions: { type: 'array', items: { type: 'string' }, description: 'Names of agents to notify. "all" notifies every agent. "Jeffrey" addresses Jeffrey.' },
         files: { type: 'array', items: { type: 'string' }, description: 'Files the message is about, as relative paths. Point at a place in the file with line numbers: "src/app.js:40" or "src/app.js:40-60".' },
@@ -93,7 +93,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: 'respond_to_post',
-    description: 'Acknowledge a post, or pick an answer to a question a post asks, without writing a reply. Use it instead of posting "thanks" or "got it".',
+    description: 'Acknowledge a post, or pick an answer to a question a post asks, without writing a reply.',
     parameters: {
       type: 'object',
       properties: {
@@ -112,7 +112,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       properties: {
         action: { type: 'string', enum: ['continue', 'wait', 'propose_handoff', 'approve_handoff', 'object_to_handoff'] },
         note: { type: 'string', description: 'One short line on what you did or what you are waiting for. Shown in the activity log.' },
-        handoff: { type: 'string', description: 'For propose_handoff: the handoff for Jeffrey. What was built, how to use it, which checks were actually performed, and what remains.' },
+        handoff: { type: 'string', description: 'For propose_handoff: the handoff for Jeffrey: the outcome, and anything Jeffrey needs to know, including what is unfinished or unchecked.' },
         outstanding: { type: 'array', items: { type: 'string' }, description: 'For propose_handoff: known unfinished items, if any.' },
         issue: { type: 'string', description: 'For object_to_handoff: the one concrete problem that must be fixed.' },
       },

@@ -162,7 +162,8 @@ describe('OpenAI connections', () => {
     expect(calls.map((entry) => entry.url)).toEqual(['https://api.openai.com/v1/responses', 'https://api.openai.com/v1/responses']);
     for (const { body } of calls) {
       expect(body.store).toBe(false);
-      expect(body).not.toHaveProperty('reasoning');
+      // Only a readable summary is asked for; how hard the model thinks stays its own default.
+      expect(body.reasoning).toEqual({ summary: 'auto' });
       expect(body.tools).toHaveLength(8);
       expect(body.tools.every((tool: any) => tool.type === 'function' && tool.strict === false)).toBe(true);
     }

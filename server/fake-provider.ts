@@ -195,10 +195,14 @@ export function agentName(request: FakeRequest): string {
   return /^You are ([^,]+),/.exec(system)?.[1]?.trim() ?? 'agent';
 }
 
+/** Everyone on the team, once a post to "all" has told this agent who they are. */
 export function roster(request: FakeRequest): string[] {
-  const system = request.messages[0]?.content ?? '';
-  const mates = /Your teammates are ([^.]+)\./.exec(system)?.[1]?.split(',').map((name) => name.trim()).filter(Boolean) ?? [];
-  return [agentName(request), ...mates].sort((a, b) => a.localeCompare(b));
+  const names = new Set([agentName(request)]);
+  for (const message of request.messages) {
+    if (message.role !== 'tool') continue;
+    try { for (const name of (JSON.parse(message.content ?? '') as { notified?: string[] }).notified ?? []) names.add(name); } catch { /* not a result this needs */ }
+  }
+  return [...names].sort((a, b) => a.localeCompare(b));
 }
 
 /** Index of the briefing that opened the current turn. */
@@ -257,7 +261,7 @@ export const teamBrain: Brain = (request) => {
       text: 'Looking at the folder first.',
       toolCalls: [
         { name: 'list_files', arguments: {} },
-        { name: 'post_message', arguments: { body: `${me} here. I will take ${mine.map(([path]) => path).join(' and ') || 'review'}.` } },
+        { name: 'post_message', arguments: { body: `${me} here. I will take my share of the files, going by our names in alphabetical order.`, mentions: ['all'] } },
       ],
     };
   }
