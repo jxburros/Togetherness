@@ -1,4 +1,4 @@
-import type { AIError, ChatMessage, ToolCall, ToolSchema } from '@jxburros/ai-nugget';
+import type { AIError, ChatMessage, ToolCall, ToolSchema, Usage } from '@jxburros/ai-nugget';
 import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
 import { Board, BoardError, SYSTEM_ID, USER_ID, type PostView } from '../board.js';
 import type { Db } from '../db.js';
@@ -74,6 +74,19 @@ interface Waiter {
   reject: (error: Error) => void;
 }
 
+/** A connection whose provider is turning requests away for now. */
+interface Throttle {
+  /** No request goes out on the connection before this time. */
+  until: number;
+  /** When the latest refusal was counted; requests sent before it say nothing new. */
+  at: number;
+  refusals: number;
+  waitedMs: number;
+}
+
+/** Too many requests, or (529) the provider is overloaded: wait, then the same request can work. */
+const isThrottled = (failure: AIError) => failure.kind === 'rate_limit' || failure.status === 529;
+
 /** Ends an agent's turn from inside: the run stopped, the call was fenced off, or the provider cannot be used. */
 class Halt extends Error {
   constructor(readonly kind: 'ended' | 'fenced' | 'blocked', readonly block?: { kind: BlockKind; detail: string }) {
@@ -82,6 +95,10 @@ class Halt extends Error {
 }
 
 const RETRY_BASE_MS = Number(process.env.TOGETHERNESS_RETRY_BASE_MS ?? 1500);
+/** Longest single wait when a rate-limited provider does not say how long to wait. */
+const RATE_LIMIT_STEP_MAX_MS = 60_000;
+/** Waiting this long in a row without one successful call means the limit is not a passing one. */
+const RATE_LIMIT_GIVE_UP_MS = Number(process.env.TOGETHERNESS_RATE_LIMIT_GIVE_UP_MS ?? 10 * 60_000);
 const TRIM_OVER_CHARS = 1200;
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
@@ -119,6 +136,7 @@ export class RunController {
   private active = new Map<string, number>();
   private inflight = new Map<string, { controller: AbortController; connectionId: string; turn: Turn }>();
   private unavailable = new Map<string, string>();
+  private throttles = new Map<string, Throttle>();
   private review: Review | null = null;
   private callsUsed = 0;
   private accumulatedMs = 0;
@@ -444,11 +462,16 @@ export class RunController {
       }
       const row = this.providers.row(waiter.agent.connectionId);
       const inFlight = this.active.get(waiter.agent.connectionId) ?? 0;
-      if (!row || inFlight >= row.max_concurrent) continue;
+      if (!row) continue;
+      const throttle = this.throttles.get(row.id);
+      if (throttle && Date.now() < throttle.until) continue;
+      // After a rate limit, one request at a time until one gets through.
+      if (inFlight >= (throttle ? 1 : row.max_concurrent)) continue;
       this.waiters.splice(this.waiters.indexOf(waiter), 1);
       this.active.set(waiter.agent.connectionId, inFlight + 1);
       this.callsUsed += 1;
       waiter.agent.calls += 1;
+      if (waiter.agent.detail) this.setState(waiter.agent, 'working', null);
       waiter.resolve();
     }
 
@@ -514,6 +537,32 @@ export class RunController {
   private releaseSlot(connectionId: string): void {
     this.active.set(connectionId, Math.max(0, (this.active.get(connectionId) ?? 1) - 1));
     this.schedulePump();
+  }
+
+  /**
+   * The provider refused a request with a rate limit. The limit belongs to the
+   * account, so the whole connection holds its calls, for as long as the
+   * provider asks or for a growing interval if it does not say. Returns false
+   * once waiting has stopped making sense.
+   */
+  private holdConnection(agent: AgentRt, sentAt: number, askedMs: number | undefined): boolean {
+    const now = Date.now();
+    const current = this.throttles.get(agent.connectionId);
+    // Requests that were in flight together are refused together; that is one refusal.
+    const counted = !!current && sentAt <= current.at;
+    const refusals = (current?.refusals ?? 0) + (counted ? 0 : 1);
+    const delay = Math.max(askedMs ?? 0, Math.min(RATE_LIMIT_STEP_MAX_MS, RETRY_BASE_MS * 2 ** (refusals - 1)));
+    const waitedMs = (current?.waitedMs ?? 0) + (counted ? 0 : delay);
+    if (delay > RATE_LIMIT_GIVE_UP_MS || waitedMs > RATE_LIMIT_GIVE_UP_MS) {
+      this.throttles.delete(agent.connectionId);
+      return false;
+    }
+    const until = Math.max(current?.until ?? 0, now + delay);
+    this.throttles.set(agent.connectionId, { until, at: counted ? current.at : now, refusals, waitedMs });
+    if (!counted) this.log(agent, 'provider', `${agent.connectionName} is limiting requests; holding its calls for ${Math.ceil(delay / 1000)}s.`);
+    this.setState(agent, 'working', `Waiting for ${agent.connectionName}'s rate limit to clear.`);
+    setTimeout(() => this.schedulePump(), until - now + 5).unref();
+    return true;
   }
 
   // ---- turns -----------------------------------------------------------
@@ -656,8 +705,12 @@ export class RunController {
   // ---- model calls -----------------------------------------------------
 
   private async modelCall(agent: AgentRt, turn: Turn): Promise<{ text: string; calls: ToolCall[]; providerState: ChatMessage['providerState']; truncated: boolean }> {
+    let retries = 0;
     for (let attempt = 1; ; attempt += 1) {
       await this.requestSlot(agent, turn);
+      const sentAt = Date.now();
+      let cutOff: Usage | null = null;
+      let quotaExhausted = false;
       const row = this.providers.row(agent.connectionId);
       let requestId: string | null = null;
       let failure: AIError | null = null;
@@ -695,15 +748,20 @@ export class RunController {
         // Tool-call arguments are counted from the wire as they stream; see meter.ts.
         let tapped = false;
         const meter = requestId;
-        const transport = meteredFetch((fragment) => {
-          tapped = true;
-          this.ledger.addOutput(meter, fragment);
+        const transport = meteredFetch({
+          onArguments: (fragment) => {
+            tapped = true;
+            this.ledger.addOutput(meter, fragment);
+          },
+          onIncomplete: (usage) => { cutOff = usage; },
+          onQuotaExhausted: () => { quotaExhausted = true; },
         });
         const stream = this.providers.handler.stream(this.providers.connection(row, transport), {
           model: agent.model,
           messages,
           tools: agent.toolMode === 'native' ? tools : undefined,
           maxTokens: model?.max_output_tokens ?? undefined,
+          providerOptions: agent.toolMode === 'native' ? this.providers.toolOptions(row, tools) : undefined,
           promptCache: { key: `${this.id}:${agent.id}` },
           signal: controller.signal,
         });
@@ -738,14 +796,28 @@ export class RunController {
         failure = (error as AIError) ?? null;
         if (!failure || typeof failure !== 'object') failure = { kind: 'network', message: String(error), retryable: false } as AIError;
       } finally {
+        // Cut off in the middle of a tool call, a Responses reply is reported as malformed. It is an
+        // ordinary truncation: the agent is told, rather than taken out of the run.
+        if (failure?.kind === 'invalid_response' && cutOff && requestId) {
+          this.ledger.reconcile(requestId, cutOff);
+          failure = null;
+          truncated = true;
+        }
         if (requestId) {
           this.inflight.delete(requestId);
           const canceled = !!failure && (failure.kind === 'canceled' || turn.fenced);
-          this.ledger.finish(requestId, failure ? (canceled ? 'canceled' : 'error') : 'done', failure ? String(failure.message ?? failure.kind).slice(0, 500) : undefined);
+          this.ledger.finish(requestId, failure ? (canceled ? 'canceled' : 'error') : 'done', failure ? String(failure.message ?? failure.kind).slice(0, 500) : undefined, !!failure && isThrottled(failure));
         }
         this.releaseSlot(agent.connectionId);
       }
 
+      if (!failure) {
+        const throttle = this.throttles.get(agent.connectionId);
+        if (throttle && sentAt > throttle.at) {
+          this.throttles.delete(agent.connectionId);
+          this.schedulePump();
+        }
+      }
       if (!failure) return { text, calls: truncated ? [] : calls, providerState, truncated };
       if (this.status === 'ended') throw new Halt('ended');
       if (turn.fenced || failure.kind === 'canceled') throw new Halt('fenced');
@@ -760,15 +832,19 @@ export class RunController {
       if (failure.kind === 'context_length') {
         throw new Halt('blocked', { kind: 'context', detail: `${agent.name}'s context no longer fits ${agent.model}.` });
       }
-      if (failure.retryable && attempt <= this.limits.retries) {
-        const delay = Math.min(30_000, failure.retryAfterMs ?? RETRY_BASE_MS * 2 ** (attempt - 1));
-        this.log(agent, 'provider', `${agent.connectionName} failed (${failure.kind}); retrying in ${Math.round(delay / 100) / 10}s. Retry ${attempt} of ${this.limits.retries}.`);
+      const throttled = isThrottled(failure);
+      if (throttled && !quotaExhausted && this.holdConnection(agent, sentAt, failure.retryAfterMs)) continue;
+      if (!throttled && failure.retryable && retries < this.limits.retries) {
+        retries += 1;
+        const delay = Math.min(30_000, failure.retryAfterMs ?? RETRY_BASE_MS * 2 ** (retries - 1));
+        this.log(agent, 'provider', `${agent.connectionName} failed (${failure.kind}); retrying in ${Math.round(delay / 100) / 10}s. Retry ${retries} of ${this.limits.retries}.`);
         await sleep(delay, this.stopSignal.signal);
         continue;
       }
       // The provider stays unavailable for the rest of this stretch of the run; other agents carry on.
       const modelSpecific = failure.kind === 'invalid_request' || failure.kind === 'not_found' || failure.kind === 'invalid_response';
-      const detail = `${agent.connectionName} failed for ${agent.model}: ${failure.kind} - ${message.slice(0, 240)}`;
+      const why = quotaExhausted ? 'the account is out of credit or over its spend limit' : throttled ? 'its rate limit did not clear' : failure.kind;
+      const detail = `${agent.connectionName} failed for ${agent.model}: ${why} - ${message.slice(0, 240)}`;
       if (modelSpecific) throw new Halt('blocked', { kind: 'agent', detail });
       this.unavailable.set(agent.connectionId, detail);
       throw new Halt('blocked', { kind: 'unavailable', detail });

@@ -238,11 +238,13 @@ export class Ledger {
     return true;
   }
 
-  finish(id: string, status: 'done' | 'error' | 'canceled', error?: string): void {
+  /** `refused` marks a request the provider turned away before running it (a rate limit), which costs nothing. */
+  finish(id: string, status: 'done' | 'error' | 'canceled', error?: string, refused = false): void {
     const live = this.live.get(id);
     if (!live) return;
+    if (refused && live.row.app_output === 0) live.row.app_input = 0;
     this.live.delete(id);
-    this.db.run('UPDATE requests SET status = ?, finished_at = ?, app_output = ?, error = ? WHERE id = ?', status, Date.now(), live.row.app_output, error ?? null, id);
+    this.db.run('UPDATE requests SET status = ?, finished_at = ?, app_input = ?, app_output = ?, error = ? WHERE id = ?', status, Date.now(), live.row.app_input, live.row.app_output, error ?? null, id);
     if (this.settled.has(live.cycleId)) this.settled.set(live.cycleId, (this.settled.get(live.cycleId) ?? 0) + cappedCost(live.row));
     this.changed(live.connectionId);
   }

@@ -47,6 +47,7 @@ In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.
 - **File changes** notify nobody; agents decide what to tell each other.
 - **Scheduling.** Review duties go first, then agents with unread addressed notifications, then whoever has waited longest.
 - **Limits.** A run is bounded by elapsed time and by model calls, counting every request including local calls and retries. Reaching either **pauses** the run: raise the limit and resume, or press Stop Now to end it there. The clock does not run while paused. Every limit is adjustable; see the table below.
+- **Rate limits.** When a provider answers that it is getting too many requests (or is overloaded), every call on that connection is held for as long as the provider asks, or for a growing interval up to a minute if it does not say. Then one request goes out at a time until one succeeds. This does not use up **Retries**, but each attempt is a model call and the clock keeps running. Agents on other connections carry on. If ten minutes of waiting brings no success, if the provider asks for a longer wait than that, or if OpenAI says the account is out of credit or over a spend limit, the connection is treated as unavailable; the run pauses once no agent can make progress, and **Resume** tries again.
 - **Handoff.** An agent proposes a handoff; every other available agent reviews it once and approves or raises one concrete issue. No objection ends the run with that handoff. An objection returns the team to work, and a later proposal starts a fresh review. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
 - **Outcomes.** `handoff`, `idle` (everyone waiting with nothing pending), `stopped`, `limit`, `blocked` (no agent's provider could be used), and `interrupted` (the app restarted mid-run; the board, ledger and files are kept and the run stays stopped).
 
@@ -59,7 +60,7 @@ Every limit can be set on New Run, changed from the **Limits** button while a ru
 | Model calls | 40 per selected agent | Requests in the whole run, including local calls and retries. |
 | Minutes | 45 | Active time. |
 | Calls per turn | 8 | Requests one agent makes before another turn is scheduled. |
-| Retries | 2 | Retries after a transient provider failure. Each is a model call and must pass the caps. |
+| Retries | 2 | Retries after a transient provider failure other than a rate limit, which is waited out instead. Each is a model call and must pass the caps. |
 | Unaddressed-post interval | 90 seconds | How long a post with no mentions waits before waiting agents are woken for it. |
 | Board posts per briefing | 12 | Recent posts shown at the start of a turn, besides notifications. |
 | Largest file | 512 KB | Files agents may read or write. |
@@ -116,6 +117,8 @@ Each request is tracked by id and keeps both. The caps use the app count until t
 
 A provider may still bill work it had accepted, and live counts lag the real ones. The controls act on what the app has observed.
 
+A request refused by a rate limit stays in the request count but adds nothing to the tally.
+
 The app does not fetch account-level usage from providers; it only records what each response reports.
 
 **Check for Price Updates** compares your rates with a versioned catalog and lets you apply the changes you tick; manual overrides are left unticked. The bundled catalog is `catalog/rates.json`. Its prices were read from each provider's own pricing page on 2026-12-22 (source URLs are in the file); cache-write rates for Claude models other than Fable are derived as 1.25x input. Set a catalog URL on the Providers screen to use a maintained one.
@@ -149,6 +152,7 @@ runs the suite against the scripted provider. It covers each row of the spec's a
 ## What has not been verified
 
 - **No run has been made against a real provider.** Everything above was exercised with the scripted provider, which speaks the OpenAI chat-completions protocol. Anthropic, Google and the other engines go through AI Nugget but have not been called from this app.
+- OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. This was tested against a stand-in built from OpenAI's documentation, not the live service. Reasoning is not streamed, so the app tally runs low on these connections until each response reports its usage, and reasoning counts toward the model's output-token maximum.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
 - Rates that are tiered by prompt size are stored at the lower tier.
 - Agents cannot run what they build, so their handoff checks are read-throughs.
@@ -158,7 +162,7 @@ runs the suite against the scripted provider. It covers each row of the spec's a
 - Two extra agent tools: `edit_file` and `delete_file`.
 - Limits default to 40 calls per agent and 45 minutes rather than 36 calls and 20 minutes, and reaching one pauses the run instead of ending it.
 - Connections allow several requests at once (default 3 for managed) rather than one.
-- Two retries after a transient failure rather than one.
+- Two retries after a transient failure rather than one, and rate limits are waited out separately.
 - A new thread with no mentions no longer notifies every agent immediately; it is delivered in a digest.
 - **Refresh Usage** is removed.
 - A cache-write rate and a per-model output-token maximum were added to the rate table.

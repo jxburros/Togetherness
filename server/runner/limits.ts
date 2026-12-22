@@ -8,7 +8,7 @@ export interface Limits {
   maxMinutes: number;
   /** Model requests one agent may make in a single turn. */
   turnSteps: number;
-  /** Retries after a transient provider failure. Each one is a model call. */
+  /** Retries after a transient provider failure other than a rate limit. Each one is a model call. */
   retries: number;
   /** How many recent board posts a briefing may include besides the agent's notifications. */
   boardWindow: number;

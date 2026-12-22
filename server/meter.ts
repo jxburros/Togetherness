@@ -1,3 +1,5 @@
+import type { Usage } from '@jxburros/ai-nugget';
+
 /**
  * A pass-through fetch that watches a streaming response go by.
  *
@@ -7,8 +9,37 @@
  * output count would sit still for the whole of a large write_file and then
  * jump. The tap reads the same bytes the library reads, picks out tool-call
  * argument fragments, and reports them the moment they arrive. It never
- * changes, delays or drops a byte.
+ * changes or drops a byte.
+ *
+ * It also passes on two things the library's own events and errors lose: that
+ * a Responses reply was cut off at the output limit, and whether a 429 is a
+ * billing problem rather than a rate limit.
  */
+
+export interface WireObserver {
+  onArguments(text: string): void;
+  /** A Responses reply ended early; `usage` is what the provider reported for it. */
+  onIncomplete?(usage: Usage): void;
+  /** A 429 that waiting cannot fix (no credit, spend limit reached). */
+  onQuotaExhausted?(): void;
+}
+
+// OpenAI's documented billing and quota codes. A temporary limit uses other
+// codes, and Google words both alike, so only exact codes count.
+const QUOTA_CODES = new Set([
+  'insufficient_quota', 'credit_balance_exhausted', 'organization_spend_limit_exceeded', 'project_spend_limit_exceeded',
+  'api_key_spend_limit_exceeded', 'organization_usage_limit_exceeded', 'billing_not_active', 'billing_hard_limit_reached',
+]);
+
+/** Whether a 429 response body says the account is out of credit or over a spend limit. */
+export function isQuotaExhausted(body: string): boolean {
+  try {
+    const error = (JSON.parse(body) as { error?: { code?: unknown; type?: unknown } } | null)?.error;
+    return QUOTA_CODES.has(String(error?.code)) || QUOTA_CODES.has(String(error?.type));
+  } catch {
+    return false;
+  }
+}
 
 /** Tool-call argument fragments carried by one streamed event, for the wire formats in use. */
 export function argumentFragments(event: unknown): string[] {
@@ -36,7 +67,7 @@ export function argumentFragments(event: unknown): string[] {
 }
 
 /** Incremental server-sent-events reader that reports argument fragments from each `data:` line. */
-export function createSseTap(onArguments: (text: string) => void): { push(chunk: Uint8Array): void } {
+export function createSseTap(onArguments: (text: string) => void, onIncomplete?: (usage: Usage) => void): { push(chunk: Uint8Array): void } {
   const decoder = new TextDecoder();
   let buffer = '';
   return {
@@ -53,17 +84,32 @@ export function createSseTap(onArguments: (text: string) => void): { push(chunk:
         let event: unknown;
         try { event = JSON.parse(payload); } catch { continue; }
         for (const fragment of argumentFragments(event)) onArguments(fragment);
+        const record = event as Record<string, any> | null;
+        if (record?.type === 'response.incomplete') {
+          const usage = record.response?.usage;
+          onIncomplete?.({
+            inputTokens: usage?.input_tokens,
+            outputTokens: usage?.output_tokens,
+            cachedInputTokens: usage?.input_tokens_details?.cached_tokens,
+            cacheWriteTokens: usage?.input_tokens_details?.cache_write_tokens,
+            estimated: false,
+          });
+        }
       }
     },
   };
 }
 
-export function meteredFetch(onArguments: (text: string) => void, base: typeof fetch = globalThis.fetch): typeof fetch {
+export function meteredFetch(observer: WireObserver, base: typeof fetch = globalThis.fetch): typeof fetch {
   return async (input, init) => {
     const response = await base(input, init);
+    if (response.status === 429 && observer.onQuotaExhausted) {
+      const text = await response.clone().text().catch(() => '');
+      if (isQuotaExhausted(text)) observer.onQuotaExhausted();
+    }
     const type = response.headers.get('content-type') ?? '';
     if (!response.ok || !response.body || !/event-stream/i.test(type)) return response;
-    const tap = createSseTap(onArguments);
+    const tap = createSseTap(observer.onArguments, observer.onIncomplete);
     const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         // Metering must never be able to break the call it is watching.

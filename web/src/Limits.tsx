@@ -29,7 +29,7 @@ const FIELDS: Record<string, Field> = {
   maxMinutes: { label: 'Minutes', hint: 'Active time; the clock stops while paused.', step: 'any' },
   minutes: { label: 'Minutes', hint: 'Active time; the clock stops while paused.', step: 'any' },
   turnSteps: { label: 'Calls per turn', hint: 'Most model calls one agent makes before another turn is scheduled.' },
-  retries: { label: 'Retries', hint: 'After a transient provider failure. Each retry is a model call.' },
+  retries: { label: 'Retries', hint: 'After a transient provider failure. Each retry is a model call. Rate limits are waited out separately.' },
   digestSeconds: { label: 'Unaddressed-post interval (seconds)', hint: 'How long a post with no mentions may wait before waiting agents are woken to read it. 0 wakes them at once.', step: 'any' },
   boardWindow: { label: 'Board posts per briefing', hint: 'Recent posts shown at the start of a turn, besides notifications.' },
   maxFileKb: { label: 'Largest file (KB)', hint: 'Bigger files cannot be read or written by agents.' },
