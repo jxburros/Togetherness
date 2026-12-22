@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS models (
   effective_date TEXT,
   rate_source TEXT,
   catalog_version TEXT,
+  capabilities TEXT,
   PRIMARY KEY (connection_id, model)
 );
 
@@ -94,6 +95,8 @@ CREATE TABLE IF NOT EXISTS agents (
   instructions TEXT NOT NULL DEFAULT '',
   look INTEGER NOT NULL DEFAULT 0,
   picture TEXT,
+  -- Only what the user set by hand; the rest follows from the model.
+  capabilities TEXT,
   created_at INTEGER NOT NULL,
   deleted_at INTEGER
 );
@@ -121,7 +124,8 @@ CREATE TABLE IF NOT EXISTS runs (
   active_ms INTEGER NOT NULL DEFAULT 0,
   started_at INTEGER NOT NULL,
   ended_at INTEGER,
-  options TEXT
+  options TEXT,
+  capability_view TEXT
 );
 
 CREATE TABLE IF NOT EXISTS run_agents (
@@ -135,6 +139,7 @@ CREATE TABLE IF NOT EXISTS run_agents (
   instructions TEXT NOT NULL,
   look INTEGER,
   picture TEXT,
+  capabilities TEXT,
   state TEXT NOT NULL DEFAULT 'ready',
   state_detail TEXT,
   turns INTEGER NOT NULL DEFAULT 0,
@@ -297,6 +302,8 @@ export class Db {
     if (!has('agents', 'picture')) this.raw.exec('ALTER TABLE agents ADD COLUMN picture TEXT');
     if (!has('run_agents', 'look')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN look INTEGER');
     if (!has('run_agents', 'picture')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN picture TEXT');
+    for (const table of ['models', 'agents', 'run_agents']) if (!has(table, 'capabilities')) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN capabilities TEXT`);
+    if (!has('runs', 'capability_view')) this.raw.exec('ALTER TABLE runs ADD COLUMN capability_view TEXT');
     this.raw.exec('DROP TABLE IF EXISTS usage_refreshes');
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {

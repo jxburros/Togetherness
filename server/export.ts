@@ -6,6 +6,7 @@ import Markdown from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
 import { formatFileRef, type PostView } from './board.js';
+import { describeCapabilities } from './capabilities.js';
 import { parseJson, type Db } from './db.js';
 import type { RunManager } from './runner/manager.js';
 import { zip, type ZipEntry } from './zip.js';
@@ -27,6 +28,11 @@ interface Reply { text?: string; reasoning?: string; calls?: Array<{ name: strin
 const OUTCOMES: Record<string, string> = {
   handoff: 'Handoff approved by the team',
   idle: 'Ended idle', stopped: 'Stopped', limit: 'Ended at a limit', blocked: 'Ended blocked', interrupted: 'Interrupted',
+};
+const TOLD_CAPABILITIES: Record<State['run']['capabilityView'], string> = {
+  hidden: 'Agents were not told what any model can do.',
+  own: 'Each agent was told only what its own model can do.',
+  all: 'Every agent was told what every model on the team can do.',
 };
 /** Longest piece of text put on the page; the transcripts hold the whole of it. */
 const PAGE_TEXT_LIMIT = 6000;
@@ -199,8 +205,9 @@ function page(state: State, items: Item[], hasTranscript: boolean): string {
 <p class="muted">Started ${escape(day(run.startedAt))} ${escape(clock(run.startedAt))} · ${Math.floor(run.activeMs / 60_000)}:${pad(Math.floor(run.activeMs / 1000) % 60)} active · ${run.callsUsed} of ${run.limits.maxCalls} model calls · ${usd(total)} counted</p>
 ${run.reason ? `<p>${escape(run.reason)}</p>` : ''}
 <h2>Directive</h2><div class="quote md">${markdown(run.directive)}</div>
-<h2>Team</h2><div class="scroll"><table><tr><th>Agent</th><th>Model</th><th>Turns</th><th>Calls</th><th>Ended</th></tr>
-${state.agents.map((agent) => `<tr><td>${escape(agent.name)}</td><td>${escape(agent.connectionName)} · ${escape(agent.model)}</td><td>${agent.turns}</td><td>${agent.calls}</td><td class="${agent.state === 'blocked' ? 'bad' : ''}">${escape(agent.state)}${agent.detail ? `: ${escape(agent.detail)}` : ''}</td></tr>`).join('\n')}</table></div>
+<h2>Team</h2><div class="scroll"><table><tr><th>Agent</th><th>Model</th><th>Can do</th><th>Turns</th><th>Calls</th><th>Ended</th></tr>
+${state.agents.map((agent) => `<tr><td>${escape(agent.name)}</td><td>${escape(agent.connectionName)} · ${escape(agent.model)}</td><td>${agent.capabilities ? escape(describeCapabilities(agent.capabilities)) : 'not recorded'}</td><td>${agent.turns}</td><td>${agent.calls}</td><td class="${agent.state === 'blocked' ? 'bad' : ''}">${escape(agent.state)}${agent.detail ? `: ${escape(agent.detail)}` : ''}</td></tr>`).join('\n')}</table></div>
+<p class="muted">${TOLD_CAPABILITIES[run.capabilityView]}</p>
 <h2>Handoff</h2>${latest ? `<p class="muted">#${latest.id} by ${escape(latest.proposer)} · ${escape(latest.status)}</p><ul>${reviews(latest).map((line) => `<li>${escape(line)}</li>`).join('')}</ul><div class="quote md">${markdown(latest.body)}</div>` : '<p>None was proposed.</p>'}
 ${state.handoffs.slice(1).map((handoff) => block(`Earlier proposal #${handoff.id} by ${handoff.proposer} (${handoff.status})`, `<ul>${reviews(handoff).map((line) => `<li>${escape(line)}</li>`).join('')}</ul><div class="quote md">${markdown(handoff.body)}</div>`)).join('')}
 <h2>Unresolved</h2>${state.unresolved.length ? `<ul>${state.unresolved.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : '<p>Nothing was left open.</p>'}

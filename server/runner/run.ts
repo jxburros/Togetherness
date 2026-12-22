@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto';
 import type { AIError, ChatMessage, ContentPart, ToolCall, ToolSchema, Usage } from '@jxburros/ai-nugget';
 import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
 import { Board, BoardError, SYSTEM_ID, USER_ID, type PostView } from '../board.js';
+import type { Capabilities, CapabilityView } from '../capabilities.js';
 import type { Db } from '../db.js';
 import { parseJson } from '../db.js';
 import type { EventHub } from '../events.js';
@@ -12,6 +13,8 @@ import { estimateRequestTokens, IMAGE_TOKENS, type Ledger } from '../usage.js';
 import type { Look, PageViewer } from '../viewer.js';
 import { BoundaryError, ConflictError, FileError, Workspace } from '../workspace.js';
 import { FileAwareness } from './awareness.js';
+import { RETRY_BASE_MS, type ProviderGate } from './gate.js';
+import { recap } from './recap.js';
 import { mergeLimits, type Limits } from './limits.js';
 import { briefing, midTurnUpdate, systemPrompt, type OpeningView, type ReviewRequest } from './prompt.js';
 import { LOOK_TOOL, TOOL_SCHEMAS, checkArguments, lookRequest } from './tools.js';
@@ -30,9 +33,22 @@ export interface AgentSeed {
   connectionName: string;
   model: string;
   instructions: string;
+  /** What its model can do, with the user's corrections, as it was when the run started. */
+  capabilities: Capabilities;
+  /** Set when a team is brought back: how far the agent had got, and why it cannot take part this time, if so. */
+  earlier?: { turns: number; calls: number; absent: string | null };
 }
 
-type BlockKind = 'cap' | 'rate' | 'unavailable' | 'agent' | 'context';
+/** How a run stood when its team was brought back. */
+export interface Earlier {
+  callsUsed: number;
+  activeMs: number;
+  /** The accepted handoff it ended with, if any. */
+  handoffId: number | null;
+}
+
+/** `absent`: left out for the whole run. */
+type BlockKind = 'cap' | 'rate' | 'unavailable' | 'agent' | 'context' | 'absent';
 
 interface Turn {
   startedAt: number;
@@ -46,6 +62,9 @@ interface Turn {
   nudges: number;
   finished: { action: string; note?: string } | null;
 }
+
+/** Whether an agent's provider lets it work: `posted` when the board already says it cannot. */
+type Reach = 'ok' | 'held' | 'retrying' | 'down' | 'posted';
 
 interface AgentRt extends AgentSeed {
   toolMode: 'native' | 'promptJson';
@@ -75,8 +94,12 @@ interface AgentRt extends AgentSeed {
   seesPictures: boolean | null;
   /** Pictures in the conversation, with the page's text to put in their place if they have to go. */
   pictures: Array<{ message: ChatMessage; text: string }>;
-  /** The team has been told this agent cannot continue. */
+  /** The team has been told this agent cannot continue, and not yet that it is back. */
   announcedDown: boolean;
+  /** Its last request failed and is about to be sent again. */
+  retrying: boolean;
+  /** What this agent was last told about each teammate's provider. */
+  told: Map<string, Reach>;
   /** Which file versions it has seen and which changes it has been told about. */
   files: FileAwareness;
 }
@@ -120,16 +143,6 @@ interface Waiter {
   reject: (error: Error) => void;
 }
 
-/** A connection whose provider is turning requests away for now. */
-interface Throttle {
-  /** No request goes out on the connection before this time. */
-  until: number;
-  /** When the latest refusal was counted; requests sent before it say nothing new. */
-  at: number;
-  refusals: number;
-  waitedMs: number;
-}
-
 /** Too many requests, or (529) the provider is overloaded: wait, then the same request can work. */
 const isThrottled = (failure: AIError) => failure.kind === 'rate_limit' || failure.status === 529;
 
@@ -143,16 +156,13 @@ class Halt extends Error {
   }
 }
 
-const RETRY_BASE_MS = Number(process.env.TOGETHERNESS_RETRY_BASE_MS ?? 1500);
-/** Longest single wait when a rate-limited provider does not say how long to wait. */
-const RATE_LIMIT_STEP_MAX_MS = 60_000;
-/** Waiting this long in a row without one successful call means the limit is not a passing one. */
-const RATE_LIMIT_GIVE_UP_MS = Number(process.env.TOGETHERNESS_RATE_LIMIT_GIVE_UP_MS ?? 10 * 60_000);
 const TRIM_OVER_CHARS = 1200;
 /** A managed agent's transcript is left alone until it is about this long (roughly 100,000 tokens). */
 const COMPACT_AT_CHARS = Number(process.env.TOGETHERNESS_COMPACT_AT_CHARS ?? 400_000);
 /** Enough of a provider's error to include its suggested fix. */
 const ERROR_DETAIL_CHARS = 1000;
+/** Once a rate limit lasts this long, the team is told on the board, where agents that are waiting see it too. */
+const holdPostMs = () => Number(process.env.TOGETHERNESS_HOLD_POST_MS ?? 60_000);
 /** Longest first post in the opening round. */
 const OPENING_POST_CHARS = 600;
 
@@ -203,10 +213,9 @@ export class RunController {
   private tools: ToolSchema[];
   private waiters: Waiter[] = [];
   private seq = 0;
-  private active = new Map<string, number>();
   private inflight = new Map<string, { controller: AbortController; connectionId: string; turn: Turn }>();
-  private unavailable = new Map<string, string>();
-  private throttles = new Map<string, Throttle>();
+  /** Connections whose rate limit the board has been told about. */
+  private holdsPosted = new Set<string>();
   private review: Review | null = null;
   /** Null when there is no opening round, or once it is over. */
   private opening: Opening | null = null;
@@ -219,6 +228,9 @@ export class RunController {
   private stopSignal = new AbortController();
   /** Questions to the user that the run stopped waiting for. */
   private waived = new Set<number>();
+  /** The board as it was when the team was brought back, for agents who have not had their recap. */
+  private recaps = new Map<AgentRt, PostView[]>();
+  private changesBefore = 0;
   private unsubscribe: () => void = () => undefined;
   private onEnded: () => void = () => undefined;
 
@@ -236,6 +248,11 @@ export class RunController {
     postingOrder: string[] | 'random' | null = null,
     /** Null when there is no browser on this computer; then agents are not offered the tool. */
     private viewer: PageViewer | null = null,
+    private capabilityView: CapabilityView,
+    /** Shared with every other run. */
+    private gate: ProviderGate,
+    /** Null the first time. */
+    private earlier: Earlier | null = null,
   ) {
     this.tools = viewer ? [...TOOL_SCHEMAS, LOOK_TOOL] : TOOL_SCHEMAS;
     this.workspace = new Workspace(db, id, folder);
@@ -243,30 +260,33 @@ export class RunController {
       const row = this.providers.row(seed.connectionId);
       return {
         ...seed,
+        // A team that is brought back waits for the message that says why.
         toolMode: row ? this.providers.toolModeOf(row) : 'native',
         messages: [],
         turnStarts: [],
-        state: 'ready',
-        detail: null,
-        wantsTurn: true,
+        state: seed.earlier?.absent ? 'blocked' : 'ready',
+        detail: seed.earlier?.absent ?? null,
+        wantsTurn: !seed.earlier,
         inTurn: false,
         turn: null,
-        turns: 0,
-        calls: 0,
+        turns: seed.earlier?.turns ?? 0,
+        calls: seed.earlier?.calls ?? 0,
         lastTurnEndedAt: 0,
         lastSeenPostId: 0,
         reviewDuty: null,
         reviewAttempts: 0,
-        blocked: null,
+        blocked: seed.earlier?.absent ? { kind: 'absent', detail: seed.earlier.absent } : null,
         note: null,
         hardCompacted: false,
         system: null,
         // Local models are often short on context and cost nothing to re-read, so theirs is trimmed every turn.
         compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
         askReasoning: true,
-        seesPictures: null,
+        seesPictures: seed.capabilities.vision === false ? false : null,
         pictures: [],
         announcedDown: false,
+        retrying: false,
+        told: new Map(),
         files: new FileAwareness(this.workspace, seed.id),
       };
     });
@@ -275,6 +295,19 @@ export class RunController {
       try { return this.workspace.read(file).revision; } catch { return null; }
     };
     this.applyLimits();
+    if (earlier) {
+      this.callsUsed = earlier.callsUsed;
+      this.accumulatedMs = earlier.activeMs;
+      this.changesBefore = this.workspace.lastChangeId();
+      // The recap covers what was on the board, so none of it is news or still waited for.
+      const posts = this.board.all();
+      for (const post of posts) this.waived.add(post.id);
+      for (const agent of this.agents) {
+        agent.lastSeenPostId = this.board.lastPostId();
+        agent.files.startHere();
+        this.recaps.set(agent, posts);
+      }
+    }
     if (postingOrder !== null && this.agents.length > 1) {
       const order = postingOrder === 'random' ? shuffled(this.agents) : postingOrder.map((id) => this.agents.find((agent) => agent.id === id)!);
       this.opening = { order, queue: order.slice(1), speaker: order[0]!, secondChance: false, reminder: '', posted: new Set(), held: new Map(), since: 0 };
@@ -284,7 +317,7 @@ export class RunController {
       if (this.status === 'ended') return;
       const agent = this.agents.find((candidate) => candidate.id === agentId);
       // An agent that is mid-turn keeps the message in its inbox; it is shown after its next tool calls.
-      if (agent && !agent.inTurn) agent.wantsTurn = true;
+      if (agent && !agent.inTurn && agent.blocked?.kind !== 'absent') agent.wantsTurn = true;
       this.schedulePump();
     });
   }
@@ -293,9 +326,11 @@ export class RunController {
     this.onEnded = onEnded;
     this.resumedAt = Date.now();
     this.unsubscribe = this.ledger.onUpdate((connectionId) => this.onUsage(connectionId));
+    this.gate.join(this, this.connectionIds(), () => this.onGate());
+    for (const id of this.connectionIds()) this.gate.retry(id);
     this.ticker = setInterval(() => this.tick(), 1000);
     this.ticker.unref?.();
-    this.log(null, 'run', `Run started with ${this.agents.map((agent) => agent.name).join(', ')}.`);
+    this.log(null, 'run', `${this.earlier ? 'Jeffrey brought the team back' : 'Run started with'}${this.earlier ? ':' : ''} ${this.agents.map((agent) => agent.name).join(', ')}.`);
     if (this.opening) {
       for (const agent of this.opening.queue) this.setState(agent, 'ready', 'Waiting for its place in the opening order.');
       this.log(null, 'run', `Order of first posts: ${this.namesOf(this.opening.order)}.`);
@@ -316,6 +351,7 @@ export class RunController {
       this.pause('limit_time');
       return;
     }
+    this.postHolds();
     if (this.deliverDigests(false) || this.opening) this.schedulePump();
     this.hub.emit(`run:${this.id}`);
   }
@@ -386,6 +422,8 @@ export class RunController {
     this.reason = text[reason];
     this.log(null, 'run', text[reason]);
     this.persistRun();
+    this.standAside();
+    this.hub.emit('runs');
   }
 
   resume(answered = false): void {
@@ -401,20 +439,25 @@ export class RunController {
       }
     }
     // Resuming is also "try again": forget transient provider failures and let blocked agents re-check.
-    this.unavailable.clear();
+    for (const id of this.connectionIds()) this.gate.retry(id);
     for (const agent of this.agents) {
-      if (agent.blocked && agent.blocked.kind !== 'context') {
+      if (agent.blocked && agent.blocked.kind !== 'context' && agent.blocked.kind !== 'absent') {
         agent.blocked = null;
         agent.wantsTurn = true;
         this.setState(agent, 'ready', null);
       }
     }
+    this.carryOn('Resumed.');
+  }
+
+  private carryOn(why: string): void {
     this.status = 'running';
     this.pauseReason = null;
     this.reason = null;
     this.resumedAt = Date.now();
-    this.log(null, 'run', 'Resumed.');
+    this.log(null, 'run', why);
     this.persistRun();
+    this.hub.emit('runs');
     this.schedulePump();
   }
 
@@ -440,6 +483,8 @@ export class RunController {
     this.reason = reason;
     if (this.ticker) clearInterval(this.ticker);
     this.unsubscribe();
+    this.standAside();
+    this.gate.leave(this);
     // Fence first, then abort: a call that completes in the same instant still cannot act.
     for (const agent of this.agents) {
       if (agent.turn) agent.turn.fenced = true;
@@ -504,8 +549,100 @@ export class RunController {
           this.setState(agent, 'ready', null);
         }
       }
+      this.revive();
     }
     this.schedulePump();
+  }
+
+  // ---- providers coming and going ----------------------------------------
+
+  private connectionIds(): Set<string> {
+    return new Set(this.agents.map((agent) => agent.connectionId));
+  }
+
+  /** Something changed for a connection, in this run or another one. */
+  private onGate(): void {
+    if (this.status === 'ended') return;
+    for (const agent of this.agents) {
+      if (agent.blocked?.kind !== 'unavailable' || this.blockFor(agent)) continue;
+      agent.blocked = null;
+      agent.wantsTurn = true;
+      this.setState(agent, 'ready', null);
+    }
+    this.revive();
+    this.schedulePump();
+  }
+
+  /** A run that paused only because nobody could work goes on by itself once somebody can, or may find out. */
+  private revive(): void {
+    if (this.status !== 'paused' || this.pauseReason !== 'blocked') return;
+    if (this.callsUsed >= this.limits.maxCalls || this.accumulatedMs >= this.limits.maxMinutes * 60_000) return;
+    const next = this.agents.find((agent) => agent.wantsTurn && !this.blockFor(agent)) ?? this.agents.find((agent) => agent.wantsTurn && this.tryAgain(agent));
+    if (next) this.carryOn(this.gate.retryAt(next.connectionId) === null ? `${next.name} can work again, so the run carries on.` : `Trying ${next.connectionName} again.`);
+  }
+
+  /** Give this agent the attempt that shows whether its provider works again, if one is due. */
+  private tryAgain(agent: AgentRt): boolean {
+    return this.blockFor(agent)?.kind === 'unavailable' && !!this.providers.row(agent.connectionId) && this.gate.claim(agent.connectionId, agent);
+  }
+
+  /** Stop taking part in turns and attempts that other runs are waiting for. */
+  private standAside(): void {
+    this.gate.want(this, new Set());
+    for (const agent of this.agents) if (!this.inflightFor(agent)) this.gate.unclaim(agent);
+  }
+
+  private inflightFor(agent: AgentRt): boolean {
+    return [...this.inflight.values()].some((entry) => entry.turn === agent.turn);
+  }
+
+  private reach(agent: AgentRt): Reach {
+    if (agent.announcedDown) return 'posted';
+    if (this.blockFor(agent)) return 'down';
+    if (this.gate.throttle(agent.connectionId)) return 'held';
+    return agent.retrying ? 'retrying' : 'ok';
+  }
+
+  /** What has changed about teammates' providers since this agent was last told. Wakes nobody; the board carries what should. */
+  private takeProviderNews(viewer: AgentRt): string[] {
+    if (this.opening) return [];
+    const news: string[] = [];
+    for (const { id, name, reach } of this.agents.filter((agent) => agent !== viewer).map((agent) => ({ id: agent.id, name: agent.name, reach: this.reach(agent) }))) {
+      const before = viewer.told.get(id) ?? 'ok';
+      viewer.told.set(id, reach);
+      if (before === reach || reach === 'posted' || (before === 'posted' && reach === 'ok')) continue;
+      news.push({
+        ok: `${name}'s provider is answering again.`,
+        held: `${name}'s provider is turning requests away for now, so ${name} may be slow to answer.`,
+        retrying: `${name}'s last request to its provider failed and is being sent again, so ${name} may be slow to answer.`,
+        down: `${name}'s provider cannot be used for now, so ${name} cannot answer.`,
+      }[reach]);
+    }
+    return news;
+  }
+
+  /** Put a rate limit that lasts on the board, and its end. */
+  private postHolds(): void {
+    if (this.opening || this.status !== 'running') return;
+    for (const id of this.connectionIds()) {
+      const throttle = this.gate.throttle(id);
+      const posted = this.holdsPosted.has(id);
+      if (posted === !!throttle) continue;
+      if (throttle && Math.max(throttle.until, Date.now()) - throttle.since < holdPostMs()) continue;
+      const held = this.agents.filter((agent) => agent.connectionId === id && !agent.announcedDown);
+      const others = this.agents.filter((agent) => agent.connectionId !== id);
+      if (throttle) this.holdsPosted.add(id);
+      else this.holdsPosted.delete(id);
+      // If the provider went from limiting requests to not answering at all, that is told separately.
+      if (!held.length || !others.length || (!throttle && held.some((agent) => this.blockFor(agent)))) continue;
+      const names = this.namesOf(held);
+      this.board.post({ id: SYSTEM_ID, name: 'Runner' }, {
+        body: throttle
+          ? `**${names} may not answer for a while.** Their provider (${this.connectionName(id)}) is turning requests away because there are too many. The app keeps trying and will say here when it lets them through.`
+          : `**${names} can work again.** Their provider (${this.connectionName(id)}) is letting requests through.`,
+      }, 'system', { to: others.map((agent) => agent.id), reason: 'broadcast' });
+      for (const viewer of others) for (const agent of held) viewer.told.set(agent.id, throttle ? 'held' : 'ok');
+    }
   }
 
   /** Abort this connection's in-flight requests and fence off whatever they were about to do. */
@@ -526,21 +663,22 @@ export class RunController {
 
   /** Why this agent cannot dispatch a call right now, if it cannot. */
   private blockFor(agent: AgentRt): { kind: BlockKind; detail: string } | null {
-    if (agent.blocked?.kind === 'context' || agent.blocked?.kind === 'agent') return agent.blocked;
+    if (agent.blocked && ['context', 'agent', 'absent'].includes(agent.blocked.kind)) return agent.blocked;
     const row = this.providers.row(agent.connectionId);
     if (!row) return { kind: 'unavailable', detail: `Connection ${agent.connectionName} no longer exists.` };
-    const down = this.unavailable.get(agent.connectionId);
-    if (down) return { kind: 'unavailable', detail: down };
     if (!this.ledger.ratesFor(agent.connectionId, agent.model)) {
       return { kind: 'rate', detail: `${agent.model} on ${row.name} has no rate set, so it cannot run against the dollar caps.` };
     }
     const cap = this.ledger.capState(agent.connectionId);
     if (cap.noMore) return { kind: 'cap', detail: `${row.name} is at its No More Requests cap (${cap.tally.toFixed(4)} of ${cap.capNoMore.toFixed(2)} ${row.currency}).` };
-    return null;
+    const down = this.gate.down(agent.connectionId, agent);
+    return down ? { kind: 'unavailable', detail: down } : null;
   }
 
   private blockedSummary(): string {
     const details = [...new Set(this.agents.filter((agent) => agent.blocked).map((agent) => `${agent.name}: ${agent.blocked!.detail}`))];
+    const retries = this.agents.filter((agent) => agent.blocked?.kind === 'unavailable').map((agent) => this.gate.retryAt(agent.connectionId)).filter((at) => at !== null);
+    if (this.status === 'paused' && retries.length) details.push(`The app tries again by itself around ${new Date(Math.min(...retries)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}, or when you resume.`);
     return details.join(' ');
   }
 
@@ -644,8 +782,10 @@ export class RunController {
   private publish(agent: AgentRt, args: Record<string, unknown>, told = true): Record<string, unknown> {
     const post = this.board.post({ id: agent.id, name: agent.name }, { body: args.body, replyTo: args.reply_to, mentions: args.mentions, files: args.files, ask: args.ask, choices: args.choices });
     this.log(agent, 'post', `${agent.name} posted #${post.id}${post.replyTo ? ` (reply to #${post.replyTo})` : ''}${post.mentions.length ? ` to ${post.mentions.join(', ')}` : ''}.`, { post: post.id });
-    const unavailable = this.agents.filter((other) => other.blocked && post.mentions.includes(other.name)).map((other) => other.name);
-    return { ok: true, post_id: post.id, thread_id: post.threadId, notified: post.mentions, ...this.openingPosted(agent, told), ...(unavailable.length ? { cannot_answer_now: unavailable } : {}) };
+    const mentioned = this.agents.filter((other) => other !== agent && post.mentions.includes(other.name));
+    const unavailable = mentioned.filter((other) => other.blocked || this.blockFor(other)).map((other) => other.name);
+    const slow = mentioned.filter((other) => !unavailable.includes(other.name) && this.gate.throttle(other.connectionId)).map((other) => other.name);
+    return { ok: true, post_id: post.id, thread_id: post.threadId, notified: post.mentions, ...this.openingPosted(agent, told), ...(unavailable.length ? { cannot_answer_now: unavailable } : {}), ...(slow.length ? { slow_to_answer: slow } : {}) };
   }
 
   private stillToPost(opening: Opening): AgentRt[] {
@@ -732,6 +872,7 @@ export class RunController {
       return;
     }
 
+    this.postHolds();
     this.advanceOpening();
     const queue = [...this.waiters].sort((a, b) => this.priority(a.agent) - this.priority(b.agent) || a.seq - b.seq);
     for (const waiter of queue) {
@@ -740,19 +881,16 @@ export class RunController {
         return;
       }
       const row = this.providers.row(waiter.agent.connectionId);
-      const inFlight = this.active.get(waiter.agent.connectionId) ?? 0;
       if (!row) continue;
-      const throttle = this.throttles.get(row.id);
-      if (throttle && Date.now() < throttle.until) continue;
-      // After a rate limit, one request at a time until one gets through.
-      if (inFlight >= (throttle ? 1 : row.max_concurrent)) continue;
+      if (this.gate.throttle(row.id)) this.showHeld(waiter.agent);
+      if (!this.gate.take(this, row.id, row.max_concurrent)) continue;
       this.waiters.splice(this.waiters.indexOf(waiter), 1);
-      this.active.set(waiter.agent.connectionId, inFlight + 1);
       this.callsUsed += 1;
       waiter.agent.calls += 1;
       if (waiter.agent.detail) this.setState(waiter.agent, 'working', null);
       waiter.resolve();
     }
+    this.gate.want(this, new Set(this.waiters.map((waiter) => waiter.agent.connectionId)));
 
     const ready = this.agents
       .filter((agent) => agent.wantsTurn && !agent.inTurn)
@@ -760,8 +898,9 @@ export class RunController {
       .filter((agent) => !this.opening || agent === this.opening.speaker)
       .sort((a, b) => this.priority(a) - this.priority(b) || a.lastTurnEndedAt - b.lastTurnEndedAt || a.position - b.position);
     for (const agent of ready) {
-      const block = this.blockFor(agent);
+      const block = this.tryAgain(agent) ? null : this.blockFor(agent);
       if (block) {
+        if (!agent.announcedDown && agent.turns > 0) agent.note ??= 'Your provider could not be used for a while, and your teammates were told that you could not continue. Check the board and the files before continuing.';
         agent.blocked = block;
         this.setState(agent, 'blocked', block.detail);
         this.announceDown(agent, block);
@@ -810,6 +949,11 @@ export class RunController {
       this.pause('question');
       return;
     }
+    const handoff = this.earlier?.handoffId ?? null;
+    if (handoff !== null && this.workspace.lastChangeId() === this.changesBefore) {
+      this.finish('handoff', `The team was brought back and changed no files, so handoff #${handoff} stands.`);
+      return;
+    }
     this.finish('idle', 'Every agent was waiting and there were no pending messages, calls or actions.');
   }
 
@@ -823,34 +967,22 @@ export class RunController {
   }
 
   private releaseSlot(connectionId: string): void {
-    this.active.set(connectionId, Math.max(0, (this.active.get(connectionId) ?? 1) - 1));
+    this.gate.release(connectionId);
     this.schedulePump();
   }
 
-  /**
-   * The provider refused a request with a rate limit. The limit belongs to the
-   * account, so the whole connection holds its calls, for as long as the
-   * provider asks or for a growing interval if it does not say. Returns false
-   * once waiting has stopped making sense.
-   */
+  /** The provider refused a request with a rate limit. Returns false once waiting has stopped making sense. */
   private holdConnection(agent: AgentRt, sentAt: number, askedMs: number | undefined): boolean {
-    const now = Date.now();
-    const current = this.throttles.get(agent.connectionId);
-    // Requests that were in flight together are refused together; that is one refusal.
-    const counted = !!current && sentAt <= current.at;
-    const refusals = (current?.refusals ?? 0) + (counted ? 0 : 1);
-    const delay = Math.max(askedMs ?? 0, Math.min(RATE_LIMIT_STEP_MAX_MS, RETRY_BASE_MS * 2 ** (refusals - 1)));
-    const waitedMs = (current?.waitedMs ?? 0) + (counted ? 0 : delay);
-    if (delay > RATE_LIMIT_GIVE_UP_MS || waitedMs > RATE_LIMIT_GIVE_UP_MS) {
-      this.throttles.delete(agent.connectionId);
-      return false;
-    }
-    const until = Math.max(current?.until ?? 0, now + delay);
-    this.throttles.set(agent.connectionId, { until, at: counted ? current.at : now, refusals, waitedMs });
-    if (!counted) this.log(agent, 'provider', `${agent.connectionName} is limiting requests; holding its calls for ${Math.ceil(delay / 1000)}s.`);
-    this.setState(agent, 'working', `Waiting for ${agent.connectionName}'s rate limit to clear.`);
-    setTimeout(() => this.schedulePump(), until - now + 5).unref();
+    const hold = this.gate.hold(agent.connectionId, sentAt, askedMs);
+    if (!hold) return false;
+    if (!hold.counted) this.log(agent, 'provider', `${agent.connectionName} is limiting requests; holding its calls for ${Math.ceil(hold.delay / 1000)}s.`);
+    this.showHeld(agent);
     return true;
+  }
+
+  private showHeld(agent: AgentRt): void {
+    const detail = `Waiting for ${agent.connectionName}'s rate limit to clear.`;
+    if (agent.detail !== detail) this.setState(agent, 'working', detail);
   }
 
   /** Tell the team, once, that an agent has dropped out, so nobody waits for it. */
@@ -861,7 +993,7 @@ export class RunController {
     if ((block.kind === 'agent' || block.kind === 'context') && this.review?.pending.has(agent.id)) this.recordVerdict(agent, agent.id, 'abstain', 'Could not continue.');
     const others = this.agents.filter((other) => other !== agent && !other.blocked);
     this.board.post({ id: SYSTEM_ID, name: 'Runner' }, {
-      body: `**${agent.name} cannot continue** and will not answer for now. ${agent.name}'s finished work is still in the folder. If someone needs what ${agent.name} was doing, agree on the board who takes it over.\n\nReason: ${block.detail}`,
+      body: `**${agent.name} cannot continue** and will not answer for now. ${agent.name}'s finished work is still in the folder. If someone needs what ${agent.name} was doing, agree on the board who takes it over.${block.kind === 'agent' || block.kind === 'context' ? '' : ` You will be told here if ${agent.name} comes back.`}\n\nReason: ${block.detail}`,
     }, 'system', { to: others.map((other) => other.id) });
   }
 
@@ -869,12 +1001,15 @@ export class RunController {
   private teamStatus(viewer: AgentRt): string[] {
     return this.agents.filter((agent) => agent !== viewer).map((agent) => {
       if (agent.blocked) return `${agent.name}: cannot continue (${agent.blocked.detail.slice(0, 160)})`;
+      const trouble = { ok: '', posted: '', held: ', but its provider is turning requests away for now', retrying: ', but its provider failed and is being tried again', down: '' }[this.reach(agent)];
+      if (agent.turn && agent.announcedDown) return `${agent.name}: could not continue; its provider is being tried again now`;
+      if (!agent.turn && this.blockFor(agent)) return `${agent.name}: cannot answer for now (${this.blockFor(agent)!.detail.slice(0, 160)})`;
       if (agent.turn) {
         const minutes = Math.floor((Date.now() - agent.turn.startedAt) / 60_000);
-        return `${agent.name}: working, on turn ${agent.turns}${minutes >= 1 ? ` for ${minutes} minute${minutes === 1 ? '' : 's'}` : ''}${agent.reviewDuty !== null ? ', still owes a handoff review' : ''}`;
+        return `${agent.name}: working, on turn ${agent.turns}${minutes >= 1 ? ` for ${minutes} minute${minutes === 1 ? '' : 's'}` : ''}${agent.reviewDuty !== null ? ', still owes a handoff review' : ''}${trouble}`;
       }
-      if (agent.turns === 0) return `${agent.name}: about to start`;
-      return `${agent.name}: ${agent.wantsTurn ? 'about to take a turn' : 'waiting for a message'}`;
+      if (agent.turns === 0 && !this.earlier) return `${agent.name}: about to start`;
+      return `${agent.name}: ${agent.wantsTurn ? 'about to take a turn' : 'waiting for a message'}${trouble}`;
     });
   }
 
@@ -886,7 +1021,7 @@ export class RunController {
   /** The agent's standing instructions, built once: they must not vary between its requests. */
   private systemFor(agent: AgentRt): string {
     if (agent.system === null) {
-      agent.system = systemPrompt(agent, { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: this.tools });
+      agent.system = systemPrompt(agent, { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: this.tools, capabilityView: this.capabilityView, teammates: this.agents.filter((other) => other !== agent) });
       this.record(agent, 'system', agent.system);
     }
     return agent.system;
@@ -924,8 +1059,9 @@ export class RunController {
     // A reviewer needs to see what changed, not only that it did.
     const reviewing = !!this.review && turn.reviewing === this.review.handoffId;
     const files = review || !agent.files.hasNews() ? [] : reviewing ? agent.files.takeReviewView(true) : agent.files.takeNews();
-    if (!review && !notifications.length && !note && !files.length) return;
-    this.tell(agent, 'update', midTurnUpdate(notifications, review, note, files));
+    const providers = this.takeProviderNews(agent);
+    if (!review && !notifications.length && !note && !files.length && !providers.length) return;
+    this.tell(agent, 'update', midTurnUpdate(notifications, review, note, files, providers));
     if (!review && !notifications.length) return;
     this.log(agent, 'turn', `${agent.name} was shown ${[review ? `handoff #${review.id} to review` : '', notifications.length ? `${notifications.length} new notification${notifications.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')} mid-turn.`);
   }
@@ -939,10 +1075,6 @@ export class RunController {
     agent.turn = turn;
     agent.blocked = null;
     agent.hardCompacted = false;
-    if (agent.announcedDown) {
-      agent.announcedDown = false;
-      this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `**${agent.name} is trying again.**` }, 'system', { to: this.agents.filter((other) => other !== agent).map((other) => other.id), reason: 'broadcast' });
-    }
     this.setState(agent, 'working', null);
     this.runTurn(agent, turn)
       .catch((error) => {
@@ -957,6 +1089,8 @@ export class RunController {
       .finally(() => {
         agent.inTurn = false;
         agent.turn = null;
+        agent.retrying = false;
+        this.gate.unclaim(agent);
         agent.lastTurnEndedAt = Date.now();
         this.persistAgent(agent);
         if (this.review && this.review.pending.size === 0) this.completeReview();
@@ -966,21 +1100,27 @@ export class RunController {
 
   private async runTurn(agent: AgentRt, turn: Turn): Promise<void> {
     this.compact(agent);
-    const opening = agent.turns === 0 ? this.openingView(agent) : null;
+    const opening = agent.turns === 0 && !this.earlier ? this.openingView(agent) : null;
     agent.turns += 1;
     const notifications = this.board.takeNotifications(agent.id);
     const recent = this.limits.boardWindow > 0 ? this.board.recent(this.limits.boardWindow, agent.lastSeenPostId) : [];
     agent.lastSeenPostId = this.board.lastPostId();
     const review = this.takeReview(agent, turn);
     const notified = new Set(notifications.map((notification) => notification.post.id));
-    agent.turnStarts.push(agent.messages.length);
     this.systemFor(agent);
+    const before = this.recaps.get(agent);
+    if (before) {
+      this.recaps.delete(agent);
+      this.tell(agent, 'briefing', recap(this.db, this.id, agent.id, before, this.workspace, this.earlier!.handoffId));
+    }
+    agent.turnStarts.push(agent.messages.length);
     this.tell(agent, 'briefing', briefing({
       turn: agent.turns,
       notifications,
       recent,
       files: review ? [] : agent.files.takeNews(),
       // Who is working or waiting would give away the posting order.
+      providers: this.takeProviderNews(agent),
       team: this.opening ? [] : this.teamStatus(agent),
       owed: this.board.owedBy(agent.id).filter((post) => !notified.has(post.id)),
       turnSteps: this.limits.turnSteps,
@@ -1202,11 +1342,13 @@ export class RunController {
       if (failure && (text || reasoning || calls.length)) {
         this.record(agent, 'reply', { text, reasoning: reasoning || undefined, calls: calls.map((call) => ({ name: call.name, arguments: call.arguments ?? call.raw })), failed: failure.kind });
       }
+      agent.retrying = false;
       if (!failure) {
-        const throttle = this.throttles.get(agent.connectionId);
-        if (throttle && sentAt > throttle.at) {
-          this.throttles.delete(agent.connectionId);
-          this.schedulePump();
+        this.gate.succeeded(agent.connectionId, sentAt);
+        if (agent.announcedDown && this.stillRunning()) {
+          agent.announcedDown = false;
+          this.log(agent, 'provider', `${agent.name} is back: ${agent.connectionName} is answering again.`);
+          this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `**${agent.name} is back** and working again.` }, 'system', { to: this.agents.filter((other) => other !== agent).map((other) => other.id), reason: 'broadcast' });
         }
       }
       if (!failure && agent.pictures.length) agent.seesPictures = true;
@@ -1247,19 +1389,21 @@ export class RunController {
       }
       const throttled = isThrottled(failure);
       if (throttled && !quotaExhausted && this.holdConnection(agent, sentAt, failure.retryAfterMs)) continue;
-      if (!throttled && failure.retryable && retries < this.limits.retries) {
+      // An attempt to see whether a provider is back is repeated later anyway.
+      if (!throttled && failure.retryable && retries < this.limits.retries && this.gate.retryAt(agent.connectionId) === null) {
         retries += 1;
+        agent.retrying = true;
         const delay = Math.min(30_000, failure.retryAfterMs ?? RETRY_BASE_MS * 2 ** (retries - 1));
         this.log(agent, 'provider', `${agent.connectionName} failed (${failure.kind}); retrying in ${Math.round(delay / 100) / 10}s. Retry ${retries} of ${this.limits.retries}.`);
         await sleep(delay, this.stopSignal.signal);
         continue;
       }
-      // The provider stays unavailable for the rest of this stretch of the run; other agents carry on.
+      // The other agents carry on, and the provider is tried again later.
       const modelSpecific = failure.kind === 'invalid_request' || failure.kind === 'not_found' || failure.kind === 'invalid_response';
       const why = quotaExhausted ? 'the account is out of credit or over its spend limit' : throttled ? 'its rate limit did not clear' : failure.kind;
       const detail = `${agent.connectionName} failed for ${agent.model}: ${why} - ${message.slice(0, ERROR_DETAIL_CHARS)}`;
       if (modelSpecific) throw new Halt('blocked', { kind: 'agent', detail });
-      this.unavailable.set(agent.connectionId, detail);
+      this.gate.fail(agent.connectionId, detail, sentAt, agent);
       throw new Halt('blocked', { kind: 'unavailable', detail });
     }
   }
@@ -1367,7 +1511,7 @@ export class RunController {
       this.id, agent.id, agent.name, look.path, request.screen, JSON.stringify(request.steps), JSON.stringify(look.notes), look.image, Date.now());
     this.log(agent, 'look', `${agent.name} looked at ${look.path} on a ${request.screen.replace('_', ' ')} screen${request.steps.length ? ` after ${request.steps.length} step${request.steps.length === 1 ? '' : 's'}` : ''}.`);
     const result = { ok: true, path: look.path, title: look.title, screen: `${look.width}x${look.height}`, notes: look.notes };
-    if (agent.seesPictures === false) return { ...result, picture: 'Not shown: your model does not take pictures. This is the text on the page.', text: look.text };
+    if (agent.seesPictures === false) return { ...result, picture: 'Not shown: vision is not available to you. This is the text on the page.', text: look.text };
     looks.push(look);
     return { ...result, picture: 'In the next message.' };
   }

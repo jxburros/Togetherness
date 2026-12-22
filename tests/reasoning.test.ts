@@ -79,7 +79,7 @@ describe('reasoning', () => {
 
 describe('standing prompt', () => {
   it('does not say who or how many the teammates are, and puts the agent\'s own instructions last', () => {
-    const prompt = systemPrompt({ name: 'Ada', instructions: 'Be brief.' }, { directive: 'Build.', teamSize: 3, toolMode: 'native', tools: [] });
+    const prompt = systemPrompt({ name: 'Ada', instructions: 'Be brief.', capabilities: { text: true } }, { directive: 'Build.', teamSize: 3, toolMode: 'native', tools: [], capabilityView: 'hidden', teammates: [] });
     expect(prompt).toMatch(/^You are Ada, an AI agent on a team\. Jeffrey started the run/);
     expect(prompt).not.toMatch(/\b3\b|teammates are|how the work is organized/i);
     expect(prompt.endsWith('## Your instructions\nBe brief.')).toBe(true);

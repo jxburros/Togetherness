@@ -17,14 +17,14 @@ describe('quitting', () => {
     app = skipDiskFlushes(await startApp({ dataDir: tempDir('data'), port: 0, webDir: null, quit, background: true }));
     expect(await (await fetch(`${app.url}/api/meta`)).json()).toMatchObject({ background: true, canQuit: true });
 
-    const active = vi.spyOn(app.runs, 'activeRun').mockReturnValue({ stop: () => undefined } as never);
+    const active = vi.spyOn(app.runs, 'activeRuns').mockReturnValue([{ stop: () => undefined }] as never);
     expect((await post()).status).toBe(400);
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(quit).not.toHaveBeenCalled();
     expect((await post({ stopRun: true })).status).toBe(200);
     await vi.waitFor(() => expect(quit).toHaveBeenCalledTimes(1), WAIT_MS);
 
-    active.mockReturnValue(null);
+    active.mockReturnValue([]);
     expect((await post()).status).toBe(200);
     await vi.waitFor(() => expect(quit).toHaveBeenCalledTimes(2), WAIT_MS);
   });

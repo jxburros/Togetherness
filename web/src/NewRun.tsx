@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AgentView } from './Agents';
+import { capabilitiesOf, type AgentView } from './Agents';
+import { CAPABILITY_VIEWS, CapabilityList, type CapabilityView } from './Capabilities';
 import { api, money, useAction, useLive } from './api';
 import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
 import { AgentIcon } from './Blocks';
@@ -21,7 +22,7 @@ interface Listing {
 
 const STORAGE_KEY = 'togetherness.newRun';
 
-export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null; onStarted: (id: string) => void }) {
+export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarted: (id: string) => void }) {
   const meta = useLive<Meta>('/meta', ['providers']);
   const agents = useLive<AgentView[]>('/agents', ['agents']);
   const connections = useLive<ConnectionView[]>('/connections', ['providers', 'usage']);
@@ -30,6 +31,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
   const [selected, setSelected] = useState<string[]>(saved.selected ?? []);
   const [folder, setFolder] = useState<string>(saved.folder ?? '');
   const [ordering, setOrdering] = useState<'random' | 'chosen'>(saved.ordering === 'chosen' ? 'chosen' : 'random');
+  const [capabilityView, setCapabilityView] = useState<CapabilityView>(CAPABILITY_VIEWS.some(([id]) => id === saved.capabilityView) ? saved.capabilityView : 'hidden');
   const [browsing, setBrowsing] = useState(false);
   const [limits, setLimits] = useState<Record<string, string>>({});
   const [editDefaults, setEditDefaults] = useState<Record<string, string>>({});
@@ -53,8 +55,8 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
   });
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering }));
-  }, [directive, selected, folder, ordering]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering, capabilityView }));
+  }, [directive, selected, folder, ordering, capabilityView]);
 
   const known = new Set((agents.data ?? []).map((agent) => agent.id));
   const chosen = selected.filter((id) => known.has(id));
@@ -76,6 +78,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
       agentIds: chosen,
       folder,
       postingOrder: ordering === 'chosen' ? chosen : 'random',
+      capabilityView,
       ...filled(limits),
     });
     onStarted(result.id);
@@ -84,7 +87,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
   return (
     <section>
       <h1>New Run</h1>
-      {activeRunId ? <div className="notice">A run is active. <a href={`#/run/${activeRunId}`}>Open it</a>; only one run can be active at a time.</div> : null}
+      {activeRuns ? <div className="notice">{activeRuns === 1 ? 'A run is' : `${activeRuns} runs are`} already going, and this one will work alongside. Runs share each provider's spending caps and its "Requests at once", and each needs its own folder.</div> : null}
       <div className="card form">
         <label className="full">Directive <span className="muted">(shared by every agent on the run)</span>
           <textarea rows={7} value={directive} onChange={(event) => setDirective(event.target.value)} placeholder="What should the team deliver?" />
@@ -99,14 +102,14 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
               <label key={agent.id} className="check">
                 <input type="checkbox" checked={chosen.includes(agent.id)} onChange={(event) => setSelected(event.target.checked ? [...chosen, agent.id] : chosen.filter((id) => id !== agent.id))} />
                 <AgentIcon agent={agent} size={40} />
-                <span><strong>{agent.name}</strong> <span className="muted small">{connection?.name ?? 'missing connection'} · {agent.model}</span></span>
+                <span><strong>{agent.name}</strong> <span className="muted small">{connection?.name ?? 'missing connection'} · {agent.model}<br /><CapabilityList capabilities={capabilitiesOf(agent, connection)} /></span></span>
               </label>
             );
           })}
         </div>
 
         {chosen.length > 1 ? (
-          <div className="posting-order">
+          <div className="run-choice">
             <label>Order of first posts
               <select value={ordering} onChange={(event) => setOrdering(event.target.value as 'random' | 'chosen')}>
                 <option value="random">Random</option>
@@ -132,6 +135,15 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
             ) : null}
           </div>
         ) : null}
+
+        <div className="run-choice">
+          <label>Who knows what the agents can do
+            <select value={capabilityView} onChange={(event) => setCapabilityView(event.target.value as CapabilityView)}>
+              {CAPABILITY_VIEWS.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+            </select>
+            <span className="muted small">{CAPABILITY_VIEWS.find(([id]) => id === capabilityView)![2]}</span>
+          </label>
+        </div>
 
         <h3>Working folder</h3>
         <div className="row">
@@ -184,7 +196,7 @@ export function NewRun({ activeRunId, onStarted }: { activeRunId: string | null;
           </table>
         )}
         {action.error ? <p className="error">{action.error}</p> : null}
-        <button className="btn primary big" disabled={action.busy || !!activeRunId || chosen.length === 0 || !directive.trim() || !folder.trim()} onClick={start}>Start</button>
+        <button className="btn primary big" disabled={action.busy || chosen.length === 0 || !directive.trim() || !folder.trim()} onClick={start}>Start</button>
       </div>
     </section>
   );

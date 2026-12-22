@@ -3,6 +3,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { cleanCapabilities, storedCapabilities } from './capabilities.js';
 import { Db, newId } from './db.js';
 import { EventHub } from './events.js';
 import { FolderDialog } from './folder-dialog.js';
@@ -114,7 +115,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   const viewer = browser ? new PageViewer(browser) : null;
   const runs = new RunManager(db, hub, providers, ledger, dataDir, viewer);
   const recovered = runs.recover();
-  const updater = new Updater(db, hub, () => runs.activeRun() !== null, options.updates ?? { installDir: null, restart: () => undefined });
+  const updater = new Updater(db, hub, () => runs.activeRuns().length > 0, options.updates ?? { installDir: null, restart: () => undefined });
   if (options.updates) updater.start();
 
   const app = express();
@@ -130,7 +131,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     dataDir,
     defaults: runs.defaults(),
     catalogUrl: db.getSetting<string>('catalogUrl', ''),
-    activeRunId: runs.activeRun()?.id ?? null,
+    activeRunIds: runs.activeRuns().map((run) => run.id),
     platform: process.platform,
     browser: viewer?.name ?? null,
     background: options.background ?? false,
@@ -138,7 +139,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   })));
   api.post('/quit', wrap((req) => {
     if (!options.quit) throw new InputError('Stop the app where it was started.');
-    if (runs.activeRun() && req.body?.stopRun !== true) throw new InputError('A run is in progress. Quitting ends it.');
+    const going = runs.activeRuns().length;
+    if (going && req.body?.stopRun !== true) throw new InputError(going === 1 ? 'A run is in progress. Quitting ends it.' : `${going} runs are in progress. Quitting ends them.`);
     if (updater.installing) throw new InputError('The app is updating and will restart in a moment.');
     // Answer first.
     setTimeout(options.quit, 200);
@@ -167,9 +169,17 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   // ---- providers ----
   api.get('/connections', wrap(() => providers.list()));
   api.post('/connections', wrap((req) => providers.create(req.body)));
-  api.patch('/connections/:id', wrap((req) => providers.update(param(req, 'id'), req.body)));
+  api.patch('/connections/:id', wrap((req) => {
+    const view = providers.update(param(req, 'id'), req.body);
+    runs.retryConnection(view.id);
+    return view;
+  }));
   api.delete('/connections/:id', wrap((req) => providers.remove(param(req, 'id'))));
-  api.post('/connections/:id/test', wrap((req) => providers.test(param(req, 'id'))));
+  api.post('/connections/:id/test', wrap(async (req) => {
+    const result = await providers.test(param(req, 'id'));
+    if (result.ok) runs.retryConnection(param(req, 'id'));
+    return result;
+  }));
   api.get('/connections/:id/available-models', wrap(async (req) => {
     try {
       return { models: await providers.availableModels(param(req, 'id')) };
@@ -200,8 +210,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
 
   // ---- agents ----
-  const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null }) =>
-    ({ id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions, look: row.look, picture: row.picture });
+  const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null }) =>
+    ({ id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions, look: row.look, picture: row.picture, capabilitiesByHand: storedCapabilities(row.capabilities) });
   const agentInput = (body: Record<string, unknown>) => {
     const name = String(body.name ?? '').trim();
     if (!name) throw new InputError('Give the agent a name.');
@@ -210,7 +220,10 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     if (!providers.row(connectionId)) throw new InputError('Choose a provider connection.');
     const model = String(body.model ?? '').trim();
     if (!providers.models(connectionId).some((candidate) => candidate.model === model)) throw new InputError('Choose one of the models added to that connection.');
-    return { name, connectionId, model, instructions: String(body.instructions ?? '') };
+    // Only what the user set by hand. Left out, an agent keeps its own unless its model changes.
+    const capabilities = body.capabilitiesByHand === undefined ? undefined : cleanCapabilities(body.capabilitiesByHand);
+    if (capabilities === null) throw new InputError('Capabilities must be a yes or no for each.');
+    return { name, connectionId, model, instructions: String(body.instructions ?? ''), capabilities: capabilities && JSON.stringify(capabilities) };
   };
   api.get('/agents', wrap(() => db.all<Parameters<typeof agentView>[0]>('SELECT * FROM agents WHERE deleted_at IS NULL ORDER BY created_at').map(agentView)));
   api.post('/agents', wrap((req) => {
@@ -218,8 +231,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     const id = newId('agent');
     db.tx(() => {
       const picture = req.body.picture ? savePicture(db, req.body.picture) : null;
-      db.run('INSERT INTO agents (id, name, connection_id, model, instructions, look, picture, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        id, fields.name, fields.connectionId, fields.model, fields.instructions, nextLook(db), picture, Date.now());
+      db.run('INSERT INTO agents (id, name, connection_id, model, instructions, look, picture, capabilities, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        id, fields.name, fields.connectionId, fields.model, fields.instructions, nextLook(db), picture, fields.capabilities ?? null, Date.now());
     });
     hub.emit('agents');
     return { id };
@@ -228,9 +241,12 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     const id = param(req, 'id');
     const fields = agentInput(req.body ?? {});
     db.tx(() => {
-      const changed = db.run('UPDATE agents SET name = ?, connection_id = ?, model = ?, instructions = ? WHERE id = ? AND deleted_at IS NULL',
-        fields.name, fields.connectionId, fields.model, fields.instructions, id).changes;
-      if (!changed) throw new InputError('Unknown agent.');
+      const before = db.get<{ connection_id: string; model: string }>('SELECT connection_id, model FROM agents WHERE id = ? AND deleted_at IS NULL', id);
+      if (!before) throw new InputError('Unknown agent.');
+      db.run('UPDATE agents SET name = ?, connection_id = ?, model = ?, instructions = ? WHERE id = ?', fields.name, fields.connectionId, fields.model, fields.instructions, id);
+      // Corrections made by hand were about the old model.
+      const sameModel = before.connection_id === fields.connectionId && before.model === fields.model;
+      if (fields.capabilities !== undefined || !sameModel) db.run('UPDATE agents SET capabilities = ? WHERE id = ?', fields.capabilities ?? null, id);
       // Leaving `picture` out keeps the current one; null goes back to the default block.
       if (req.body.picture !== undefined) {
         db.run('UPDATE agents SET picture = ? WHERE id = ?', req.body.picture === null ? null : savePicture(db, req.body.picture), id);
@@ -294,7 +310,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
 
   // ---- runs ----
-  api.get('/runs', wrap(() => ({ runs: runs.list(), activeRunId: runs.activeRun()?.id ?? null })));
+  api.get('/runs', wrap(() => ({ runs: runs.list(), activeRunIds: runs.activeRuns().map((run) => run.id) })));
   api.post('/runs', wrap((req) => {
     if (updater.installing) throw new InputError('The app is updating and will restart in a moment. Start the run after that.');
     return { id: runs.create(req.body ?? {}) };
@@ -316,6 +332,10 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     const { name, zip } = buildExport(db, runs, param(req, 'id'));
     res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${name}.zip"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(zip);
+  }));
+  api.post('/runs/:id/reassemble', wrap((req) => {
+    if (updater.installing) throw new InputError('The app is updating and will restart in a moment. Bring the team back after that.');
+    runs.reassemble(param(req, 'id'), req.body ?? {});
   }));
   api.post('/runs/:id/pause', wrap((req) => runs.controller(param(req, 'id')).pause('user')));
   api.post('/runs/:id/resume', wrap((req) => runs.controller(param(req, 'id')).resume()));
@@ -369,7 +389,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     async close() {
       updater.close();
       folderDialog.close();
-      runs.activeRun()?.stop();
+      for (const run of runs.activeRuns()) run.stop();
       hub.close();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

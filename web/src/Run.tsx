@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, clock, dateTime, money, timeOfDay, tokens, useAction, useLive } from './api';
 import { AgentIcon, FileBlock, Quilt, type Look, type QuiltData } from './Blocks';
 import { Board, type Post } from './Board';
+import { CapabilityList, type Capabilities, type CapabilityView } from './Capabilities';
 import { Diff } from './Diff';
 import { FileViewer } from './FileViewer';
 import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits';
@@ -18,6 +19,7 @@ interface RunState {
     outcome: string | null;
     reason: string | null;
     limits: LimitValues;
+    capabilityView: CapabilityView;
     callsUsed: number;
     activeMs: number;
     inFlight: number;
@@ -26,7 +28,7 @@ interface RunState {
     endedAt: number | null;
   };
   quilt: QuiltData;
-  agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
+  agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; capabilities: Capabilities | null; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
   posts: Post[];
   activity: Array<{ id: number; at: number; agent: string | null; kind: string; summary: string }>;
   handoffs: Array<{ id: number; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ name: string; verdict: string; issue?: string }>; createdAt: number }>;
@@ -60,6 +62,7 @@ export function Run({ runId }: { runId: string }) {
       <Controls state={data} />
       <Quilt quilt={data.quilt} agents={data.agents} />
       <Team state={data} />
+      {ended ? <BringBack state={data} /> : null}
       {ended ? <Summary state={data} onOpenFile={setOpenFile} onView={view} /> : null}
       <details className="directive" open={!ended && data.posts.length === 0}>
         <summary>Directive · <code>{data.run.folder}</code></summary>
@@ -143,6 +146,47 @@ function Controls({ state }: { state: RunState }) {
       ) : null}
       {action.error ? <p className="error">{action.error}</p> : null}
     </>
+  );
+}
+
+/** Ask a finished team something, or give it more to do. */
+function BringBack({ state }: { state: RunState }) {
+  const meta = useLive<{ defaults: { callsPerAgent: number; minutes: number } }>('/meta', []);
+  const [open, setOpen] = useState(false);
+  const [body, setBody] = useState('');
+  const [to, setTo] = useState('');
+  const [limits, setLimits] = useState<Record<string, string>>({});
+  const action = useAction();
+  const defaults = meta.data?.defaults;
+  if (!open) return <div className="bring-back"><button className="btn primary" onClick={() => setOpen(true)}>Bring the team back</button> <span className="muted">to ask about the project or have something changed.</span></div>;
+  return (
+    <div className="card form">
+      <h2>Bring the team back</h2>
+      <p className="muted">The same agents return to this board and folder, with a record of what they did. If they only answer you, the handoff stands.</p>
+      <label className="full">Your message
+        <textarea rows={4} value={body} onChange={(event) => setBody(event.target.value)} placeholder="Ask a question, or describe what should change" />
+      </label>
+      <div className="fields">
+        <label>For
+          <select value={to} onChange={(event) => setTo(event.target.value)}>
+            <option value="">Everyone</option>
+            {state.agents.map((agent) => <option key={agent.id} value={agent.name}>{agent.name}</option>)}
+          </select>
+          <span className="muted small">{to ? `Only ${to} starts; ${to} can call on the others.` : 'Everyone starts, which uses at least one call each.'}</span>
+        </label>
+        <label>Model calls for this
+          <input inputMode="numeric" value={limits.maxCalls ?? ''} placeholder={defaults ? String(defaults.callsPerAgent * state.agents.length) : ''} onChange={(event) => setLimits({ ...limits, maxCalls: event.target.value })} />
+        </label>
+        <label>Minutes for this
+          <input inputMode="decimal" value={limits.maxMinutes ?? ''} placeholder={defaults ? String(defaults.minutes) : ''} onChange={(event) => setLimits({ ...limits, maxMinutes: event.target.value })} />
+        </label>
+      </div>
+      {action.error ? <p className="error">{action.error}</p> : null}
+      <div className="row">
+        <button className="btn primary" disabled={action.busy || !body.trim()} onClick={() => action.run(() => api('POST', `/runs/${state.run.id}/reassemble`, { body, mentions: to ? [to] : [], ...filled(limits) }))}>Send</button>
+        <button className="btn" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </div>
   );
 }
 
@@ -247,6 +291,9 @@ const RESULT: Record<string, string> = {
 
 const STATES: Record<string, string> = { ready: 'Ready', working: 'Working', waiting: 'Waiting', blocked: 'Blocked' };
 
+/** Whether the agents know, next to what they can do. */
+const TOLD: Record<CapabilityView, string> = { hidden: ' (not told)', own: ' (told only this agent)', all: ' (told everyone)' };
+
 function Team({ state }: { state: RunState }) {
   const live = state.run.status !== 'ended';
   return (
@@ -262,6 +309,7 @@ function Team({ state }: { state: RunState }) {
                 {what}{live && agent.turnMs !== null && agent.turnMs >= 60_000 ? `, ${clock(agent.turnMs)} into this turn` : ''}{agent.reviewing && live ? ', reviewing' : ''}{agent.unread ? `, ${agent.unread} unread` : ''}, {agent.calls} call{agent.calls === 1 ? '' : 's'}
               </div>
               <div className="small muted">{agent.connectionName} · {agent.model} · {agent.turns} turn{agent.turns === 1 ? '' : 's'}</div>
+              {agent.capabilities ? <div className="small muted">Can do: <CapabilityList capabilities={agent.capabilities} />{TOLD[state.run.capabilityView]}</div> : null}
               {agent.detail ? <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>{agent.detail}</div> : null}
               {agent.instructions ? (
                 <details className="small">

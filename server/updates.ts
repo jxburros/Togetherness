@@ -192,7 +192,7 @@ export class Updater {
     if (this.phase !== 'idle') throw new InputError('An update is already in progress.');
     const release = this.latest;
     if (!release || compareVersions(release.version, this.current) <= 0) throw new InputError('There is no newer version to install.');
-    if (this.activeRun()) throw new InputError('Finish or stop the current run first. Updating restarts the app.');
+    if (this.activeRun()) throw new InputError('Finish or stop every run first. Updating restarts the app.');
     this.error = null;
     this.received = 0;
     this.set('downloading');

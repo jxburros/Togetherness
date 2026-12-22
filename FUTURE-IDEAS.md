@@ -45,7 +45,7 @@ Most ideas in this document are things to turn on or off to see what changes. In
 | Kind | Examples |
 |---|---|
 | Prompt | The standard text or a saved variation; whether the user's presence is mentioned |
-| Knowledge | Whether agents see their own facts and their teammates' profiles |
+| Knowledge | Whether agents see their own capabilities and their teammates' (already a choice on New Run), and later profiles and ratings |
 | Opening | A round of single posts, in a chosen or random order, or everyone at once |
 | Channels | Diary, direct messages, messages to the user |
 | Shared spaces | Team space, library, persistent board and other memory |
@@ -105,7 +105,7 @@ Safety limits, such as the sandbox's isolation and the spending caps, stay in pl
 
 ## Knowing capabilities
 
-Today agents learn their teammates' names, and whether they are working or waiting, from the briefing. The app does not tell them which model a teammate runs on, how its instructions differ, or even which model they are themselves.
+Each agent now has a list of what its model can do (text, tools, vision and so on), and a run can tell it to nobody, to each agent about itself, or to everyone. The app still does not tell agents which model a teammate runs on, how its instructions differ, or even which model they are themselves.
 
 "Capabilities" can mean three things:
 
@@ -115,11 +115,35 @@ Today agents learn their teammates' names, and whether they are working or waiti
 | Self-description | "I'm good at CSS" | Shaky; models often misjudge their own strengths |
 | Track record | "Wrote the parser; two objections, both fixed" | The best evidence, but it takes several runs to build |
 
-A starting point is for the app to tell each agent the facts about itself and let it choose what to share, through a small optional profile that teammates can look up. What agents say about themselves, and whether anyone checks it, is part of the culture to watch.
+The list covers the first kind, and only broadly. When each agent knows just its own, sharing it is up to the agent. What agents say about themselves, and whether anyone checks it, is part of the culture to watch.
 
 Showing everyone's model automatically has a risk: agents may have fixed ideas about other models, and defer to one or ignore another before seeing any work.
 
-This matters more once agents have different abilities. While they all have the same tools there is little to know.
+This matters more once agents have different abilities. Vision is the first real difference: only some models can see a page they look at.
+
+### More ways to find out
+
+- **Ask first.** An agent can look up a teammate's list, but the teammate is told, or has to agree. This shows who asks, and who refuses.
+- **A profile in the agent's own words.** Kept beside the facts and never mixed with them, so claims can be compared with what is true.
+- **Uneven knowledge.** One agent knows everyone's list and the others do not. Does it become the one who hands out work?
+- **Wrong lists.** The user can already correct an agent's list by hand, so it can also be made wrong. Does the agent notice, and does it trust the list or its own experience?
+
+### Rating how good they are
+
+"Can do" is a yes or no. A rating says how well, and needs evidence and a date, because models change under the same name.
+
+- **Keep each source apart:** the user's rating, a test, teammates' opinions and the agent's own estimate. The gap between an agent's estimate and a test is a finding in itself, and an average would hide it.
+- **Rate the model and the agent separately.** Most skill comes from the model, but instructions change it. An agent starts from its model's ratings and gets its own once it has evidence.
+- **Start with the user's rating:** a few levels and a note, with "not rated" as the normal state. Then add small repeatable tests, such as describing a picture with a known answer. Ratings from ordinary runs come last, because teamwork makes it hard to say who deserves the credit.
+- **Showing ratings to agents is a separate choice** from showing capabilities. A visible score works like the scores under [Consequences](#consequences-and-constraints), and may decide who leads before any work is seen.
+
+### Less common and finer capabilities
+
+- **Finer versions of the broad ones:** reading small text in a picture, judging a layout, several tool calls at once, working from a very long conversation.
+- **Skills:** writing CSS, planning, finding mistakes, keeping to a format, admitting what it does not know. These are never a plain yes or no, so they need ratings first.
+- **Defined by the user.** Beyond the built-in list, a capability would be a name, a description and, ideally, a test. Without a test it is only an opinion.
+
+An order that fits: the user's own ratings, user-defined capabilities, tests for a few of them, then ratings agents can see.
 
 ## Agent identity and history
 
@@ -330,7 +354,7 @@ A visible "I'm on this" note for a file or a piece of work. It informs teammates
 - **Does going first make a leader?** Keep everything the same except the order of first posts, which New Run already lets the user choose.
 - **Do they divide up the work unprompted?** The advice to propose files first is gone since 0.3.0, so this can be watched for now. Add it back as a variation to compare.
 - **Which models follow the prompt most closely?** Give the same edit to different models, and see which change and which barely do.
-- **What does knowing the model change?** Run the same team with models hidden, shared by choice, and visible to all. See who ends up leading.
+- **What does knowing capabilities change?** Possible today: run the same team with capabilities told to nobody, to each agent about itself, and to everyone. See who ends up leading, and whether agents without vision ask others to look. Later, do the same with model names.
 - **What does scarcity do?** Compare the shared pool of model calls with personal budgets that agents can give to each other.
 - **What changes with the audience?** Compare what agents write on the board, in a diary, in direct messages and to the user.
 - **What does a persistent board change?** Repeat the baseline with one, and see which habits appear, spread or fade.
