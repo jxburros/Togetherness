@@ -8,16 +8,22 @@ Ideas for later versions are in [FUTURE-IDEAS.md](FUTURE-IDEAS.md).
 
 ## Install it
 
-Requires [Node.js](https://nodejs.org) 22.13 or newer (Windows or Linux).
+**Windows** (64-bit, 10 or newer): download `Togetherness-Setup-<version>.exe` from the [latest release](https://github.com/jxburros/Togetherness/releases/latest) and run it. It installs for your user only, needs no administrator rights, and brings its own Node.js. Start the app from the Start menu; your browser opens on it. Close its window to stop it. The installer is not code-signed, so Windows may show "Windows protected your PC"; **More info → Run anyway** continues.
 
-1. Download `Togetherness-<version>.zip` from the [latest release](https://github.com/jxburros/Togetherness/releases/latest) and unpack it somewhere you can write to, not under `Program Files`.
+**Linux, or Windows without installing:** this needs [Node.js](https://nodejs.org) 22.13 or newer.
+
+1. Download `Togetherness-<version>.zip` from the same page and unpack it somewhere you can write to, not under `Program Files`.
 2. On Windows, double-click `Togetherness.cmd`. Elsewhere, run `node launcher.mjs` in that folder. Your browser opens on the app; close the window or press Ctrl+C to stop it.
+
+Uninstalling from Windows' **Installed apps** removes the program and keeps your data.
 
 ### Updates
 
-The app asks GitHub for its latest release when it starts and once a day after that, and shows **Update** at the top when there is a newer one. **Update and restart** on that page downloads it, compares it with the checksum GitHub publishes, unpacks it next to the running version and restarts into it. If the new version does not start, the app goes back to the one you had. It will not update during a run. You can turn the daily check off on the same page (click the version number at the bottom).
+The app asks GitHub for its latest release when it starts and once a day after that, and marks **Settings** at the top with **Update** when there is a newer one. **Update and restart** there downloads it, compares it with the checksum GitHub publishes, unpacks it next to the running version and restarts into it. If the new version does not start, the app goes back to the one you had. It will not update during a run. **Settings** also has **Check now** and a switch for the daily check.
 
 The checksum shows that the download is the file on the release, not who made it: anyone who can publish a release in this repository can ship an update. Your connections, agents and runs are stored elsewhere and are not touched; see [Where things live](#where-things-live).
+
+Updates replace the app, not the Node.js that the Windows installer brought. To renew that as well, run a newer installer over the old one.
 
 A copy run from source, as below, says when a new version is out but never changes itself.
 
@@ -203,7 +209,7 @@ runs the suite against the scripted provider. It covers each row of the spec's a
 Releases use the shared [release-infrastructure](https://github.com/JX-Holdings-LLC/release-infrastructure) workflows.
 
 1. Every change to `main` advances the version in `release.json`, `package.json` and `package-lock.json`, with notes in `.release/notes/togetherness/<version>.md`. **Release version validation** checks this. With the toolkit checked out, `node <toolkit>/src/release.mjs bump --app togetherness` does the edits and leaves a note to fill in.
-2. After merging, run **Actions → Release → Run workflow** on `main`. It tests, packages, and runs the package on Windows and Linux, including an update and a failed update. **dry_run** is on by default; turn it off to publish.
+2. After merging, run **Actions → Release → Run workflow** on `main`. It tests, packages, and runs the package on Windows and Linux, including an update and a failed update, and installs and uninstalls the Windows installer. **dry_run** is on by default; turn it off to publish.
 
 Merging or tagging publishes nothing. To build and try the package locally after `npm run build`:
 
@@ -215,6 +221,8 @@ npm run package
 npm run smoke
 ```
 
+`npm run installer` then adds the Windows installer to `release/`. It needs [NSIS](https://nsis.sourceforge.io) (`makensis`) on the PATH and works on Linux too; `npm run smoke -- --installer` tries it, on Windows only. The Node.js it ships is pinned in `scripts/installer.mjs`: raise that version and checksum for Node.js security releases.
+
 `packaging/launcher.mjs` is not replaced by updates, so what it shares with the app must stay compatible.
 
 ## What has not been verified
@@ -223,7 +231,7 @@ npm run smoke
 - OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) ran about three and a half times too high in the real run; it now allows for cached input, which has not been compared with real usage yet.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
 - Rates that are tiered by prompt size are stored at the lower tier.
-- No release has been published yet, so updating has only been tried against a stand-in for GitHub.
+- Updating has only been tested automatically against a stand-in for GitHub.
 - Agents cannot run what they build, so their handoff checks are read-throughs.
 
 ## Differences from the spec

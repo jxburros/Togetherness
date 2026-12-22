@@ -27,3 +27,33 @@ jobs:
       - run: npm run build
       - run: npm run package
       - run: npm run smoke
+      # NSIS builds the same installer on Linux; the next job tries it on Windows.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y nsis
+      - if: runner.os == 'Linux'
+        run: npm run installer
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: release/*.exe
+          if-no-files-found: error
+
+  installer:
+    name: Windows installer
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: release
+      - run: npm run smoke -- --installer

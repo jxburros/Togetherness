@@ -1,7 +1,12 @@
 // Installs a package in a temporary folder, runs it through its launcher, and
 // updates it twice against a stand-in for GitHub: once to a version that works
 // and once to one that does not start.
-import { spawn } from 'node:child_process';
+//
+// With --installer (Windows only) it installs with the setup program instead,
+// runs on the Node.js that came with it, and ends by reinstalling and
+// uninstalling. That replaces and then removes the Start menu entry of a copy
+// installed for the same user.
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,11 +16,22 @@ import { unzipTo, zip } from '../dist/server/zip.js';
 
 const root = path.dirname(import.meta.dirname);
 const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const archive = process.argv[2] ?? path.join(root, 'release', `Togetherness-${version}.zip`);
+const installer = process.argv.includes('--installer');
+const archive = path.join(root, 'release', `Togetherness-${version}.zip`);
 // A space in the path is normal on Windows.
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'togetherness smoke ')));
 const install = path.join(temp, 'Togetherness');
-unzipTo(fs.readFileSync(archive), temp);
+const setup = path.join(root, 'release', `Togetherness-Setup-${version}.exe`);
+/** NSIS wants the folder last and without quotes, even when it has spaces. */
+const runSetup = (program, folderArgument) => {
+  const result = spawnSync(program, ['/S', folderArgument], { stdio: 'inherit', windowsVerbatimArguments: true });
+  if (result.error) throw result.error;
+  return result.status;
+};
+const shortcut = path.join(process.env.APPDATA ?? '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Togetherness.lnk');
+if (!installer) unzipTo(fs.readFileSync(archive), temp);
+else if (runSetup(setup, `/D=${install}`) !== 0) throw new Error('The installer failed.');
+const node = installer ? path.join(install, 'runtime', 'node.exe') : process.execPath;
 
 /** The installed version again under another number, optionally broken. */
 function nextVersion(next, broken) {
@@ -48,7 +64,7 @@ globalThis.fetch = async (url, init) => String(url).startsWith('http://127.0.0.1
 
 const port = 20_000 + Math.floor(Math.random() * 20_000);
 const env = { ...process.env, TOGETHERNESS_DATA_DIR: path.join(temp, 'data'), TOGETHERNESS_PORT: String(port), TOGETHERNESS_NO_OPEN: '1', NODE_OPTIONS: `--import=${pathToFileURL(stub).href}` };
-const launcher = spawn(process.execPath, [path.join(install, 'launcher.mjs')], { env, stdio: 'inherit' });
+const launcher = spawn(node, [path.join(install, 'launcher.mjs')], { env, stdio: 'inherit' });
 let gone = false;
 launcher.on('exit', () => { gone = true; });
 
@@ -67,6 +83,18 @@ async function until(label, check) {
   }
   throw new Error(`Timed out waiting for ${label}`);
 }
+async function stop() {
+  // Windows does not deliver SIGTERM, and killing the launcher closes the app's channel to it.
+  launcher.kill('SIGTERM');
+  for (let i = 0; i < 50 && !gone; i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+}
+/** A second start, the way the Start menu does it, on a computer without Node.js. */
+function startFromMenu() {
+  const bare = Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== 'PATH'));
+  bare.PATH = path.join(process.env.SystemRoot, 'System32');
+  return spawn(`"${path.join(install, 'Togetherness.cmd')}"`, { env: bare, stdio: ['ignore', 'inherit', 'inherit'], shell: true });
+}
 const versions = () => fs.readdirSync(path.join(install, 'versions')).sort().join(' ');
 const expect = (label, actual, wanted) => { if (actual !== wanted) throw new Error(`${label}: expected ${wanted}, got ${actual}`); console.log(`ok: ${label}`); };
 
@@ -84,13 +112,24 @@ try {
   await call('POST', '/api/updates/install');
   await until('it goes back when an update does not start', (s) => s.current === '99.0.0' && s.failedVersion === '99.0.1');
 
-  const second = spawn(process.execPath, [path.join(install, 'launcher.mjs')], { env, stdio: 'inherit' });
+  const second = installer ? startFromMenu() : spawn(node, [path.join(install, 'launcher.mjs')], { env, stdio: 'inherit' });
   expect('starting it twice is harmless', await new Promise((resolve) => second.on('exit', resolve)), 0);
   expect('the first one is still up', (await status()).current, '99.0.0');
+
+  if (installer) {
+    expect('it is in the Start menu', fs.existsSync(shortcut), true);
+    expect('the installer leaves a running app alone', runSetup(setup, `/D=${install}`), 2);
+    expect('it still runs', (await status()).current, '99.0.0');
+    await stop();
+    expect('installing again', runSetup(setup, `/D=${install}`), 0);
+    expect('it replaces every version', versions(), version);
+    expect('uninstalling', runSetup(path.join(install, 'uninstall.exe'), `_?=${install}`), 0);
+    // Run this way the uninstaller stays in place, so it cannot delete itself.
+    expect('the program is gone', fs.existsSync(install) ? fs.readdirSync(install).filter((name) => name !== 'uninstall.exe').join(' ') : '', '');
+    expect('the Start menu entry is gone', fs.existsSync(shortcut), false);
+    expect('the data is kept', fs.readdirSync(path.join(temp, 'data')).length > 0, true);
+  }
 } finally {
-  // Windows does not deliver SIGTERM, and killing the launcher closes the app's channel to it.
-  launcher.kill('SIGTERM');
-  for (let i = 0; i < 50 && !gone; i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await stop();
   try { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (error) { console.warn(`Could not remove ${temp}: ${error.message}`); }
 }

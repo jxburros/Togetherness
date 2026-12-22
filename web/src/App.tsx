@@ -3,7 +3,8 @@ import { api, dateTime, useHashRoute, useLive } from './api';
 import { NewRun } from './NewRun';
 import { Providers } from './Providers';
 import { Run } from './Run';
-import { Updates, useUpdates } from './Updates';
+import { Settings } from './Settings';
+import { useUpdates } from './Updates';
 
 interface RunList {
   runs: Array<{ id: string; directive: string; folder: string; status: string; outcome: string | null; startedAt: number; agents: string[] }>;
@@ -17,7 +18,10 @@ export function App() {
   const active = runs.data?.activeRunId ?? null;
   const latest = runs.data?.runs[0]?.id ?? null;
   const runTarget = active ?? latest;
-  const section = route.split('/')[1] || (runTarget ? 'run' : 'providers');
+  const first = route.split('/')[1] || (runTarget ? 'run' : 'providers');
+  // Up to 0.3.2 updates had their own page, which is what is open while that version updates to this one.
+  const section = first === 'updates' ? 'settings' : first;
+  const updateReady = updates?.available?.version;
 
   const tabs: Array<[string, string, string]> = [
     ['providers', 'Providers', '/providers'],
@@ -25,6 +29,7 @@ export function App() {
     ['new', 'New Run', '/new'],
     ['run', active ? 'Run' : 'Run Summary', runTarget ? `/run/${runTarget}` : '/runs'],
     ['runs', 'History', '/runs'],
+    ['settings', 'Settings', '/settings'],
   ];
 
   let page;
@@ -34,7 +39,7 @@ export function App() {
   else if (section === 'run') {
     const id = route.split('/')[2] ?? runTarget;
     page = id ? <Run key={id} runId={id} /> : <History runs={runs.data} />;
-  } else if (section === 'updates') page = <Updates status={updates} runActive={!!active} />;
+  } else if (section === 'settings') page = <Settings updates={updates} runActive={!!active} />;
   else page = <History runs={runs.data} />;
 
   return (
@@ -46,13 +51,13 @@ export function App() {
             <a key={key} href={`#${href}`} className={section === key ? 'tab on' : 'tab'}>
               {label}
               {key === 'run' && active ? <span className="dot live" title="A run is active" /> : null}
+              {key === 'settings' && updateReady ? <span className="chip live" title={`Version ${updateReady} is available`}>Update</span> : null}
             </a>
           ))}
-          {updates?.available ? <a href="#/updates" className={section === 'updates' ? 'tab on' : 'tab'}>Update<span className="dot live" /></a> : null}
         </nav>
       </header>
       <main>{page}</main>
-      {updates ? <footer className="foot small"><a href="#/updates">Version {updates.current}{updates.available ? `, ${updates.available.version} available` : ''}</a></footer> : null}
+      {updates ? <footer className="foot small"><a href="#/settings">Version {updates.current}{updateReady ? `, ${updateReady} available` : ''}</a></footer> : null}
     </div>
   );
 }

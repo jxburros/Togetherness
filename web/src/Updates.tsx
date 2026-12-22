@@ -46,7 +46,7 @@ export function Updates({ status, runActive }: { status: UpdateStatus | null; ru
   const working = status.phase !== 'idle';
   return (
     <section>
-      <h1>{available ? `Version ${available.version} is available` : 'Updates'}</h1>
+      <h2>{available ? `Update to version ${available.version}` : 'Updates'}</h2>
       <p>You have version {status.current}{status.installed ? '' : ', running from source'}.</p>
       {status.failedVersion ? <p className="error">Version {status.failedVersion} did not start, so the app went back to {status.current}. Your data is unchanged.</p> : null}
 
@@ -62,10 +62,10 @@ export function Updates({ status, runActive }: { status: UpdateStatus | null; ru
             </>
           ) : (
             <div className="notice">
-              <span>A copy that runs from source does not replace itself. Update it with git, or <a href={status.releasesPage} target="_blank" rel="noreferrer">download the packaged app</a> once: it uses the same connections, agents and runs, and updates from this page after that.</span>
+              <span>A copy that runs from source does not replace itself. Update it with git, or <a href={status.releasesPage} target="_blank" rel="noreferrer">download the installer or the zip</a> once: it uses the same connections, agents and runs, and updates from here after that.</span>
             </div>
           )}
-          <h2>What is new{available.publishedAt ? <span className="muted small"> released {dateTime(Date.parse(available.publishedAt))}</span> : null}</h2>
+          <h3>What is new{available.publishedAt ? <span className="muted small"> released {dateTime(Date.parse(available.publishedAt))}</span> : null}</h3>
           <Markdown body={available.notes || 'No release notes.'} />
         </>
       ) : status.checkedAt ? <p>That is the newest version.</p> : null}
