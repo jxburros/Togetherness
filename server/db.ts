@@ -372,6 +372,23 @@ CREATE TABLE IF NOT EXISTS report_cards (
   facts TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS report_cards_run ON report_cards (run_id, id);
+
+-- The programs agents ran. path is null for code that came with the call, which is then in code.
+CREATE TABLE IF NOT EXISTS code_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  path TEXT,
+  language TEXT NOT NULL,
+  code TEXT,
+  args TEXT NOT NULL,
+  output TEXT NOT NULL,
+  error TEXT,
+  ms INTEGER NOT NULL,
+  ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS code_runs_run ON code_runs (run_id, id);
 `;
 
 export type Row = Record<string, unknown>;
@@ -416,6 +433,7 @@ export class Db {
     if (!has('file_changes', 'moved')) this.raw.exec('ALTER TABLE file_changes ADD COLUMN moved TEXT');
     if (!has('runs', 'global_seen')) this.raw.exec('ALTER TABLE runs ADD COLUMN global_seen INTEGER NOT NULL DEFAULT 0');
     if (!has('runs', 'shared_space')) this.raw.exec('ALTER TABLE runs ADD COLUMN shared_space INTEGER NOT NULL DEFAULT 0');
+    if (!has('runs', 'run_code')) this.raw.exec('ALTER TABLE runs ADD COLUMN run_code INTEGER NOT NULL DEFAULT 0');
     if (!has('runs', 'number')) {
       this.raw.exec('ALTER TABLE runs ADD COLUMN number INTEGER');
       this.all<{ id: string }>('SELECT id FROM runs ORDER BY started_at, rowid').forEach((run, index) => this.run('UPDATE runs SET number = ? WHERE id = ?', index + 1, run.id));

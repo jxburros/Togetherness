@@ -41,6 +41,7 @@ interface RunState {
   quilt: QuiltData;
   agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; capabilities: Capabilities | null; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
   posts: Post[];
+  codeRuns: Array<{ id: number; agent: string; path: string | null; language: string; failed: boolean; ms: number; at: number }>;
   activity: Array<{ id: number; at: number; agent: string | null; kind: string; summary: string }>;
   handoffs: Array<{ id: number; proposerId: string; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ agentId?: string; name: string; verdict: string; issue?: string }>; createdAt: number }>;
   files: Array<{ path: string; created: boolean; deleted: boolean; disk: string; changes: Array<{ id: number; agent_name: string; op: string; ts: number }> }>;
@@ -119,7 +120,7 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
         </aside>
       </div>
       {shown === 'workspace' && data.space ? <SpacePanel space={data.space} agents={data.agents} live={!ended} onView={view} /> : null}
-      {shown === 'files' ? <><FilesPanel state={data} open={openFile} onOpen={setOpenFile} />{ended && data.files.length && run.place.clearedAt === null ? <Restore state={data} /> : null}<LooksPanel state={data} /></> : null}
+      {shown === 'files' ? <><FilesPanel state={data} open={openFile} onOpen={setOpenFile} />{ended && data.files.length && run.place.clearedAt === null ? <Restore state={data} /> : null}<ProgramsPanel state={data} /><LooksPanel state={data} /></> : null}
       {shown === 'team' ? <Team state={data} onView={view} /> : null}
       {shown === 'diaries' ? <DiaryPanel entries={data.diary} /> : null}
       {shown === 'global' && run.globalBoard ? <GlobalPostsPanel board={run.globalBoard} posts={data.globalPosts} /> : null}
@@ -565,6 +566,43 @@ function FilesPanel({ state, open, onOpen }: { state: RunState; open: string | n
 }
 
 /** The pictures agents were shown of the pages they are building and the PDFs they opened, newest first. */
+function ProgramsPanel({ state }: { state: RunState }) {
+  const [all, setAll] = useState(false);
+  const newest = [...state.codeRuns].reverse();
+  if (!newest.length) return null;
+  return (
+    <div className="programs">
+      <div className="row between">
+        <h2>What agents ran</h2>
+        {newest.length > 12 ? <button className="btn link small" onClick={() => setAll(!all)}>{all ? 'Show recent' : `Show all ${newest.length}`}</button> : null}
+      </div>
+      {(all ? newest : newest.slice(0, 12)).map((ran) => <Program key={ran.id} runId={state.run.id} ran={ran} />)}
+    </div>
+  );
+}
+
+/** What it printed is only loaded when it is opened. */
+function Program({ runId, ran }: { runId: string; ran: RunState['codeRuns'][number] }) {
+  const [open, setOpen] = useState(false);
+  const { data, error } = useLive<{ code: string | null; args: string[]; output: string; error: string | null }>(open ? `/runs/${runId}/code/${ran.id}` : null, []);
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>
+        <strong>{ran.agent}</strong> {ran.path ? <code>{ran.path}</code> : `some ${ran.language === 'python' ? 'Python' : 'JavaScript'}`} <span className="small muted">{timeOfDay(ran.at)}, {(ran.ms / 1000).toFixed(1)} s</span> {ran.failed ? <span className="chip blocked">Failed</span> : null}
+      </summary>
+      {error ? <p className="error">{error}</p> : !data ? <p className="muted small">Loading…</p> : (
+        <>
+          {data.args.length ? <p className="small">Arguments: <code>{data.args.join(' ')}</code></p> : null}
+          {data.code !== null ? <><h3>Code</h3><pre>{data.code}</pre></> : null}
+          <h3>What it printed</h3>
+          {data.output ? <pre>{data.output}</pre> : <p className="muted small">Nothing.</p>}
+          {data.error ? <><h3>Why it failed</h3><pre>{data.error}</pre></> : null}
+        </>
+      )}
+    </details>
+  );
+}
+
 function LooksPanel({ state }: { state: RunState }) {
   const [all, setAll] = useState(false);
   if (!state.looks.length) return null;

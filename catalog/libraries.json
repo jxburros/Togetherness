@@ -1,0 +1,9 @@
+{
+  "note": "What Settings > Libraries starts with. Users add to it and take from it there. Python itself is Pyodide, pinned by its checksum on npm; its lock file pins the packages built for it.",
+  "pyodide": {
+    "version": "314.0.8",
+    "integrity": "sha512-74Wq1kXOC+CCEzAfxuRAO701nAcCMLjf8NrwvWpu8S41dVMXwXmLQ05dYB+F4e46AdnGo0oq7YHSVUpHsoarLQ=="
+  },
+  "javascript": ["chai", "d3", "date-fns", "lodash", "marked", "mathjs", "papaparse", "react", "react-dom", "zod"],
+  "python": ["beautifulsoup4", "jinja2", "numpy", "pandas", "pytest", "python-dateutil", "pyyaml", "scikit-learn", "scipy", "sympy"]
+}

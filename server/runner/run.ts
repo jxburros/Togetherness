@@ -3,6 +3,7 @@ import type { AIError, ChatMessage, ContentPart, ToolCall, ToolSchema, Usage } f
 import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
 import { Board, BoardError, SYSTEM_ID, USER_ID, type PostView } from '../board.js';
 import type { Capabilities, CapabilityView } from '../capabilities.js';
+import type { CodeRunner } from '../code.js';
 import type { Db } from '../db.js';
 import { parseJson } from '../db.js';
 import type { EventHub } from '../events.js';
@@ -19,7 +20,7 @@ import type { Conversation } from './cards.js';
 import { recap } from './recap.js';
 import { mergeLimits, type Limits } from './limits.js';
 import { briefing, midTurnUpdate, systemPrompt, type OpeningView, type ReviewRequest } from './prompt.js';
-import { toolsFor, checkArguments, inspectRequest, lookRequest } from './tools.js';
+import { toolsFor, checkArguments, inspectRequest, lookRequest, runRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
 import { Space } from '../space.js';
@@ -297,8 +298,11 @@ export class RunController {
     private diary = false,
     private globalBoard: GlobalBoard | null = null,
     sharedSpace = false,
+    /** Null when the run does not let agents run code. */
+    private code: CodeRunner | null = null,
   ) {
-    this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace });
+    const languages = code && Object.fromEntries(code.languages().map((language) => [language, code.libraryNames(language)]));
+    this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace, code: languages });
     this.workspace = new Workspace(db, id, folder);
     this.agents = seeds.map((seed) => {
       const row = this.providers.row(seed.connectionId);
@@ -1571,6 +1575,16 @@ export class RunController {
           const text = seen.text && { text: seen.text.content, text_length: seen.text.length, ...(seen.text.from + seen.text.content.length < seen.text.length ? { more_text_from: seen.text.from + seen.text.content.length } : {}) };
           return { ok: true, path: seen.path, title: seen.title, notes: seen.notes, console: seen.console, ...text, ...(seen.elements ? { matched: seen.elements.matched, elements: seen.elements.shown } : {}) };
         }
+        case 'check_code': {
+          const found = await this.code!.check(this.workspace.root, this.workspace.list().files, args.path === undefined ? undefined : String(args.path), this.workspace.limits.maxFileBytes, this.stopSignal.signal);
+          const canceled = this.canceled(turn);
+          if (canceled) return canceled;
+          const total = found.problems.length + found.more;
+          this.log(agent, 'tool', `${agent.name} checked ${found.checked.length === 1 ? found.checked[0] : `${found.checked.length} files`}: ${total === 0 ? 'no problems' : total === 1 ? '1 problem' : `${total} problems`}.`);
+          return { ok: true, files_checked: found.checked.length, problems: found.problems, ...(found.more ? { more_problems: found.more } : {}), ...(found.notChecked.length ? { not_checked: found.notChecked.slice(0, 50) } : {}) };
+        }
+        case 'run_code':
+          return await this.runCode(agent, turn, args);
         case 'post_message':
           return this.refuseOpeningPost(agent, args) ?? this.publish(agent, args);
         case 'respond_to_post': {
@@ -1641,6 +1655,22 @@ export class RunController {
   /** The run may have ended, or this agent's connection may have been stopped, while something was loading. */
   private canceled(turn: Turn): Record<string, unknown> | null {
     return this.stillRunning() && !turn.fenced ? null : { ok: false, error: 'Canceled: the run or this provider was stopped.' };
+  }
+
+  private async runCode(agent: AgentRt, turn: Turn, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const checked = runRequest(args);
+    if (!checked.ok) return checked;
+    const { request } = checked;
+    const ran = await this.code!.run(this.workspace.root, this.workspace.list().files, request, this.workspace.limits.maxFileBytes, this.stopSignal.signal);
+    const canceled = this.canceled(turn);
+    if (canceled) return canceled;
+    this.db.run('INSERT INTO code_runs (run_id, agent_id, agent_name, path, language, code, args, output, error, ms, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      this.id, agent.id, agent.name, ran.entry, request.language, request.code ?? null, JSON.stringify(request.args), ran.output, ran.error, ran.ms, Date.now());
+    this.log(agent, 'code', `${agent.name} ran ${ran.entry ?? `some ${request.language === 'python' ? 'Python' : 'JavaScript'}`} (${(ran.ms / 1000).toFixed(1)} s): ${ran.error === null ? 'it finished' : 'it failed'}.`);
+    return {
+      ok: true, finished: ran.error === null, output: ran.output, ...(ran.error === null ? {} : { error: ran.error.slice(0, 4000) }), seconds: Number((ran.ms / 1000).toFixed(1)),
+      ...(ran.notes.length ? { notes: ran.notes } : {}), ...(ran.written.length ? { files_thrown_away: ran.written } : {}),
+    };
   }
 
   private compareVersions(agent: AgentRt, args: Record<string, unknown>): Record<string, unknown> {

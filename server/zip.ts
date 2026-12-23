@@ -55,15 +55,14 @@ const SYMLINK = 0o120000;
 const FILE_TYPE = 0o170000;
 
 /**
- * Unpack the entries under `prefix` into `target`, without the prefix. Reads
- * the central directory, checks every checksum, and refuses links and any name
- * that could land outside `target`.
+ * The files under `prefix`, without the prefix. Reads the central directory,
+ * checks every checksum, and refuses links and any name that could land
+ * outside the folder it is unpacked in.
  */
-export function unzipTo(archive: Buffer, target: string, prefix = ''): void {
+export function* zipFiles(archive: Buffer, prefix = ''): Generator<{ name: string; data: Buffer }> {
   const end = archive.lastIndexOf(Buffer.from('PK\x05\x06', 'latin1'));
   if (end < 0) throw new Error('Not a zip archive.');
   let at = archive.readUInt32LE(end + 16);
-  let found = 0;
   for (let i = archive.readUInt16LE(end + 10); i > 0; i -= 1) {
     if (archive.readUInt32LE(at) !== 0x02014b50) throw new Error('The archive is damaged.');
     const method = archive.readUInt16LE(at + 10);
@@ -76,13 +75,25 @@ export function unzipTo(archive: Buffer, target: string, prefix = ''): void {
     const name = archive.toString('utf8', at + 46, at + 46 + nameLength);
     at += 46 + nameLength + archive.readUInt16LE(at + 30) + archive.readUInt16LE(at + 32);
     if (!name.startsWith(prefix) || name.endsWith('/')) continue;
-    const parts = name.slice(prefix.length).split('/');
-    if (parts.some((part) => !part || part === '.' || part === '..' || /[\\:\0]/.test(part)) || (mode & FILE_TYPE) === SYMLINK) throw new Error(`The archive has an unsafe entry: ${name}`);
+    if (!safeName(name.slice(prefix.length)) || (mode & FILE_TYPE) === SYMLINK) throw new Error(`The archive has an unsafe entry: ${name}`);
     const start = local + 30 + archive.readUInt16LE(local + 26) + archive.readUInt16LE(local + 28);
     const raw = archive.subarray(start, start + packed);
     const data = method === 0 ? raw : method === DEFLATE ? zlib.inflateRawSync(raw, { maxOutputLength: Math.max(1, size) }) : null;
     if (!data || data.length !== size || zlib.crc32(data) !== crc) throw new Error(`The archive is damaged at ${name}.`);
-    const file = path.join(target, ...parts);
+    yield { name: name.slice(prefix.length), data };
+  }
+}
+
+/** A relative path that stays inside the folder it is joined to, on every platform. */
+export function safeName(name: string): boolean {
+  return name.split('/').every((part) => part && part !== '.' && part !== '..' && !/[\\:\0]/.test(part));
+}
+
+/** Unpack the entries under `prefix` into `target`, without the prefix. */
+export function unzipTo(archive: Buffer, target: string, prefix = ''): void {
+  let found = 0;
+  for (const { name, data } of zipFiles(archive, prefix)) {
+    const file = path.join(target, ...name.split('/'));
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, data);
     found += 1;

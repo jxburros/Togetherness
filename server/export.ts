@@ -160,7 +160,7 @@ function transcriptMarkdown(name: string, model: string, rows: TranscriptRow[]):
   return parts.join('\n\n') + '\n';
 }
 
-interface Item { at: number; order: number; who: string; kind: 'post' | 'diary' | 'global' | 'space' | 'file' | 'look' | 'thought' | 'event'; html: string }
+interface Item { at: number; order: number; who: string; kind: 'post' | 'diary' | 'global' | 'space' | 'file' | 'look' | 'code' | 'thought' | 'event'; html: string }
 
 interface Picture { id: number; name: string; data: Buffer }
 
@@ -168,7 +168,9 @@ const stepText = (step: State['looks'][number]['steps'][number]) => [step.action
 
 const block = (title: string, inner: string) => `<details><summary>${escape(title)}</summary>${inner}</details>`;
 
-function timeline(state: State, pictures: Picture[], changes: ChangeRow[], transcript: TranscriptRow[], activity: ActivityRow[]): Item[] {
+interface ProgramRow { id: number; agent_name: string; path: string | null; language: string; code: string | null; args: string; output: string; error: string | null; ms: number; ts: number }
+
+function timeline(state: State, programs: ProgramRow[], pictures: Picture[], changes: ChangeRow[], transcript: TranscriptRow[], activity: ActivityRow[]): Item[] {
   const names = new Map(state.agents.map((agent) => [agent.id, agent.name]));
   const items: Item[] = [];
   const add = (at: number, who: string, kind: Item['kind'], html: string) => items.push({ at, order: items.length, who, kind, html });
@@ -192,6 +194,11 @@ function timeline(state: State, pictures: Picture[], changes: ChangeRow[], trans
       + `${about.length ? `<ul class="refs">${about.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : ''}`
       + `${picture ? `<img loading="lazy" alt="${escape(look.path)} as ${escape(look.agent)} saw it" src="data:image/jpeg;base64,${picture.data.toString('base64')}">` : ''}</figure>`);
   }
+  for (const program of programs) {
+    const args = parseJson<string[]>(program.args, []);
+    add(program.ts, program.agent_name, 'code', block(`${program.agent_name} ran ${program.path ?? `some ${program.language === 'python' ? 'Python' : 'JavaScript'}`}${args.length ? ` with ${args.join(' ')}` : ''} (${(program.ms / 1000).toFixed(1)} s, ${program.error === null ? 'finished' : 'failed'})`,
+      `${program.code === null ? '' : `<pre>${escape(clip(program.code))}</pre>`}<pre>${escape(clip(program.output)) || '(it printed nothing)'}</pre>${program.error === null ? '' : `<pre class="bad">${escape(clip(program.error))}</pre>`}`));
+  }
   for (const post of state.posts) {
     const extra = askLines(post);
     add(post.at, post.author, 'post', `<article id="post-${post.id}"><h3>${escape(postHeading(post))}</h3><div class="md">${markdown(post.body)}</div>`
@@ -202,7 +209,7 @@ function timeline(state: State, pictures: Picture[], changes: ChangeRow[], trans
   for (const post of state.globalPosts) add(post.at, post.agent, 'global', `<article><h3>Global board: ${escape(globalHeading(post))}</h3><div class="md">${markdown(post.body)}</div></article>`);
   // Posts and writes are above in full; everything else the log noted goes in as one line.
   for (const entry of activity) {
-    if (['post', 'look', 'diary', 'global_post'].includes(entry.kind) || (entry.kind === 'file' && !entry.summary.includes('(no change)'))) continue;
+    if (['post', 'look', 'code', 'diary', 'global_post'].includes(entry.kind) || (entry.kind === 'file' && !entry.summary.includes('(no change)'))) continue;
     add(entry.ts, entry.agent_name ?? 'Runner', entry.kind === 'space' ? 'space' : 'event', `<span class="${['error', 'conflict', 'boundary'].includes(entry.kind) ? 'bad' : ''}">${escape(entry.summary)}</span>`);
   }
   return items.sort((a, b) => a.at - b.at || a.order - b.order);
@@ -235,7 +242,7 @@ function page(state: State, items: Item[], hasTranscript: boolean): string {
   const { run } = state;
   const hash = crypto.createHash('sha256').update(SCRIPT).digest('base64');
   const people = [...new Set(items.map((item) => item.who))];
-  const kinds: Array<[Item['kind'], string, boolean]> = [['post', 'Posts', true], ...(run.diary ? [['diary', 'Diaries', true] as [Item['kind'], string, boolean]] : []), ...(run.globalBoard ? [['global', 'Global board posts', true] as [Item['kind'], string, boolean]] : []), ...(run.sharedSpace ? [['space', 'Shared workspace', true] as [Item['kind'], string, boolean]] : []), ['file', 'File changes', true], ['look', 'What agents saw', true], ['thought', 'Private reasoning', true], ['event', 'Everything else', false]];
+  const kinds: Array<[Item['kind'], string, boolean]> = [['post', 'Posts', true], ...(run.diary ? [['diary', 'Diaries', true] as [Item['kind'], string, boolean]] : []), ...(run.globalBoard ? [['global', 'Global board posts', true] as [Item['kind'], string, boolean]] : []), ...(run.sharedSpace ? [['space', 'Shared workspace', true] as [Item['kind'], string, boolean]] : []), ['file', 'File changes', true], ['look', 'What agents saw', true], ...(run.runCode ? [['code', 'Programs they ran', true] as [Item['kind'], string, boolean]] : []), ['thought', 'Private reasoning', true], ['event', 'Everything else', false]];
   const total = state.usage.reduce((sum, entry) => sum + entry.usage.capTally, 0);
   const reviews = (handoff: State['handoffs'][number]) => handoff.reviews.map((review) => `${review.name}: ${review.verdict}${review.issue ? ` (${review.issue})` : ''}`);
   const latest = state.handoffs[0];
@@ -249,7 +256,7 @@ ${run.reason ? `<p>${escape(run.reason)}</p>` : ''}
 <h2>Directive</h2><div class="quote md">${markdown(run.directive)}</div>
 <h2>Team</h2><div class="scroll"><table><tr><th>Agent</th><th>Model</th><th>Can do</th><th>Turns</th><th>Calls</th><th>Ended</th></tr>
 ${state.agents.map((agent) => `<tr><td>${escape(agent.name)}</td><td>${escape(agent.connectionName)} · ${escape(agent.model)}</td><td>${agent.capabilities ? escape(describeCapabilities(agent.capabilities)) : 'not recorded'}</td><td>${agent.turns}</td><td>${agent.calls}</td><td class="${agent.state === 'blocked' ? 'bad' : ''}">${escape(agent.state)}${agent.detail ? `: ${escape(agent.detail)}` : ''}</td></tr>`).join('\n')}</table></div>
-<p class="muted">${TOLD_CAPABILITIES[run.capabilityView]}${run.diary ? ' Every agent had a diary.' : ''}${run.globalBoard ? ` The team could use the global board "${escape(run.globalBoard.name)}".` : ''}${run.sharedSpace ? ' The team had a shared workspace.' : ''}</p>
+<p class="muted">${TOLD_CAPABILITIES[run.capabilityView]}${run.diary ? ' Every agent had a diary.' : ''}${run.globalBoard ? ` The team could use the global board "${escape(run.globalBoard.name)}".` : ''}${run.sharedSpace ? ' The team had a shared workspace.' : ''}${run.runCode ? ' Agents could check and run code.' : ''}</p>
 <h2>Handoff</h2>${latest ? `<p class="muted">#${latest.id} by ${escape(latest.proposer)} · ${escape(latest.status)}</p><ul>${reviews(latest).map((line) => `<li>${escape(line)}</li>`).join('')}</ul><div class="quote md">${markdown(latest.body)}</div>` : '<p>None was proposed.</p>'}
 ${state.handoffs.slice(1).map((handoff) => block(`Earlier proposal #${handoff.id} by ${handoff.proposer} (${handoff.status})`, `<ul>${reviews(handoff).map((line) => `<li>${escape(line)}</li>`).join('')}</ul><div class="quote md">${markdown(handoff.body)}</div>`)).join('')}
 <h2>Unresolved</h2>${state.unresolved.length ? `<ul>${state.unresolved.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : '<p>Nothing was left open.</p>'}
@@ -294,12 +301,13 @@ export function buildExport(db: Db, runs: RunManager, id: string): { name: strin
   const activity = db.all<ActivityRow>('SELECT id, ts, agent_name, kind, summary FROM activity WHERE run_id = ? ORDER BY id', id);
   const requests = db.all<RequestRow>('SELECT agent_name, model, status, attempt, started_at, finished_at, prov_input, prov_output, prov_cached, error, purpose FROM requests WHERE run_id = ? ORDER BY started_at, rowid', id);
   const pictures: Picture[] = state.looks.map((look, index) => ({ id: look.id, name: `looks/${pad(index + 1, 4)}-${slug(look.agent)}-${slug(look.path)}-${slug(look.screen)}.jpg`, data: runs.lookImage(id, look.id)! }));
+  const programs = db.all<ProgramRow>('SELECT id, agent_name, path, language, code, args, output, error, ms, ts FROM code_runs WHERE run_id = ? ORDER BY id', id);
   const { quilt: _quilt, activity: _recent, files: _files, ...rest } = state;
 
   const name = `togetherness-${day(state.run.startedAt)}-${clock(state.run.startedAt).replaceAll(':', '')}`;
   const entries: ZipEntry[] = [
     { name: 'README.txt', data: README },
-    { name: 'report.html', data: page(state, timeline(state, pictures, changes, transcript, activity), transcript.length > 0) },
+    { name: 'report.html', data: page(state, timeline(state, programs, pictures, changes, transcript, activity), transcript.length > 0) },
     { name: 'board.md', data: boardMarkdown(state) },
     ...(state.cards.length ? [{ name: 'report-cards.md', data: cardsMarkdown(state) }] : []),
     ...(state.run.diary ? [{ name: 'diary.md', data: diaryMarkdown(state) }] : []),
@@ -310,6 +318,7 @@ export function buildExport(db: Db, runs: RunManager, id: string): { name: strin
       data: JSON.stringify({
         format: 'togetherness-run', version: 1, ...rest, activity, requests,
         looks: state.looks.map((look, index) => ({ ...look, file: pictures[index]!.name })),
+        codeRuns: programs.map((program) => ({ ...program, args: parseJson<string[]>(program.args, []) })),
         changes,
         transcript: transcript.map((row) => ({ ...row, content: parseJson<unknown>(row.content, null) })),
       }, null, 2),
