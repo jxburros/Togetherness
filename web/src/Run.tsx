@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, clock, count, dateTime, money, timeOfDay, tokens, useAction, useLive } from './api';
 import { AgentIcon, FileBlock, QuiltView, type Look, type QuiltData } from './Blocks';
 import { Board, type Post } from './Board';
+import { factsLine, type Facts } from './ModelFacts';
 import { CapabilityList, type Capabilities, type CapabilityView } from './Capabilities';
 import { Diff } from './Diff';
 import { DiaryPanel, GlobalPostsPanel, type DiaryEntry, type GlobalPost } from './Entries';
@@ -39,7 +40,7 @@ interface RunState {
     endedAt: number | null;
   };
   quilt: QuiltData;
-  agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; capabilities: Capabilities | null; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
+  agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; capabilities: Capabilities | null; facts: Facts; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
   posts: Post[];
   codeRuns: Array<{ id: number; agent: string; path: string | null; language: string; failed: boolean; ms: number; at: number }>;
   activity: Array<{ id: number; at: number; agent: string | null; kind: string; summary: string }>;
@@ -485,7 +486,7 @@ function Team({ state, onView }: { state: RunState; onView: (ref: FileRef) => vo
                     {live || agent.state === 'blocked' ? `${activityOf(agent, live)}, ` : ''}{agent.reviewing && live ? 'reviewing, ' : ''}{agent.unread && live ? `${agent.unread} unread, ` : ''}{count(agent.calls, 'call')} in {count(agent.turns, 'turn')}
                   </div>
                   <div className="small muted">{agent.connectionName} · {agent.model}</div>
-                  {agent.capabilities ? <div className="small muted">Can do: <CapabilityList capabilities={agent.capabilities} />{TOLD[state.run.capabilityView]}</div> : null}
+                  {agent.capabilities ? <div className="small muted">Can do: <CapabilityList capabilities={agent.capabilities} />{factsLine(agent.facts) ? ` · ${factsLine(agent.facts)}` : ''}{TOLD[state.run.capabilityView]}</div> : null}
                   {agent.detail ? <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>{agent.detail}</div> : null}
                   {agent.instructions ? (
                     <details className="small">

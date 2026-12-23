@@ -1,5 +1,6 @@
 import { AIHandler, profileFor, type Connection, type GovernancePolicy, type KeySource, type ToolSchema } from '@jxburros/ai-nugget';
 import { detectedCapabilities, reportedCapabilities, type Capabilities } from './capabilities.js';
+import { modelFacts, reportedFacts, toldFacts, type ModelFacts, type ToldFacts } from './facts.js';
 import { newId, type Db } from './db.js';
 import type { EventHub } from './events.js';
 import { seedRate } from './rates.js';
@@ -83,6 +84,7 @@ export interface ModelRow {
   catalog_version: string | null;
   /** What the provider reported when its models were last listed, as JSON. */
   capabilities: string | null;
+  facts: string | null;
 }
 
 export interface ConnectionInput {
@@ -157,7 +159,7 @@ function optionalRate(value: unknown, label: string): number | null {
 export class Providers {
   readonly handler: AIHandler;
   /** What each connection's latest model list said, for models that are added afterwards. */
-  private reported = new Map<string, Map<string, Capabilities>>();
+  private reported = new Map<string, Map<string, { capabilities: Capabilities; facts: ModelFacts }>>();
 
   constructor(private db: Db, private ledger: Ledger, private hub: EventHub) {
     const keySource: KeySource = {
@@ -229,6 +231,8 @@ export class Providers {
         rateSource: model.rate_source,
         catalogVersion: model.catalog_version,
         capabilities: detectedCapabilities(row.provider, model.model, model.capabilities),
+        facts: modelFacts(row.provider, model.model, model.facts),
+        speed: this.ledger.speed(row.id, model.model),
         runnable: row.kind === 'local' || (model.input_rate !== null && model.output_rate !== null),
       })),
     };
@@ -376,6 +380,12 @@ export class Providers {
     return result;
   }
 
+  /** What is known about models that are not on the connection yet, for choosing one. */
+  factsAbout(id: string, models: string[]): Record<string, ModelFacts> {
+    const provider = this.row(id)?.provider ?? '';
+    return Object.fromEntries(models.map((model) => [model, { ...modelFacts(provider, model, null), ...this.reported.get(id)?.get(model)?.facts }]));
+  }
+
   async availableModels(id: string): Promise<string[]> {
     const row = this.row(id);
     if (!row) throw new InputError('Unknown connection.');
@@ -393,20 +403,23 @@ export class Providers {
     return [...new Set(models.map((model) => model.id))].sort();
   }
 
-  /** Keep what a provider's model list says its models can do. */
+  /** Keep what a provider's model list says about its models. */
   private learn(row: ConnectionRow, entries: unknown[]): void {
-    const known = new Map<string, Capabilities>();
+    const known = new Map<string, { capabilities: Capabilities; facts: ModelFacts }>();
     for (const entry of entries) {
       const id = (entry as { id?: unknown } | null)?.id;
       const capabilities = reportedCapabilities(row.provider, entry);
-      if (typeof id === 'string' && Object.keys(capabilities).length) known.set(id, capabilities);
+      const facts = reportedFacts(row.provider, entry);
+      if (typeof id === 'string' && Object.keys({ ...capabilities, ...facts }).length) known.set(id, { capabilities, facts });
     }
     this.reported.set(row.id, known);
     let changed = false;
     for (const model of this.models(row.id)) {
-      const capabilities = known.get(model.model);
-      if (!capabilities || JSON.stringify(capabilities) === model.capabilities) continue;
-      this.db.run('UPDATE models SET capabilities = ? WHERE connection_id = ? AND model = ?', JSON.stringify(capabilities), row.id, model.model);
+      const found = known.get(model.model);
+      if (!found) continue;
+      const [capabilities, facts] = [JSON.stringify(found.capabilities), JSON.stringify(found.facts)];
+      if (capabilities === model.capabilities && facts === model.facts) continue;
+      this.db.run('UPDATE models SET capabilities = ?, facts = ? WHERE connection_id = ? AND model = ?', capabilities, facts, row.id, model.model);
       changed = true;
     }
     if (changed) this.hub.emit('providers');
@@ -416,6 +429,12 @@ export class Providers {
   capabilitiesOf(connectionId: string, model: string): Capabilities {
     const reported = this.db.get<{ capabilities: string | null }>('SELECT capabilities FROM models WHERE connection_id = ? AND model = ?', connectionId, model)?.capabilities;
     return detectedCapabilities(this.row(connectionId)?.provider ?? '', model, reported);
+  }
+
+  /** What agents may be told about a model besides its capabilities. */
+  factsFor(connectionId: string, model: string): ToldFacts {
+    const row = this.db.get<ModelRow>('SELECT * FROM models WHERE connection_id = ? AND model = ?', connectionId, model);
+    return toldFacts(modelFacts(this.row(connectionId)?.provider ?? '', model, row?.facts), row?.max_output_tokens ?? null);
   }
 
   /** Add a model to a connection (seeding its rates from the bundled catalog) or edit its rates. */
@@ -432,8 +451,8 @@ export class Providers {
       const reported = this.reported.get(id)?.get(name);
       const local = row.kind === 'local';
       this.db.run(
-        `INSERT INTO models (connection_id, model, enabled, input_rate, output_rate, cached_input_rate, cache_write_rate, max_output_tokens, effective_date, rate_source, catalog_version, capabilities)
-         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO models (connection_id, model, enabled, input_rate, output_rate, cached_input_rate, cache_write_rate, max_output_tokens, effective_date, rate_source, catalog_version, capabilities, facts)
+         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id, name,
         seeded?.entry.input ?? (local ? 0 : null),
         seeded?.entry.output ?? (local ? 0 : null),
@@ -443,7 +462,8 @@ export class Providers {
         seeded?.effectiveDate ?? null,
         seeded ? 'catalog' : local ? 'local' : null,
         seeded?.version ?? null,
-        reported ? JSON.stringify(reported) : null,
+        reported ? JSON.stringify(reported.capabilities) : null,
+        reported ? JSON.stringify(reported.facts) : null,
       );
     }
     const touchesRates = ['inputRate', 'outputRate', 'cachedInputRate', 'cacheWriteRate'].some((key) => key in input);

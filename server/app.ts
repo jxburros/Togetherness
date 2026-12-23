@@ -230,7 +230,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
   api.get('/connections/:id/available-models', wrap(async (req) => {
     try {
-      return { models: await providers.availableModels(param(req, 'id')) };
+      const models = await providers.availableModels(param(req, 'id'));
+      return { models, facts: providers.factsAbout(param(req, 'id'), models) };
     } catch (error) {
       if (error instanceof InputError) throw error;
       throw new InputError(`Could not list models: ${error instanceof Error ? error.message : 'request failed'}`);

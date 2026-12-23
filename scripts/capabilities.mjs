@@ -1,34 +1,82 @@
-// Rebuilds catalog/capabilities.json: what each provider's models can do, from models.dev (MIT).
-// Run it by hand when new models come out: npm run capabilities
+// Rebuilds catalog/capabilities.json: what each provider's models can do, their limits and their dates,
+// from the files behind models.dev (MIT). Run it by hand when new models come out: npm run capabilities
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { parse } from 'smol-toml';
 
 const file = path.join(path.dirname(import.meta.dirname), 'catalog', 'capabilities.json');
-const SOURCE = 'https://models.dev/api.json';
+const SOURCE = 'https://github.com/sst/models.dev';
+const ARCHIVE = 'https://codeload.github.com/sst/models.dev/tar.gz/refs/heads/dev';
 /** Our provider ids, and theirs where they differ. OpenRouter reports its own when its models are listed. */
 const PROVIDERS = { openai: 'openai', anthropic: 'anthropic', google: 'google', meta: 'meta', moonshot: 'moonshotai', groq: 'groq', mistral: 'mistral', deepseek: 'deepseek', together: 'togetherai' };
 
-const response = await fetch(SOURCE, { signal: AbortSignal.timeout(60_000) });
-if (!response.ok) throw new Error(`${SOURCE} answered HTTP ${response.status}.`);
-const data = await response.json();
+const isTable = (value) => value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
+/** Tables are merged; anything else in `over` replaces what is in `base`. */
+const merge = (base, over) => Object.fromEntries([...new Set([...Object.keys(base), ...Object.keys(over)])].map((key) =>
+  [key, !(key in over) ? base[key] : isTable(base[key]) && isTable(over[key]) ? merge(base[key], over[key]) : over[key]]));
+function omit(table, dotted) {
+  const keys = dotted.split('.');
+  const last = keys.pop();
+  let at = table;
+  for (const key of keys) if (!isTable(at = at[key])) return;
+  delete at[last];
+}
 
+/** A provider's file for a model holds only what differs from the file of whoever made the model. */
+function readModel(root, name) {
+  const own = parse(fs.readFileSync(name, 'utf8'));
+  if (!own.base_model) return own;
+  const { base_model: base, base_model_omit: without = [], ...over } = own;
+  const merged = structuredClone(merge(parse(fs.readFileSync(path.join(root, 'models', `${base}.toml`), 'utf8')), over));
+  for (const dotted of without) omit(merged, dotted);
+  return merged;
+}
+
+function describe(model) {
+  const some = (list, ...starts) => (list ?? []).some((type) => starts.some((start) => type.startsWith(start)));
+  const { input, output } = model.modalities ?? {};
+  const can = [
+    ['text', some(output, 'text')], ['tools', model.capabilities?.tools?.supported], ['reasoning', model.capabilities?.reasoning?.supported], ['vision', some(input, 'image')],
+    ['documents', some(input, 'pdf', 'application/pdf')], ['audio', some(input, 'audio')], ['video', some(input, 'video')], ['images', some(output, 'image')],
+  ].filter(([, yes]) => yes).map(([id]) => id);
+  return {
+    can,
+    // Models that do not write, such as those for embeddings, give 0 or nothing.
+    ...(model.limit?.context ? { context: model.limit.context } : {}),
+    ...(model.limit?.output ? { output: model.limit.output } : {}),
+    ...(model.knowledge ? { knowledge: String(model.knowledge) } : {}),
+    ...(model.release_date ? { released: String(model.release_date) } : {}),
+    ...(model.status === 'deprecated' ? { retiring: true } : {}),
+  };
+}
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'togetherness-models-'));
 const providers = {};
-for (const [ours, theirs] of Object.entries(PROVIDERS)) {
-  if (!data[theirs]) throw new Error(`models.dev has no provider "${theirs}".`);
-  const models = Object.values(data[theirs].models).sort((a, b) => a.id.localeCompare(b.id));
-  providers[ours] = Object.fromEntries(models.map((model) => {
-    const takes = new Set(model.modalities?.input ?? []);
-    const makes = new Set(model.modalities?.output ?? []);
-    const can = [
-      ['text', makes.has('text')], ['tools', model.tool_call], ['reasoning', model.reasoning], ['vision', takes.has('image')],
-      ['documents', takes.has('pdf')], ['audio', takes.has('audio')], ['video', takes.has('video')], ['images', makes.has('image')],
-    ];
-    return [model.id, can.filter(([, yes]) => yes).map(([id]) => id)];
-  }));
+try {
+  const response = await fetch(ARCHIVE, { signal: AbortSignal.timeout(120_000) });
+  if (!response.ok) throw new Error(`${ARCHIVE} answered HTTP ${response.status}.`);
+  fs.writeFileSync(path.join(temp, 'models.tar.gz'), Buffer.from(await response.arrayBuffer()));
+  // Part of Windows as well. Run inside the folder, because some versions take "C:" for the name of a computer.
+  execFileSync('tar', ['-xzf', 'models.tar.gz'], { cwd: temp });
+  const root = path.join(temp, fs.readdirSync(temp).find((name) => name.startsWith('models.dev-')));
+  for (const [ours, theirs] of Object.entries(PROVIDERS)) {
+    const folder = path.join(root, 'providers', theirs, 'models');
+    if (!fs.existsSync(folder)) throw new Error(`models.dev has no provider "${theirs}".`);
+    providers[ours] = Object.fromEntries(fs.readdirSync(folder, { recursive: true }).filter((name) => name.endsWith('.toml'))
+      .map((name) => [name.slice(0, -'.toml'.length).split(path.sep).join('/'), readModel(root, path.join(folder, name))])
+      // Speech, realtime and the like, which agents cannot run on.
+      .filter(([, model]) => !model.v2_only)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, model]) => [id, describe(model)]));
+  }
+} finally {
+  fs.rmSync(temp, { recursive: true, force: true });
 }
 
 const lines = Object.entries(providers).map(([provider, models]) =>
-  `    ${JSON.stringify(provider)}: {\n${Object.entries(models).map(([id, can]) => `      ${JSON.stringify(id)}: ${JSON.stringify(can)}`).join(',\n')}\n    }`);
+  `    ${JSON.stringify(provider)}: {\n${Object.entries(models).map(([id, facts]) => `      ${JSON.stringify(id)}: ${JSON.stringify(facts)}`).join(',\n')}\n    }`);
 fs.writeFileSync(file, `{
   "version": "${new Date().toISOString().slice(0, 10)}",
   "source": "${SOURCE}",

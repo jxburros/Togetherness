@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Capabilities } from './Capabilities';
+import { Retiring, factsLine, type Facts } from './ModelFacts';
 import { api, dateTime, money, tokens, useAction, useLive } from './api';
 import { useHost } from './session';
 
@@ -32,6 +33,9 @@ interface ModelView {
   rateSource: string | null;
   catalogVersion: string | null;
   capabilities: Capabilities;
+  facts: Facts;
+  /** Output tokens a second in its latest calls. */
+  speed: number | null;
   runnable: boolean;
 }
 
@@ -377,11 +381,16 @@ const SHOWN = 40;
 /** One box that searches the provider's list and also takes an id the list does not have. */
 function AddModels({ connection }: { connection: ConnectionView }) {
   const [available, setAvailable] = useState<string[] | null>(null);
+  const [facts, setFacts] = useState<Record<string, Facts>>({});
   const [query, setQuery] = useState('');
   const action = useAction();
   const listing = useAction();
   const added = new Set(connection.models.map((model) => model.model));
-  const load = () => listing.run(async () => setAvailable((await api('GET', `/connections/${connection.id}/available-models`)).models));
+  const load = () => listing.run(async () => {
+    const listed = await api<{ models: string[]; facts: Record<string, Facts> }>('GET', `/connections/${connection.id}/available-models`);
+    setAvailable(listed.models);
+    setFacts(listed.facts);
+  });
   useEffect(() => { void load(); }, [connection.id, connection.hasKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const wanted = query.trim();
   const words = wanted.toLowerCase().split(/\s+/).filter(Boolean);
@@ -398,7 +407,7 @@ function AddModels({ connection }: { connection: ConnectionView }) {
       {listing.error ? <p className="small error">{listing.error} You can still type a model id. <button className="btn link small" onClick={load}>Try again</button></p> : null}
       <ul className="found">
         {matches.slice(0, SHOWN).map((model) => (
-          <li key={model}><code>{model}</code><button className="btn chipbtn" aria-label={`Add ${model}`} disabled={action.busy} onClick={() => add(model)}>Add</button></li>
+          <li key={model}><span><code>{model}</code> <Retiring facts={facts[model] ?? {}} />{factsLine(facts[model] ?? {}) ? <span className="small muted fact-line">{factsLine(facts[model]!)}</span> : null}</span><button className="btn chipbtn" aria-label={`Add ${model}`} disabled={action.busy} onClick={() => add(model)}>Add</button></li>
         ))}
         {wanted && !exact && !/\s/.test(wanted) ? <li><span>Use <code>{wanted}</code> as typed</span><button className="btn chipbtn" aria-label={`Add ${wanted}`} disabled={action.busy} onClick={() => add(wanted)}>Add</button></li> : null}
       </ul>
@@ -430,13 +439,14 @@ function ModelRow({ connection, model }: { connection: ConnectionView; model: Mo
   return (
     <div className={`model ${model.enabled ? '' : 'off'}`}>
       <div className="model-row">
-        <span><code>{model.model}</code>{model.enabled ? null : <span className="small muted"> off</span>}{model.enabled && !model.runnable ? <span className="error small"> needs a price to run</span> : null}</span>
+        <span><code>{model.model}</code>{model.enabled ? null : <span className="small muted"> off</span>}{model.enabled && !model.runnable ? <span className="error small"> needs a price to run</span> : null} <Retiring facts={model.facts} /></span>
         <span>{price(model.inputRate)}</span>
         <span>{price(model.outputRate)}</span>
         <button className="btn link small" aria-expanded={editing} aria-label={`${editing ? 'Close' : 'Edit'} ${model.model}`} onClick={() => { setDraft(initial()); setEditing(!editing); }}>{editing ? 'Close' : 'Edit'}</button>
       </div>
       {editing ? (
         <div className="panel">
+          {factsLine(model.facts, model) ? <p className="small">{factsLine(model.facts, { maxOutputTokens: model.maxOutputTokens, speed: model.speed })}</p> : null}
           <div className="fields rates">
             {RATE_FIELDS.map(([key, title]) => <label key={key}>{title}<input inputMode="decimal" value={draft[key]} placeholder="not set" onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /></label>)}
           </div>

@@ -198,13 +198,23 @@ export class Ledger {
 
   /** Output tokens per millisecond this model has been producing on this connection, hidden reasoning included. */
   private pace(connectionId: string, model: string): number {
+    return this.measured(connectionId, model) ?? FIRST_PACE / 1000;
+  }
+
+  /** Output tokens per second in this model's latest requests on this connection, from sending each to its end. Null before there are any. */
+  speed(connectionId: string, model: string): number | null {
+    const pace = this.measured(connectionId, model);
+    return pace === null ? null : Math.max(1, Math.round(pace * 1000));
+  }
+
+  private measured(connectionId: string, model: string): number | null {
     const seen = this.db.get<{ tokens: number | null; ms: number | null }>(
       `SELECT SUM(prov_output) AS tokens, SUM(finished_at - started_at) AS ms FROM (
          SELECT prov_output, started_at, finished_at FROM requests
          WHERE connection_id = ? AND model = ? AND status = 'done' AND prov_output > 0 AND finished_at > started_at
          ORDER BY rowid DESC LIMIT ?)`, connectionId, model, PACE_SAMPLE,
     );
-    return seen?.tokens && seen.ms ? seen.tokens / seen.ms : FIRST_PACE / 1000;
+    return seen?.tokens && seen.ms ? seen.tokens / seen.ms : null;
   }
 
   /**

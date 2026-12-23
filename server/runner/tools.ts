@@ -161,6 +161,11 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     },
   },
   {
+    name: 'check_clock',
+    description: 'The date and time, how long the run and your turn have been going, and the time and model calls the team has left. Time does not count while the run is paused.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
     name: 'finish_turn',
     description: 'End your turn. "continue": you have more work and want another turn. "wait": you are waiting for a teammate and should be woken by a notification. "propose_handoff": the directive is met; give the handoff text. "approve_handoff" / "object_to_handoff": your verdict when you were asked to review a handoff.',
     parameters: {

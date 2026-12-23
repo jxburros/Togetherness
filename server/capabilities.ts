@@ -47,14 +47,20 @@ export const storedCapabilities = (text: unknown): Capabilities => cleanCapabili
 
 // ---- the list that ships with the app ----
 
-let bundled: Record<string, Record<string, Capability[]>> | null = null;
+/** `can` lists capabilities; the rest is read by facts.ts. */
+type CatalogEntry = { can: Capability[] } & Record<string, unknown>;
+let bundled: Record<string, Record<string, CatalogEntry>> | null = null;
 
-function fromCatalog(provider: string, model: string): Capabilities {
+export function catalogEntry(provider: string, model: string): CatalogEntry | undefined {
   bundled ??= (JSON.parse(fs.readFileSync(findAppFile('catalog/capabilities.json'), 'utf8')) as { providers: NonNullable<typeof bundled> }).providers;
   const models = bundled[provider];
-  if (!models) return {};
+  if (!models) return undefined;
   // A dated or "latest" version of a listed model counts as that model; any other suffix may be a different one.
-  const can = Object.hasOwn(models, model) ? models[model] : models[model.replace(/[-@](?:\d{4}-?\d{2}-?\d{2}|\d{4}|latest)$/, '')];
+  return Object.hasOwn(models, model) ? models[model] : models[model.replace(/[-@](?:\d{4}-?\d{2}-?\d{2}|\d{4}|latest)$/, '')];
+}
+
+function fromCatalog(provider: string, model: string): Capabilities {
+  const can = catalogEntry(provider, model)?.can;
   return can ? Object.fromEntries(CAPABILITY_IDS.map((id) => [id, can.includes(id)])) : {};
 }
 

@@ -533,3 +533,5 @@ a.btn.chipbtn.on { color: var(--accent-text); }
 .door form label, .door-form label { width: 100%; max-width: 26rem; }
 .devices .list-row { grid-template-columns: minmax(0, 1fr) auto; }
 .qr { image-rendering: pixelated; max-width: 100%; }
+.fact-line { display: block; }
+.fields > p.full { margin: 0; }

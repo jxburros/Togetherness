@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { Board } from '../board.js';
+import { storedFacts } from '../facts.js';
 import { isCapabilityView, storedCapabilities, type CapabilityView } from '../capabilities.js';
 import type { CodeRunner } from '../code.js';
 import { diaryOf } from '../diary.js';
@@ -77,6 +78,7 @@ interface RunAgentRow {
   picture: string | null;
   /** Null on runs made before capabilities were kept. */
   capabilities: string | null;
+  facts: string | null;
   state: string;
   state_detail: string | null;
   turns: number;
@@ -202,7 +204,7 @@ export class RunManager {
       const problem = this.problemWith(agent.name, agent.connection_id, agent.model);
       if (problem) throw new InputError(problem);
       const conn = this.providers.row(agent.connection_id)!;
-      seeds.push({ id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, look: agent.look, picture: agent.picture, capabilities: { ...this.providers.capabilitiesOf(conn.id, agent.model), ...storedCapabilities(agent.capabilities) } });
+      seeds.push({ id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, look: agent.look, picture: agent.picture, capabilities: { ...this.providers.capabilitiesOf(conn.id, agent.model), ...storedCapabilities(agent.capabilities) }, facts: this.providers.factsFor(conn.id, agent.model) });
     }
     const names = seeds.map((seed) => seed.name.toLowerCase());
     if (new Set(names).size !== names.length) throw new InputError('Agents on one run need different names, because they address each other by name.');
@@ -231,8 +233,8 @@ export class RunManager {
       );
       for (const seed of seeds) {
         this.db.run(
-          'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions, look, picture, capabilities) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          id, seed.id, seed.position, seed.name, seed.connectionId, seed.connectionName, seed.model, seed.instructions, seed.look, seed.picture, JSON.stringify(seed.capabilities),
+          'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions, look, picture, capabilities, facts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          id, seed.id, seed.position, seed.name, seed.connectionId, seed.connectionName, seed.model, seed.instructions, seed.look, seed.picture, JSON.stringify(seed.capabilities), JSON.stringify(seed.facts),
         );
       }
     });
@@ -280,6 +282,7 @@ export class RunManager {
     const seeds: AgentSeed[] = agents.map((agent) => ({
       id: agent.agent_id, position: agent.position, name: agent.name, connectionId: agent.connection_id, connectionName: agent.connection_name, model: agent.model, instructions: agent.instructions,
       capabilities: storedCapabilities(agent.capabilities),
+      facts: storedFacts(agent.facts),
       earlier: { turns: agent.turns, calls: agent.calls, absent: this.problemWith(agent.name, agent.connection_id, agent.model) },
     }));
     if (seeds.every((seed) => seed.earlier!.absent)) throw new InputError(`Nobody on this team can work now. ${seeds.map((seed) => seed.earlier!.absent).join(' ')}`);
@@ -445,6 +448,7 @@ export class RunManager {
         look: agent.look ?? agent.position,
         picture: agent.picture,
         capabilities: agent.capabilities === null ? null : storedCapabilities(agent.capabilities),
+        facts: storedFacts(agent.facts),
         state: agent.state,
         detail: agent.state_detail,
         turns: liveAgents.get(agent.agent_id)?.turns ?? agent.turns,
