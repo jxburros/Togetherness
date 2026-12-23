@@ -17,7 +17,16 @@ const idle = () => ({ toolCalls: [{ name: 'finish_turn', arguments: { action: 'w
 describe('finding out what a model can do', () => {
   it('covers every model that has a bundled price', () => {
     const { entries } = JSON.parse(fs.readFileSync('catalog/rates.json', 'utf8')) as { entries: Array<{ provider: string; model: string }> };
-    for (const { provider, model } of entries) expect(detectedCapabilities(provider, model, null).tools, `${provider} ${model}`).toBe(true);
+    const unknown: string[] = [];
+    for (const { provider, model } of entries) {
+      // OpenRouter reports what its models can do when they are listed.
+      if (provider === 'openrouter') continue;
+      const { tools } = detectedCapabilities(provider, model, null);
+      if (tools === undefined) unknown.push(model);
+      else expect(tools, `${provider} ${model}`).toBe(true);
+    }
+    // Priced by their providers but not on models.dev, mostly because access is limited.
+    expect(unknown.filter((model) => !/-(cyber|law|rosalind|mythos)\b/.test(model)).sort()).toEqual(['Prism-ML/Ternary-Bonsai-27B', 'chat-latest', 'gemini-robotics-er-2-preview', 'kimi-k3.2-flash', 'mistral-large-4-0', 'zai-glm-latest']);
   });
 
   it('puts the provider\'s word over the bundled list, and leaves unknown models unknown', () => {

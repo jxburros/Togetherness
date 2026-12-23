@@ -463,14 +463,14 @@ function PriceUpdates({ connection, updates, onClose }: { connection: Connection
       {updates.candidates.length === 0 ? <p className="small muted">Rates already match the catalog for every model it lists.</p> : (
         <>
           <div className="scroll"><table className="table small">
-            <thead><tr><th></th><th>Model</th><th>Current in / out / cached</th><th>Catalog in / out / cached</th><th>Note</th></tr></thead>
+            <thead><tr><th></th><th>Model</th><th>Current in / out / cached / cache write</th><th>Catalog in / out / cached / cache write</th><th>Note</th></tr></thead>
             <tbody>
               {updates.candidates.map((candidate: any) => (
                 <tr key={candidate.model}>
                   <td><input type="checkbox" checked={chosen.has(candidate.model)} onChange={(event) => { const next = new Set(chosen); if (event.target.checked) next.add(candidate.model); else next.delete(candidate.model); setChosen(next); }} /></td>
                   <td><code>{candidate.model}</code>{candidate.manualOverride ? <span className="chip est"> manual override</span> : null}</td>
-                  <td>{rate(candidate.current.input)} / {rate(candidate.current.output)} / {rate(candidate.current.cachedInput)}</td>
-                  <td>{rate(candidate.catalog.input)} / {rate(candidate.catalog.output)} / {rate(candidate.catalog.cachedInput)}</td>
+                  <td>{rate(candidate.current.input)} / {rate(candidate.current.output)} / {rate(candidate.current.cachedInput)} / {rate(candidate.current.cacheWrite)}</td>
+                  <td>{rate(candidate.catalog.input)} / {rate(candidate.catalog.output)} / {rate(candidate.catalog.cachedInput)} / {rate(candidate.catalog.cacheWrite)}</td>
                   <td className="muted">{candidate.note ?? ''}</td>
                 </tr>
               ))}

@@ -18,6 +18,7 @@
     "package": "node scripts/package.mjs",
     "installer": "node scripts/installer.mjs",
     "capabilities": "node scripts/capabilities.mjs",
+    "rates": "tsx scripts/rates.ts",
     "smoke": "node scripts/smoke-package.mjs"
   },
   "dependencies": {

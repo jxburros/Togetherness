@@ -341,7 +341,7 @@ A request the provider refuses outright (a rate limit, an invalid request) stays
 
 The app does not fetch account-level usage from providers; it only records what each response reports.
 
-**Check for Price Updates** compares your rates with a versioned catalog and lets you apply the changes you tick; manual overrides are left unticked. The bundled catalog is `catalog/rates.json`. Its prices were read from each provider's own pricing page on 2026-12-22 (source URLs are in the file); cache-write rates for Claude models other than Fable are derived as 1.25x input. Set a catalog URL on the Providers screen to use a maintained one.
+**Check for Price Updates** compares your rates with a versioned catalog and lets you apply the changes you tick; manual overrides are left unticked. The bundled catalog is `catalog/rates.json`. It has the models that agents can use, from every provider in the list, as of 2026-12-23. Each price names its source: the provider's own pricing page, or models.dev where that page gives none, which the note then says. Set a catalog URL on the Providers screen to use a maintained one.
 
 ## Where things live
 
@@ -369,6 +369,14 @@ npm test
 
 runs the suite against the scripted provider. It covers each row of the spec's acceptance table: a three-agent run, a mixed local/managed run, notification delivery, concurrent edits, the folder boundary, usage and rates, both provider caps, Global Stop Now, review, and restart recovery, plus file deletion, the unaddressed-post digest, limit changes, live output counting and the no-internet rule. CI runs it on Windows and Linux.
 
+### Prices
+
+```bash
+npm run rates
+```
+
+updates the OpenRouter prices in `catalog/rates.json` and lists where the other providers' prices differ from models.dev. Those are kept by hand, from the providers' pages.
+
 ### Releasing
 
 Releases use the shared [release-infrastructure](https://github.com/JX-Holdings-LLC/release-infrastructure) workflows.
@@ -395,7 +403,8 @@ npm run smoke
 - One real run has been made, with agents on OpenAI, Google, Anthropic, Moonshot and Meta. The changes made because of it (append-only conversations, messages during a turn, replacing a handoff under review, quick responses, file-change news and reopened approvals) have so far only been exercised with scripted stand-ins. The Anthropic stand-in checks reasoning signatures the way Anthropic documents them.
 - OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) ran about three and a half times too high in the real run; it now allows for cached input, which has not been compared with real usage yet.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
-- Rates that are tiered by prompt size are stored at the lower tier.
+- Rates that are tiered by prompt size are stored at the lower tier. Rates that depend on the time of day, such as DeepSeek's, are stored at the highest, so the app can count more than you are billed.
+- OpenRouter's rates are its headline prices. The host it sends a request to may charge more or less.
 - Running several teams, recovering from outages and bringing a team back have only been tested with scripted agents.
 - What providers report about their models is read the way they document it, but has only been tested with made-up lists. No real model has been told its capabilities yet.
 - The Windows folder window is prepared but never shown in the automated tests.

@@ -131,6 +131,25 @@ describe('rate catalog', () => {
     expect(entry).toMatchObject({ input: 2, output: 10 });
     expect(findRate(catalog, 'anthropic', 'claude-haiku-4-5-20251001')?.model).toBe('claude-haiku-4-5');
     expect(findRate(catalog, 'anthropic', 'not-a-model')).toBeNull();
+    expect(findRate(catalog, 'openai', 'gpt-5.4-2026-03-05')?.model).toBe('gpt-5.4');
+    // A longer name is another model, whose price is not known.
+    expect(findRate(catalog, 'openai', 'gpt-4o-mini-tts')).toBeNull();
+    expect(findRate(catalog, 'anthropic', 'claude-opus-5-7')).toBeNull();
+  });
+
+  it('lists every model once, with a source and prices that make sense', () => {
+    const { entries } = bundledCatalog();
+    expect(new Set(entries.map((entry) => `${entry.provider} ${entry.model}`)).size).toBe(entries.length);
+    for (const entry of entries) {
+      const name = `${entry.provider} ${entry.model}`;
+      expect(entry.source, name).toMatch(/^https:/);
+      // Dollars per million tokens: anything above this is a slip of units.
+      expect(Math.max(entry.input, entry.output, entry.cacheWrite ?? 0), name).toBeLessThan(1000);
+      expect(entry.cachedInput ?? 0, name).toBeLessThanOrEqual(entry.input);
+    }
+  });
+
+  it('gives a model that is added its price', () => {
     const anthropic = providers.create({ name: 'Claude', provider: 'anthropic', capNoMore: 5, capStop: 6 }).id;
     providers.saveModel(anthropic, 'claude-sonnet-5-6', {});
     const model = providers.view(providers.row(anthropic)!).models[0]!;
