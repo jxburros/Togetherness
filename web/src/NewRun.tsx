@@ -32,6 +32,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const [folder, setFolder] = useState<string>(saved.folder ?? '');
   const [ordering, setOrdering] = useState<'random' | 'chosen'>(saved.ordering === 'chosen' ? 'chosen' : 'random');
   const [capabilityView, setCapabilityView] = useState<CapabilityView>(CAPABILITY_VIEWS.some(([id]) => id === saved.capabilityView) ? saved.capabilityView : 'hidden');
+  const [reportCards, setReportCards] = useState<boolean>(saved.reportCards === true);
   const [browsing, setBrowsing] = useState(false);
   const [limits, setLimits] = useState<Record<string, string>>({});
   const [editDefaults, setEditDefaults] = useState<Record<string, string>>({});
@@ -55,8 +56,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   });
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering, capabilityView }));
-  }, [directive, selected, folder, ordering, capabilityView]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering, capabilityView, reportCards }));
+  }, [directive, selected, folder, ordering, capabilityView, reportCards]);
 
   const known = new Set((agents.data ?? []).map((agent) => agent.id));
   const chosen = selected.filter((id) => known.has(id));
@@ -79,6 +80,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       folder,
       postingOrder: ordering === 'chosen' ? chosen : 'random',
       capabilityView,
+      reportCards,
       ...filled(limits),
     });
     onStarted(result.id);
@@ -142,6 +144,13 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
               {CAPABILITY_VIEWS.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
             </select>
             <span className="muted small">{CAPABILITY_VIEWS.find(([id]) => id === capabilityView)![2]}</span>
+          </label>
+        </div>
+
+        <div className="run-choice">
+          <label className="check">
+            <input type="checkbox" checked={reportCards} onChange={(event) => setReportCards(event.target.checked)} />
+            <span><strong>Ask for report cards at the end</strong><br /><span className="muted small">When the run finishes, each agent tells you privately where it got stuck and what it thought of its teammates' work. They are not told beforehand. This is about one more call per agent, outside the call limit but inside your spending caps.</span></span>
           </label>
         </div>
 

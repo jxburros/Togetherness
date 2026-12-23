@@ -14,6 +14,7 @@ import type { Look, PageViewer } from '../viewer.js';
 import { BoundaryError, ConflictError, FileError, Workspace } from '../workspace.js';
 import { FileAwareness } from './awareness.js';
 import { RETRY_BASE_MS, type ProviderGate } from './gate.js';
+import type { Conversation } from './cards.js';
 import { recap } from './recap.js';
 import { mergeLimits, type Limits } from './limits.js';
 import { briefing, midTurnUpdate, systemPrompt, type OpeningView, type ReviewRequest } from './prompt.js';
@@ -233,6 +234,8 @@ export class RunController {
   private changesBefore = 0;
   private unsubscribe: () => void = () => undefined;
   private onEnded: () => void = () => undefined;
+  /** Turns under way. After the run has ended they still take a moment to notice. */
+  private running = new Set<Promise<void>>();
 
   constructor(
     private db: Db,
@@ -1076,7 +1079,7 @@ export class RunController {
     agent.blocked = null;
     agent.hardCompacted = false;
     this.setState(agent, 'working', null);
-    this.runTurn(agent, turn)
+    const task = this.runTurn(agent, turn)
       .catch((error) => {
         if (!(error instanceof Halt)) {
           console.error(`[run] turn failed for ${agent.name}`, error);
@@ -1095,7 +1098,9 @@ export class RunController {
         this.persistAgent(agent);
         if (this.review && this.review.pending.size === 0) this.completeReview();
         this.schedulePump();
+        this.running.delete(task);
       });
+    this.running.add(task);
   }
 
   private async runTurn(agent: AgentRt, turn: Turn): Promise<void> {
@@ -1769,6 +1774,23 @@ export class RunController {
     this.db.run('INSERT INTO activity (run_id, ts, agent_id, agent_name, kind, summary, data) VALUES (?, ?, ?, ?, ?, ?, ?)',
       this.id, Date.now(), agent?.id ?? null, agent?.name ?? null, kind, summary, data ? JSON.stringify(data) : null);
     this.hub.emit(`run:${this.id}`);
+  }
+
+  /** Each agent's conversation once the run has ended and every turn has wound up. */
+  async conversations(): Promise<Conversation[]> {
+    await Promise.all(this.running);
+    return this.agents.map((agent) => ({
+      agentId: agent.id,
+      name: agent.name,
+      connectionId: agent.connectionId,
+      model: agent.model,
+      toolMode: agent.toolMode,
+      messages: agent.messages.length ? [{ role: 'system', content: this.systemFor(agent) }, ...(agent.toolMode === 'promptJson' ? agent.messages.map(toPromptJsonMessage) : agent.messages)] : [],
+      tools: this.tools,
+      askReasoning: agent.askReasoning,
+      teammates: this.agents.filter((other) => other !== agent).map((other) => other.name),
+      unable: agent.blocked?.kind === 'absent' || agent.blocked?.kind === 'context' ? agent.blocked.detail : null,
+    }));
   }
 
   /** Live details the database does not hold. */

@@ -10,7 +10,7 @@ export interface RateSnapshot {
   currency: string;
 }
 
-interface RequestRow {
+export interface RequestRow {
   id: string;
   connection_id: string;
   cycle_id: string;
@@ -154,7 +154,7 @@ export class Ledger {
    * then follows a forecast learned from what the provider reported for earlier
    * requests, instead of only what could be seen, until this one is reported.
    */
-  begin(info: { connectionId: string; runId?: string; agentId?: string; agentName?: string; model: string; attempt?: number; inputTokens: number; forecast?: { maxOutput: number | null } }): string {
+  begin(info: { connectionId: string; runId?: string; agentId?: string; agentName?: string; model: string; attempt?: number; purpose?: 'card'; inputTokens: number; forecast?: { maxOutput: number | null } }): string {
     const conn = this.db.get<{ cycle_id: string }>('SELECT cycle_id FROM connections WHERE id = ?', info.connectionId);
     if (!conn) throw new Error('Unknown connection');
     const rates = this.ratesFor(info.connectionId, info.model);
@@ -184,10 +184,10 @@ export class Ledger {
     };
     this.db.run(
       `INSERT INTO requests (id, connection_id, cycle_id, run_id, agent_id, agent_name, model, attempt, status, started_at, app_input, app_cached, app_output, app_estimated,
-        rate_input, rate_output, rate_cached, rate_cache_write, currency)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, ?, 0, 1, ?, ?, ?, ?, ?)`,
+        rate_input, rate_output, rate_cached, rate_cache_write, currency, purpose)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?)`,
       id, row.connection_id, row.cycle_id, row.run_id, info.agentId ?? null, info.agentName ?? null, info.model, info.attempt ?? 1, now, row.app_input, row.app_cached,
-      rates.input, rates.output, rates.cached, rates.cacheWrite, rates.currency,
+      rates.input, rates.output, rates.cached, rates.cacheWrite, rates.currency, info.purpose ?? null,
     );
     this.live.set(id, { id, connectionId: row.connection_id, cycleId: row.cycle_id, outputChars: 0, startedAt: now, accepted: false, row, dirty: false,
       forecast: info.forecast ? { pace: this.pace(info.connectionId, info.model), max: info.forecast.maxOutput ?? Infinity } : null });

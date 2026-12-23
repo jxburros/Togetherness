@@ -22,7 +22,7 @@ type State = ReturnType<RunManager['state']>;
 interface ChangeRow { id: number; path: string; agent_name: string; op: string; rev_before: string | null; rev_after: string; before: string | null; after: string; ts: number }
 interface TranscriptRow { id: number; agent_id: string; turn: number; kind: string; content: string; ts: number }
 interface ActivityRow { id: number; ts: number; agent_name: string | null; kind: string; summary: string }
-interface RequestRow { agent_name: string | null; model: string; status: string; attempt: number; started_at: number; finished_at: number | null; prov_input: number | null; prov_output: number | null; prov_cached: number | null; error: string | null }
+interface RequestRow { agent_name: string | null; model: string; status: string; attempt: number; started_at: number; finished_at: number | null; prov_input: number | null; prov_output: number | null; prov_cached: number | null; error: string | null; purpose: string | null }
 interface Reply { text?: string; reasoning?: string; calls?: Array<{ name: string; arguments: unknown }>; truncated?: boolean; failed?: string }
 
 const OUTCOMES: Record<string, string> = {
@@ -91,6 +91,34 @@ function boardMarkdown(state: State): string {
     ...(post.files.length ? [`Files: ${post.files.map((ref) => `\`${formatFileRef(ref)}\``).join(', ')}`] : []),
     ...(askLines(post).length ? [askLines(post).map((line) => `- ${line}`).join('\n')] : []),
   ].join('\n\n'))].join('\n\n') + '\n';
+}
+
+const CARD_STATUS: Record<string, string> = { asking: 'Still answering.', unread: 'Its answer was not a report card. What it said:', unable: 'No card:' };
+
+function cardsMarkdown(state: State): string {
+  const quote = (text: string) => text.split('\n').map((line) => `> ${line}`).join('\n');
+  return ['# Report cards', 'What each agent said after the run, on its own. Teammates did not see it. The record is what the app logged about that agent.', ...state.cards.map((card) => [
+    `## ${card.agent}`,
+    `_Asked ${day(card.askedAt)} ${clock(card.askedAt)}_`,
+    `Record: ${card.record}`,
+    ...(card.answers
+      ? [
+          ...card.answers.map(({ title, text }) => `**${title}**\n\n${text === null ? 'Nothing to report.' : quote(text)}`),
+          ...card.teammates.map((entry) => `**On ${entry.name}**\n\n${quote(entry.assessment)}`),
+        ]
+      : [CARD_STATUS[card.status]!, ...(card.detail ? [quote(card.detail)] : [])]),
+  ].join('\n\n'))].join('\n\n') + '\n';
+}
+
+function cardsHtml(state: State): string {
+  if (!state.cards.length) return '';
+  const answer = (title: string, text: string | null) => `<p><strong>${escape(title)}</strong></p>${text === null ? '<p class="muted">Nothing to report.</p>' : `<div class="quote md">${markdown(text)}</div>`}`;
+  return `<h2>Report cards</h2><p class="muted">What each agent said after the run, on its own. Teammates did not see it.</p>${state.cards.map((card) => `<details><summary>${escape(card.agent)} <span class="muted">asked ${escape(clock(card.askedAt))}${card.answers ? '' : `, ${card.status === 'asking' ? 'still answering' : 'no card'}`}</span></summary>`
+    + `<p class="muted">Record: ${escape(card.record)}</p>`
+    + (card.answers
+      ? card.answers.map(({ title, text }) => answer(title, text)).join('') + card.teammates.map((entry) => answer(`On ${entry.name}`, entry.assessment)).join('')
+      : `<p>${escape(CARD_STATUS[card.status])}</p>${card.detail ? `<div class="quote">${escape(card.detail)}</div>` : ''}`)
+    + '</details>').join('')}`;
 }
 
 const TOLD: Record<string, string> = { system: 'Standing instructions', briefing: 'Briefing', update: 'Shown mid-turn', notice: 'Runner notice' };
@@ -211,6 +239,7 @@ ${state.agents.map((agent) => `<tr><td>${escape(agent.name)}</td><td>${escape(ag
 <h2>Handoff</h2>${latest ? `<p class="muted">#${latest.id} by ${escape(latest.proposer)} · ${escape(latest.status)}</p><ul>${reviews(latest).map((line) => `<li>${escape(line)}</li>`).join('')}</ul><div class="quote md">${markdown(latest.body)}</div>` : '<p>None was proposed.</p>'}
 ${state.handoffs.slice(1).map((handoff) => block(`Earlier proposal #${handoff.id} by ${handoff.proposer} (${handoff.status})`, `<ul>${reviews(handoff).map((line) => `<li>${escape(line)}</li>`).join('')}</ul><div class="quote md">${markdown(handoff.body)}</div>`)).join('')}
 <h2>Unresolved</h2>${state.unresolved.length ? `<ul>${state.unresolved.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : '<p>Nothing was left open.</p>'}
+${cardsHtml(state)}
 <h2>Usage</h2><div class="scroll"><table><tr><th>Connection</th><th>Counted</th><th>Reported input</th><th>of it cached</th><th>Reported output</th><th>Requests</th></tr>
 ${state.usage.map((entry) => `<tr><td>${escape(entry.connectionName)}</td><td>${usd(entry.usage.capTally)}</td><td>${entry.usage.provider.input.toLocaleString('en-US')}</td><td>${entry.usage.provider.cached.toLocaleString('en-US')}</td><td>${entry.usage.provider.output.toLocaleString('en-US')}</td><td>${entry.usage.requests}</td></tr>`).join('\n')}</table></div>
 <h2>Everything, in order</h2>
@@ -226,6 +255,7 @@ const README = `This is one Togetherness run.
 
 report.html     Start here. Everything the agents said and did, in order. Opens in any browser, offline.
 board.md        The message board on its own.
+report-cards.md What each agent said about the run afterwards, if they were asked.
 transcripts/    One file per agent: what it was told, what it replied, every tool call and its result.
 changes/        Every file change as a patch, numbered in the order they were made.
 files/          The files as the run left them.
@@ -241,7 +271,7 @@ export function buildExport(db: Db, runs: RunManager, id: string): { name: strin
   const changes = db.all<ChangeRow>('SELECT id, path, agent_name, op, rev_before, rev_after, before, after, ts FROM file_changes WHERE run_id = ? ORDER BY id', id);
   const transcript = db.all<TranscriptRow>('SELECT id, agent_id, turn, kind, content, ts FROM transcript WHERE run_id = ? ORDER BY id', id);
   const activity = db.all<ActivityRow>('SELECT id, ts, agent_name, kind, summary FROM activity WHERE run_id = ? ORDER BY id', id);
-  const requests = db.all<RequestRow>('SELECT agent_name, model, status, attempt, started_at, finished_at, prov_input, prov_output, prov_cached, error FROM requests WHERE run_id = ? ORDER BY started_at, rowid', id);
+  const requests = db.all<RequestRow>('SELECT agent_name, model, status, attempt, started_at, finished_at, prov_input, prov_output, prov_cached, error, purpose FROM requests WHERE run_id = ? ORDER BY started_at, rowid', id);
   const pictures: Picture[] = state.looks.map((look, index) => ({ id: look.id, name: `looks/${pad(index + 1, 4)}-${slug(look.agent)}-${slug(look.path)}-${slug(look.screen)}.jpg`, data: runs.lookImage(id, look.id)! }));
   const { quilt: _quilt, activity: _recent, files: _files, ...rest } = state;
 
@@ -250,6 +280,7 @@ export function buildExport(db: Db, runs: RunManager, id: string): { name: strin
     { name: 'README.txt', data: README },
     { name: 'report.html', data: page(state, timeline(state, pictures, changes, transcript, activity), transcript.length > 0) },
     { name: 'board.md', data: boardMarkdown(state) },
+    ...(state.cards.length ? [{ name: 'report-cards.md', data: cardsMarkdown(state) }] : []),
     {
       name: 'run.json',
       data: JSON.stringify({

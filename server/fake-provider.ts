@@ -244,6 +244,9 @@ const DEMO_FILES: Array<[string, string]> = [
  */
 export const teamBrain: Brain = (request) => {
   const me = agentName(request);
+  if (/^The run has ended\./.test(request.messages.at(-1)?.content ?? '')) {
+    return { text: JSON.stringify({ stuck: null, unclear: null, missing: 'Who else was on the team, until the first post to everyone.', change: null, unsure: 'The page was never opened in a browser.', teammates: roster(request).filter((name) => name !== me).map((name) => ({ name, assessment: 'Wrote the files it claimed, without overlapping mine.' })) }) };
+  }
   const team = roster(request);
   const index = Math.max(0, team.indexOf(me));
   const mine = DEMO_FILES.filter((_file, i) => i % team.length === index);
