@@ -241,9 +241,9 @@ function page(state: State, items: Item[], hasTranscript: boolean): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-${hash}'">
-<title>Run of ${escape(day(run.startedAt))}</title><style>${STYLE}</style></head><body>
+<title>${escape(run.title ?? `Run ${run.number}`)}</title><style>${STYLE}</style></head><body>
 <h1>${escape(run.status === 'ended' ? OUTCOMES[run.outcome ?? ''] ?? run.outcome : `Run still ${run.status}`)}</h1>
-<p class="muted">Started ${escape(day(run.startedAt))} ${escape(clock(run.startedAt))} · ${Math.floor(run.activeMs / 60_000)}:${pad(Math.floor(run.activeMs / 1000) % 60)} active · ${run.callsUsed} of ${run.limits.maxCalls} model calls · ${usd(total)} counted</p>
+<p class="muted">Run ${run.number}${run.title ? `, ${escape(run.title)}` : ''} · Started ${escape(day(run.startedAt))} ${escape(clock(run.startedAt))} · ${Math.floor(run.activeMs / 60_000)}:${pad(Math.floor(run.activeMs / 1000) % 60)} active · ${run.callsUsed} of ${run.limits.maxCalls} model calls · ${usd(total)} counted</p>
 ${run.reason ? `<p>${escape(run.reason)}</p>` : ''}
 <h2>Directive</h2><div class="quote md">${markdown(run.directive)}</div>
 <h2>Team</h2><div class="scroll"><table><tr><th>Agent</th><th>Model</th><th>Can do</th><th>Turns</th><th>Calls</th><th>Ended</th></tr>

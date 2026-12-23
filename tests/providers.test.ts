@@ -114,7 +114,7 @@ describe('rate limits', () => {
 
 describe('OpenAI connections', () => {
   /** Answers api.openai.com from a script of Responses outputs; everything else goes to the real network stack. */
-  function stubOpenAI(script: Array<{ output: any[]; incomplete?: boolean; delayMs?: number }>) {
+  function stubOpenAI(script: Array<{ output: any[]; incomplete?: boolean; /** Say nothing until this is settled. */ after?: Promise<void> }>) {
     const calls: Array<{ url: string; body: any }> = [];
     const real = globalThis.fetch;
     vi.stubGlobal('fetch', async (input: any, init?: any) => {
@@ -130,7 +130,7 @@ describe('OpenAI connections', () => {
       };
       const body = new ReadableStream<Uint8Array>({
         async start(controller) {
-          if (step.delayMs) await new Promise((resolve) => setTimeout(resolve, step.delayMs));
+          await step.after;
           controller.enqueue(new TextEncoder().encode(`event: ${type}\ndata: ${JSON.stringify({ type, response })}\n\n`));
           controller.close();
         },
@@ -141,13 +141,16 @@ describe('OpenAI connections', () => {
   }
   const call = (id: string, name: string, args: unknown) => ({ type: 'function_call', id: `fc_${id}`, call_id: id, name, arguments: typeof args === 'string' ? args : JSON.stringify(args) });
 
-  async function soloRun() {
+  async function startSolo(): Promise<string> {
     h = await harness();
     const conn = await h.addConnection('OpenAI', { provider: 'openai', baseUrl: null, toolMode: 'auto', apiKey: 'test-key' });
     await h.api('PUT', `/connections/${conn}/models`, { model: 'gpt-6.2-sol' });
     const agent = await h.api<{ id: string }>('POST', '/agents', { name: 'Ada', connectionId: conn, model: 'gpt-6.2-sol', instructions: '' });
-    const { id } = await h.api('POST', '/runs', { directive: 'Write.', agentIds: [agent.id], folder: h.folder });
-    return runEnded(h, id);
+    return (await h.api<{ id: string }>('POST', '/runs', { directive: 'Write.', agentIds: [agent.id], folder: h.folder })).id;
+  }
+  async function soloRun() {
+    const id = await startSolo();
+    return runEnded(h!, id);
   }
 
   it('use the Responses API, keep optional tool arguments optional, and replay reasoning', async () => {
@@ -176,17 +179,18 @@ describe('OpenAI connections', () => {
   });
 
   it('show the live count moving while the model reasons in silence', async () => {
-    const calls = stubOpenAI([{ delayMs: 2500, output: [call('c1', 'finish_turn', { action: 'wait' })] }]);
-    const running = soloRun();
-    const during = await vi.waitFor(async () => {
-      const { runs: [run] } = await h!.api('GET', '/runs');
-      const state = await h!.api('GET', `/runs/${run.id}`);
-      expect(state.usage[0].usage.app.output).toBeGreaterThan(50);
-      return state;
-    }, { timeout: 5000, interval: 100 });
+    // The model stays silent until the count was seen to move, however slow the machine is.
+    let speak!: () => void;
+    const calls = stubOpenAI([{ after: new Promise<void>((resolve) => { speak = resolve; }), output: [call('c1', 'finish_turn', { action: 'wait' })] }]);
+    const id = await startSolo();
+    const during = await h!.waitFor(async () => {
+      const state = await h!.api('GET', `/runs/${id}`);
+      return state.usage[0]?.usage.app.output > 50 ? state : null;
+    }, 'the live count to move');
+    speak();
     expect(during.usage[0].usage.provider.requestsReported).toBe(0);
     expect(calls[0]!.body.max_output_tokens).toBe(50_000);
-    const usage = (await running).usage[0].usage;
+    const usage = (await runEnded(h!, id)).usage[0].usage;
     expect(usage.capTally).toBeCloseTo(usage.provider.cost, 10);
   });
 
