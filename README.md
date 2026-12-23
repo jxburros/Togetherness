@@ -27,6 +27,91 @@ Updates replace the app, not the Node.js that the Windows installer brought. To 
 
 A copy run from source, as below, says when a new version is out but never changes itself.
 
+## Run it as a server
+
+A server runs on one computer and lets your other devices use it from their browsers. Nobody gets in without signing in, and how depends on where they are:
+
+| | At home, on the same network | Away from home |
+|---|---|---|
+| Address | `http://` and the server's own address | An HTTPS address you set up; off until you do |
+| To sign in | The password | The password and a code from an authenticator app |
+| Lasts | Until 90 days without use | 12 hours |
+
+Whoever signs in can do everything you can: spend on your providers, read and change files through runs, and browse the server's folder names.
+
+### Start it
+
+Install the app on the server as [above](#install-it), then:
+
+- **Linux:** in its folder, run the command below. Leave out `--background` to keep it in the terminal.
+- **Windows:** run `Togetherness-Server.cmd` in the app's folder, which is `%LOCALAPPDATA%\Programs\Togetherness` after the installer. If Windows asks, allow it on **private** networks only. If the app is already running, quit it first.
+- **From source:** `npm run server`, after `npm run build`.
+
+```bash
+node launcher.mjs --server --background
+```
+
+It prints the address for your other devices and a **setup code**. Open the address, enter the code and choose a password. The code keeps anyone else on the network from doing that before you.
+
+If another device cannot connect at all, the server's firewall is probably in the way; allow the port at the end of the address, normally 47317, from your own network only. Giving the server a fixed address in your router keeps the address from changing.
+
+Run it as an ordinary user, not as root: on Linux the browser that agents use does not start for root. To start it with the computer on Linux, save this as `~/.config/systemd/user/togetherness.service`, with your own path to `node` and the app:
+
+```ini
+[Unit]
+Description=Togetherness
+
+[Service]
+ExecStart=/usr/bin/node %h/Togetherness/launcher.mjs --server
+Environment=TOGETHERNESS_NO_OPEN=1
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user enable --now togetherness
+```
+
+```bash
+sudo loginctl enable-linger "$USER"
+```
+
+The setup code is then in `journalctl --user -u togetherness`.
+
+### Reach it away from home
+
+You need an HTTPS address that leads to the server. [Tailscale](https://tailscale.com) is the easiest and safest: only devices signed in to your Tailscale account can reach the address at all, and nothing is opened on your router.
+
+1. Install Tailscale on the server and on each device.
+2. On the server, run the command below. It prints an address such as `https://server.example.ts.net`.
+3. From a device at home, open **Settings → Your devices → Set up away from home**, scan the code with an authenticator app, and enter that address.
+
+```bash
+tailscale serve --bg 47317
+```
+
+A Cloudflare Tunnel or a reverse proxy such as Caddy works too, but then anyone on the internet can reach the sign-in page. The proxy has to pass on the original `Host` and set `X-Forwarded-Proto` and `X-Forwarded-For`. **Do not forward a port on your router straight to the app.** It refuses what arrives that way.
+
+The HTTPS address always takes the code, also when you use it at home.
+
+A rented server has no home network. Reach it for the setup through SSH, then open http://localhost:47317:
+
+```bash
+ssh -L 47317:localhost:47317 you@your-server
+```
+
+### How others are kept out
+
+- **"Home" is narrow.** The device must have a private address on the server's own network, and use the server's own address or name, without a proxy in between. Everything else is away or refused. A sign-in from home is worth nothing away.
+- **Guessing is slowed down.** After five wrong tries an address waits a minute, then twice as long each time, up to an hour. After 50 within an hour from anywhere, nobody new can sign in from away for a while; devices that are signed in, and home, are not affected.
+- **The locks are changed only at home.** That goes for the password and the authenticator, and both take the password again.
+- **Lost a device?** Sign it out under **Your devices**, from home or away. It is cut off at once.
+- **Forgot the password, or lost the authenticator?** With the authenticator, set it up again at home. For the password, stop the server and start it with `--server --new-password`. That signs every device out and turns off away from home; your runs and connections stay.
+
+**What this does not cover:** at home the connection is plain HTTP, so someone who is already on your Wi-Fi and able to listen in could read the password. If you share your network with people you do not trust, use the HTTPS address at home as well. If the server is a laptop, "home" is whatever private network it is on, such as a café's; the password still stands in the way there.
+
 ## Run it from source
 
 ```bash
@@ -386,7 +471,7 @@ App state is one SQLite file, with fetched [libraries](#libraries) in a folder n
 
 API keys are stored in that file, readable only by your user on Linux, and are not encrypted. They are never sent to the browser. Entering `$NAME` as a key stores a reference to that environment variable instead of the key.
 
-The server listens on `127.0.0.1` only and rejects requests that do not come from a local page.
+The app listens on `127.0.0.1` only and rejects requests that do not come from a local page, unless you [run it as a server](#run-it-as-a-server). As a server it also keeps the password, as a salted scrypt hash, and a hash for each device that is signed in. The authenticator's key is stored as it is, because codes are checked with it.
 
 ## Development
 
@@ -440,6 +525,7 @@ npm run smoke
 - OpenRouter's rates are its headline prices. The host it sends a request to may charge more or less.
 - Running several teams, recovering from outages and bringing a team back have only been tested with scripted agents.
 - What providers report about their models is read the way they document it, but has only been tested with made-up lists. No real model has been told its capabilities yet.
+- Running as a server has been tested on Linux in Chromium, with a stand-in for the HTTPS proxy. It has not been tried with a real Tailscale network, on a real phone, or with the Windows script.
 - The Windows folder window is prepared but never shown in the automated tests.
 - Updating has only been tested automatically against a stand-in for GitHub.
 - Running code has been tested with Chromium on Linux and scripted agents, and every library on the starting list has been fetched and imported there once, though not used further. It has not been tried with real models, nor by hand with Edge on Windows. Importing several large Python libraries at once can take 20 seconds or more of a program's 60.
@@ -465,4 +551,5 @@ npm run smoke
 - A new thread with no mentions no longer notifies every agent immediately; it is delivered in a digest.
 - **Refresh Usage** is removed.
 - A cache-write rate and a per-model output-token maximum were added to the rate table.
+- It can run as a server for the user's other devices, with a sign-in.
 - Agents can have a picture, and the Run screen shows the calls as a quilt.

@@ -6,6 +6,7 @@ import { NewRun } from './NewRun';
 import { Providers } from './Providers';
 import { Run } from './Run';
 import { Runs, runName, type RunList } from './Runs';
+import { useSession } from './session';
 import { Settings } from './Settings';
 import { useUpdates } from './Updates';
 
@@ -14,6 +15,7 @@ export function App() {
   const runs = useLive<RunList>('/runs', ['runs']);
   const updates = useUpdates();
   const connected = useConnected();
+  const { server } = useSession();
   const activeRuns = (runs.data?.runs ?? []).filter((run) => runs.data!.activeRunIds.includes(run.id));
   const active = activeRuns[0]?.id ?? null;
   const latest = runs.data?.runs[0]?.id ?? null;
@@ -63,7 +65,9 @@ export function App() {
       </header>
       <main>
         {connected || updates?.phase === 'restarting' ? null : (
-          <div className="notice warn" role="status">Togetherness is not running. Start it again the way you did before, such as from the Start menu; this page then reconnects by itself. Everything you saved is still there.</div>
+          <div className="notice warn" role="status">{server
+            ? 'The server does not answer. Check the connection of this device, and that Togetherness is running on the server. This page then reconnects by itself.'
+            : 'Togetherness is not running. Start it again the way you did before, such as from the Start menu; this page then reconnects by itself. Everything you saved is still there.'}</div>
         )}
         {page}
       </main>

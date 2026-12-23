@@ -32,6 +32,16 @@ CREATE TABLE IF NOT EXISTS connections (
 -- Credentials stay in this file and are never returned by the API.
 CREATE TABLE IF NOT EXISTS secrets (connection_id TEXT PRIMARY KEY, api_key TEXT NOT NULL);
 
+-- Browsers signed in to a copy that runs as a server. Only a hash of each one's token is kept.
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  place TEXT NOT NULL,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS models (
   connection_id TEXT NOT NULL,
   model TEXT NOT NULL,

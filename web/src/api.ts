@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
+const signedOutListeners = new Set<() => void>();
+/** Called when the server no longer knows this device. */
+export function onSignedOut(listener: () => void): () => void {
+  signedOutListeners.add(listener);
+  return () => { signedOutListeners.delete(listener); };
+}
+
 export async function api<T = any>(method: string, route: string, body?: unknown): Promise<T> {
   const response = await fetch(`/api${route}`, {
     method,
@@ -8,6 +15,7 @@ export async function api<T = any>(method: string, route: string, body?: unknown
   });
   let data: any = null;
   try { data = await response.json(); } catch { data = null; }
+  if (response.status === 401) for (const listener of signedOutListeners) listener();
   if (!response.ok) throw new Error(data?.error ?? `Request failed (${response.status}).`);
   return data as T;
 }
@@ -43,6 +51,8 @@ function ensureStream(): void {
     // The browser retries by itself unless it has given up.
     if (source?.readyState !== EventSource.CLOSED) return;
     source = null;
+    // Refused rather than unreachable, perhaps; this finds out.
+    void api('GET', '/meta').catch(() => undefined);
     setTimeout(ensureStream, 3000);
   };
 }

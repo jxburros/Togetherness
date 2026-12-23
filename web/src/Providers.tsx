@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Capabilities } from './Capabilities';
 import { api, dateTime, money, tokens, useAction, useLive } from './api';
+import { useHost } from './session';
 
 interface Meta {
   presets: Array<{ provider: string; label: string; local: boolean; defaultBaseUrl: string | null; needsBaseUrl: boolean; needsKey: boolean }>;
@@ -55,6 +56,7 @@ export interface ConnectionView {
 }
 
 export function Providers() {
+  const host = useHost();
   const meta = useLive<Meta>('/meta', ['providers']);
   const connections = useLive<ConnectionView[]>('/connections', ['providers', 'usage']);
   const [adding, setAdding] = useState(false);
@@ -80,7 +82,7 @@ export function Providers() {
       ) : null}
       <details className="page-foot">
         <summary>Price catalog and where keys are kept</summary>
-        <p className="small muted">API keys are stored on this computer in <code>{meta.data?.dataDir ?? '…'}</code> and are never sent to the browser.</p>
+        <p className="small muted">API keys are stored on {host} in <code>{meta.data?.dataDir ?? '…'}</code> and are never sent to the browser.</p>
         {meta.data ? <CatalogSettings url={meta.data.catalogUrl} /> : null}
       </details>
     </section>
@@ -88,6 +90,7 @@ export function Providers() {
 }
 
 function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: ConnectionView; onDone: (id?: string) => void }) {
+  const host = useHost();
   const [provider, setProvider] = useState(existing?.provider ?? 'anthropic');
   const preset = meta.presets.find((candidate) => candidate.provider === provider) ?? meta.presets[0]!;
   const [name, setName] = useState(existing?.name ?? '');
@@ -148,7 +151,7 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
         </label>
         {preset.needsBaseUrl ? baseField : null}
         <label className="wide">API key {existing?.hasKey ? <span className="muted">(a key is stored; leave empty to keep it)</span> : preset.needsKey ? '' : <span className="muted">(optional)</span>}
-          <input type="password" autoComplete="off" value={apiKey} placeholder="Stored on this computer only. $NAME reads an environment variable." onChange={(event) => setApiKey(event.target.value)} />
+          <input type="password" autoComplete="off" value={apiKey} placeholder={`Stored on ${host} only. $NAME reads an environment variable.`} onChange={(event) => setApiKey(event.target.value)} />
         </label>
         <label>No More Requests cap ($)
           <input type="number" min={0} step="0.01" value={capNoMore} onChange={(event) => setCapNoMore(event.target.value)} />

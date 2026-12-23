@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -56,10 +57,19 @@ export function portsToTry(dataDir: string, asked: string | undefined): number[]
   return [...new Set([...(last ? [last] : []), ...USUAL_PORTS, 0])];
 }
 
-/** Whether the copy that uses this data folder answers on `port`. Any other program there does not count. */
-export async function answersOn(port: number, dataDir: string): Promise<boolean> {
+/** Stands for a data folder without giving its path away. */
+export const instanceId = (dataDir: string) => crypto.createHash('sha256').update(dataDir).digest('hex');
+
+/** The copy that uses this data folder, if it answers on `port`. Any other program there does not count. */
+export async function whoAnswers(port: number, dataDir: string): Promise<{ server: boolean } | null> {
+  const ask = async (route: string) => {
+    const response = await fetch(`http://127.0.0.1:${port}${route}`, { signal: AbortSignal.timeout(3000) });
+    return response.ok ? await response.json() as { instance?: unknown; server?: unknown; dataDir?: unknown } : null;
+  };
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/api/meta`, { signal: AbortSignal.timeout(3000) });
-    return response.ok && (await response.json() as { dataDir?: unknown }).dataDir === dataDir;
-  } catch { return false; }
+    const answer = await ask('/api/instance');
+    if (answer) return answer.instance === instanceId(dataDir) ? { server: answer.server === true } : null;
+    // Up to 0.13.0 there was no such address.
+    return (await ask('/api/meta'))?.dataDir === dataDir ? { server: false } : null;
+  } catch { return null; }
 }

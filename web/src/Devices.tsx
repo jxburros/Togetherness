@@ -1,0 +1,114 @@
+import qrcode from 'qrcode-generator';
+import { useMemo, useState } from 'react';
+import { api, dateTime, useAction, useLive } from './api';
+import { useSession } from './session';
+
+interface AccessState {
+  place: 'home' | 'away';
+  homeAddresses: string[];
+  awayAddress: string | null;
+  port: number;
+  devices: Array<{ id: string; name: string; place: 'home' | 'away'; signedInAt: number; lastSeen: number; here: boolean }>;
+}
+
+/** Who can open the app, when it runs as a server. */
+export function DeviceSettings() {
+  const { server } = useSession();
+  const { data } = useLive<AccessState>(server ? '/access' : null, ['access']);
+  const action = useAction();
+  const [form, setForm] = useState<'password' | 'away' | null>(null);
+  if (!data) return null;
+  const atHome = data.place === 'home';
+  const close = () => setForm(null);
+  return (
+    <section className="your-data">
+      <h2>Your devices</h2>
+      <p>{data.homeAddresses.length
+        ? <>At home, open {data.homeAddresses.map((address, index) => <span key={address}>{index ? ' or ' : ''}<code>{address}</code></span>)} and sign in with the password.</>
+        : 'The server is not on a home network, so no other device can open it at home.'}</p>
+      <p>{data.awayAddress
+        ? <>Away from home, open <code>{data.awayAddress}</code>. That takes the password and a code from your authenticator app, every 12 hours.</>
+        : 'Away from home, nobody can sign in.'}</p>
+      <ul className="list devices">
+        {data.devices.map((device) => (
+          <li key={device.id} className="list-row">
+            <span><strong>{device.name}</strong>{device.here ? ' (this one)' : ''}<br /><span className="small muted">{device.place === 'home' ? 'At home' : 'Away'}, last used {dateTime(device.lastSeen)}</span></span>
+            <button className="btn chipbtn" disabled={action.busy} aria-label={`Sign out ${device.name}`} onClick={() => action.run(async () => {
+              await (device.here ? api('DELETE', '/session') : api('DELETE', `/access/devices/${device.id}`));
+              if (device.here) window.location.reload();
+            })}>Sign out</button>
+          </li>
+        ))}
+      </ul>
+      {action.error ? <p className="error">{action.error}</p> : null}
+      {form === 'password' ? <ChangePassword onClose={close} /> : form === 'away' ? <SetUpAway port={data.port} onClose={close} /> : atHome ? (
+        <div className="row wrap">
+          <button className="btn" onClick={() => setForm('away')}>{data.awayAddress ? 'Set up away from home again' : 'Set up away from home'}</button>
+          {data.awayAddress ? <button className="btn" disabled={action.busy} onClick={() => action.run(() => api('POST', '/access/away/off'))}>Turn off away from home</button> : null}
+          <button className="btn" onClick={() => setForm('password')}>Change password</button>
+        </div>
+      ) : <p className="small muted">The password and the authenticator can only be changed from a device at home.</p>}
+    </section>
+  );
+}
+
+function ChangePassword({ onClose }: { onClose: () => void }) {
+  const action = useAction();
+  const [password, setPassword] = useState('');
+  const [next, setNext] = useState('');
+  const [again, setAgain] = useState('');
+  return (
+    <form className="card form door-form" onSubmit={(event) => {
+      event.preventDefault();
+      void action.run(async () => {
+        if (next !== again) throw new Error('The two new passwords are not the same.');
+        await api('POST', '/access/password', { password, next });
+        onClose();
+      });
+    }}>
+      <p>Every other device is signed out.</p>
+      <label>Current password<input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+      <label>New password<input type="password" autoComplete="new-password" minLength={10} required value={next} onChange={(event) => setNext(event.target.value)} /><span className="hint">At least 10 characters.</span></label>
+      <label>New password again<input type="password" autoComplete="new-password" required value={again} onChange={(event) => setAgain(event.target.value)} /></label>
+      {action.error ? <p className="error" role="alert">{action.error}</p> : null}
+      <div className="row"><button className="btn primary" disabled={action.busy}>Change password</button><button type="button" className="btn" onClick={onClose}>Cancel</button></div>
+    </form>
+  );
+}
+
+function SetUpAway({ port, onClose }: { port: number; onClose: () => void }) {
+  const action = useAction();
+  const [offer, setOffer] = useState<{ secret: string; link: string } | null>(null);
+  const [password, setPassword] = useState('');
+  const [address, setAddress] = useState('');
+  const [code, setCode] = useState('');
+  const image = useMemo(() => {
+    if (!offer) return '';
+    const qr = qrcode(0, 'M');
+    qr.addData(offer.link);
+    qr.make();
+    return qr.createDataURL(5, 20);
+  }, [offer]);
+  if (!offer) {
+    return (
+      <form className="card form door-form" onSubmit={(event) => { event.preventDefault(); void action.run(async () => setOffer(await api('POST', '/access/away/start', { password }))); }}>
+        <p>You need an HTTPS address that leads to the server. The easiest is <a href="https://tailscale.com/download" target="_blank" rel="noreferrer">Tailscale</a>, which only your own devices can reach: install it on the server and on your devices, then run this on the server. It prints the address.</p>
+        <p><code>tailscale serve --bg {port}</code></p>
+        <label>Your Togetherness password<input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+        {action.error ? <p className="error" role="alert">{action.error}</p> : null}
+        <div className="row"><button className="btn primary" disabled={action.busy}>Continue</button><button type="button" className="btn" onClick={onClose}>Cancel</button></div>
+      </form>
+    );
+  }
+  return (
+    <form className="card form door-form" onSubmit={(event) => { event.preventDefault(); void action.run(async () => { await api('POST', '/access/away/confirm', { address, code }); onClose(); }); }}>
+      <p>Scan this with an authenticator app, such as Google Authenticator or 1Password. On the phone itself, <a href={offer.link}>open it in the app</a> or type the key.</p>
+      <img className="qr" src={image} alt="QR code for the authenticator app" />
+      <p className="small">Key: <code>{offer.secret.match(/.{4}/g)!.join(' ')}</code></p>
+      <label>Code the app shows<input inputMode="numeric" autoComplete="one-time-code" maxLength={7} required value={code} onChange={(event) => setCode(event.target.value)} /></label>
+      <label>HTTPS address<input type="text" inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="https://server.example.ts.net" required value={address} onChange={(event) => setAddress(event.target.value)} /></label>
+      {action.error ? <p className="error" role="alert">{action.error}</p> : null}
+      <div className="row"><button className="btn primary" disabled={action.busy}>Turn on</button><button type="button" className="btn" onClick={onClose}>Cancel</button></div>
+    </form>
+  );
+}

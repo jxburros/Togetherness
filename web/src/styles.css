@@ -525,3 +525,11 @@ a.btn.chipbtn.on { color: var(--accent-text); }
 .library-settings { margin-bottom: 2.6rem; }
 .library-list { margin: 1rem 0; }
 .library-list summary { cursor: pointer; }
+
+/* Signing in, and the forms about it. */
+.door { max-width: 26rem; margin: 0 auto; padding: 12vh 1.2rem 2rem; }
+.door form, .door-form { display: grid; gap: 1rem; justify-items: start; }
+.door form { margin-top: 1.4rem; }
+.door form label, .door-form label { width: 100%; max-width: 26rem; }
+.devices .list-row { grid-template-columns: minmax(0, 1fr) auto; }
+.qr { image-rendering: pixelated; max-width: 100%; }

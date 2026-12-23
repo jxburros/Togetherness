@@ -8,6 +8,7 @@ import type { GlobalBoardSummary } from './GlobalBoard';
 import type { LibrariesState } from './Libraries';
 import { Place, placeReady, type FoldersState } from './Folders';
 import type { ConnectionView } from './Providers';
+import { useHost } from './session';
 
 interface Meta {
   defaults: DefaultValues;
@@ -20,6 +21,7 @@ const OTHER_LIMITS = RUN_LIMIT_KEYS.filter((key) => key !== 'maxCalls' && key !=
 const STORAGE_KEY = 'togetherness.newRun';
 
 export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarted: (id: string) => void }) {
+  const host = useHost();
   const meta = useLive<Meta>('/meta', ['providers']);
   const agents = useLive<AgentView[]>('/agents', ['agents']);
   const connections = useLive<ConnectionView[]>('/connections', ['providers', 'usage']);
@@ -120,7 +122,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
         <Place place={place} onPlace={setPlace} folder={folder} onFolder={setFolder} folders={folders.data} />
         <p className="small muted">Agents can only list, read and write text files inside this folder. Links that lead out of it, <code>.git</code> and <code>.env</code> files are off limits to them.</p>
 
-        {meta.data ? <p className="small muted">{meta.data.browser ? `Agents can also look at web pages in the folder. ${meta.data.browser} shows them, hidden and without internet.` : 'Agents cannot see web pages they make, because no Edge or Chrome was found on this computer.'}</p> : null}
+        {meta.data ? <p className="small muted">{meta.data.browser ? `Agents can also look at web pages in the folder. ${meta.data.browser} shows them, hidden and without internet.` : `Agents cannot see web pages they make, because no Edge or Chrome was found on ${host}.`}</p> : null}
 
         <h3>Team</h3>
         {agents.data?.length === 0 ? <p className="muted">No agents yet. <a href="#/agents">Create some</a>.</p> : null}
@@ -144,7 +146,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
         <div className="run-choice">
           <label className="check"><input type="checkbox" checked={runCode} onChange={(event) => setRunCode(event.target.checked)} /> Let agents check and run code</label>
           <span className="muted small">{meta.data?.browser === null
-            ? 'Only checking works here: running needs Edge or Chrome, and neither was found on this computer.'
+            ? `Only checking works here: running needs Edge or Chrome, and neither was found on ${host}.`
             : <>Programs run in a hidden browser on a copy of the folder, without internet. They cannot change your files. {libraries.data ? (libraries.data.python.have ? 'JavaScript and Python are ready' : 'JavaScript is ready; Python is not fetched yet') : ''}{libraries.data ? <>, with {libraries.data.items.filter((item) => item.have).length} libraries to import. <a href="#/settings">Change that in Settings</a></> : null}.</>}</span>
         </div>
 

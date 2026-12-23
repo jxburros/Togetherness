@@ -10,6 +10,7 @@ export class EventHub {
   private clients = new Set<Response>();
   private pending = new Set<string>();
   private timer: NodeJS.Timeout | undefined;
+  private beat: NodeJS.Timeout | undefined;
 
   constructor(private coalesceMs = 150) {}
 
@@ -22,6 +23,8 @@ export class EventHub {
     });
     res.write('retry: 2000\n\n');
     this.clients.add(res);
+    // Proxies between this server and a device away from home drop connections that stay quiet.
+    this.beat ??= setInterval(() => { for (const client of this.clients) client.write(':\n\n'); }, 25_000).unref();
     res.on('close', () => this.clients.delete(res));
   }
 
@@ -43,6 +46,7 @@ export class EventHub {
 
   close(): void {
     if (this.timer) clearTimeout(this.timer);
+    clearInterval(this.beat);
     for (const client of this.clients) client.end();
     this.clients.clear();
   }
