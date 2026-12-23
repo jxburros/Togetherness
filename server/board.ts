@@ -421,6 +421,10 @@ export class Board {
     return this.db.all<PostRow>('SELECT * FROM posts WHERE run_id = ? ORDER BY id', this.runId).map((row) => this.view(row, names));
   }
 
+  has(id: number): boolean {
+    return !!this.db.get('SELECT 1 AS present FROM posts WHERE run_id = ? AND id = ?', this.runId, id);
+  }
+
   lastPostId(): number {
     return this.db.get<{ id: number | null }>('SELECT MAX(id) AS id FROM posts WHERE run_id = ?', this.runId)?.id ?? 0;
   }

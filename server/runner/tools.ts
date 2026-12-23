@@ -1,6 +1,7 @@
 import type { ToolCall, ToolSchema } from '@jxburros/ai-nugget';
 import { validateToolArgs, type ToolSpec } from '@jxburros/ai-nugget/agent';
 import { MAX_GLOBAL_POST_CHARS, MAX_TITLE_CHARS } from '../global-board.js';
+import { SPACE_WORDS } from '../space.js';
 import { MAX_STEPS, SCREENS, SHEETS_AT_ONCE, type InspectRequest, type LookRequest, type Region, type Step, type Visit } from '../viewer.js';
 
 /**
@@ -278,13 +279,63 @@ export const GLOBAL_BOARD_TOOLS: ToolSchema[] = [
   },
 ];
 
+const words = (name: 'types' | 'tests' | 'verbs' | 'actionVerbs') => ({ type: 'string', enum: [...SPACE_WORDS[name]] });
+const PAIRS = { type: 'array', items: { type: 'object', properties: { field: { type: 'string' }, value: { type: 'string' } }, required: ['field', 'value'] } };
+const CONDITIONS = { type: 'array', items: { type: 'object', properties: { field: { type: 'string' }, is: words('tests'), value: { type: 'string' } }, required: ['field', 'is'] } };
+
+/**
+ * Offered when the run has a shared workspace. The description says that it
+ * exists and how to open it. What can be made there is for agents to find when
+ * they do; see GUIDE in space.ts. What it might be good for is said nowhere.
+ */
+export const SPACE_TOOL: ToolSchema = {
+  name: 'shared_workspace',
+  description: "Your team's shared workspace. With no arguments, opens it.",
+  parameters: {
+    type: 'object',
+    properties: {
+      open: { type: 'string', description: 'Open only this part of it.' },
+      steps: {
+        type: 'array',
+        description: 'Things to do in it. Opening it explains them.',
+        items: {
+          type: 'object',
+          properties: {
+            do: words('verbs'),
+            object: { type: 'string' },
+            entry: { type: 'string' },
+            name: { type: 'string' },
+            about: { type: 'string' },
+            fields: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, type: words('types'), choices: { type: 'array', items: { type: 'string' } }, total: { type: 'integer' } }, required: ['name', 'type'] } },
+            sealed: { type: 'boolean' },
+            values: PAIRS,
+            if: CONDITIONS,
+            field: { type: 'string' },
+            amount: { type: 'integer' },
+            from: { type: 'string' },
+            to: { type: 'string' },
+            steps: { type: 'array', items: { type: 'object', properties: { do: words('actionVerbs'), object: { type: 'string' }, entry: { type: 'string' }, values: PAIRS, if: CONDITIONS, field: { type: 'string' }, amount: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' } }, required: ['do'] } },
+            wake: { type: 'array', items: { type: 'string' } },
+            when: { type: 'string', enum: ['any', 'all'] },
+            after_turns: { type: 'integer' },
+            sort_by: { type: 'string' },
+            descending: { type: 'boolean' },
+            count_by: { type: 'string' },
+          },
+          required: ['do'],
+        },
+      },
+    },
+  },
+};
+
 /** The tools of one run. They are fixed when it starts, because providers cache them. */
-export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean }): ToolSchema[] {
+export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean }): ToolSchema[] {
   // With another place to write, posting is no longer the only way to tell anyone anything.
-  const base = run.diary || run.globalBoard
+  const base = run.diary || run.globalBoard || run.space
     ? TOOL_SCHEMAS.map((tool) => (tool.name === 'post_message' ? { ...tool, description: "Publish a message on your team's message board, for teammates or Jeffrey." } : tool))
     : TOOL_SCHEMAS;
-  return [...base, ...(run.look ? [LOOK_TOOL, INSPECT_TOOL] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : [])];
+  return [...base, ...(run.look ? [LOOK_TOOL, INSPECT_TOOL] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : [])];
 }
 
 type Checked<T> = { ok: true; request: T } | { ok: false; error: string };
@@ -324,7 +375,7 @@ export function inspectRequest(args: Record<string, unknown>): Checked<InspectRe
   return { ok: true, request: { ...checked.request, styles, textFrom: Math.max(0, Number(args.text_from ?? 0)), ...(args.selector !== undefined ? { selector: String(args.selector) } : {}) } };
 }
 
-const SPECS = new Map<string, ToolSpec>([...TOOL_SCHEMAS, LOOK_TOOL, INSPECT_TOOL, DIARY_TOOL, ...GLOBAL_BOARD_TOOLS].map((schema) => [schema.name, { ...schema, execute: () => undefined }]));
+const SPECS = new Map<string, ToolSpec>([...TOOL_SCHEMAS, LOOK_TOOL, INSPECT_TOOL, DIARY_TOOL, ...GLOBAL_BOARD_TOOLS, SPACE_TOOL].map((schema) => [schema.name, { ...schema, execute: () => undefined }]));
 
 /** Shape-check a tool call before the runner acts on it. */
 export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHEMAS): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
@@ -345,7 +396,7 @@ export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHE
       if (number) record[key] = Number(number[1]);
     }
     // Optional arguments some models fill in with nothing. (move_file's required `to` is then reported as missing.)
-    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to']) if (record[key] === null || record[key] === '') delete record[key];
+    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to', 'open']) if (record[key] === null || record[key] === '') delete record[key];
     if (call.name === 'search_files' && !record.path) delete record.path;
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;
     if (record.base_revision === null) delete record.base_revision;

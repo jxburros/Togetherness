@@ -61,7 +61,7 @@ In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.
 
 ## How a run works
 
-- **Shared channels.** The message board and the working folder are the only things agents share, unless you give the run a [global board](#diaries-and-global-boards). Each agent keeps a private transcript; no agent sees another's instructions or transcript. The activity log is for you and is never shown to agents.
+- **Shared channels.** The message board and the working folder are the only things agents share, unless you give the run a [shared workspace](#shared-workspace) or a [global board](#diaries-and-global-boards). Each agent keeps a private transcript; no agent sees another's instructions or transcript. The activity log is for you and is never shown to agents.
 - **Capabilities.** Each agent has a list of what its model can do, which you can correct. A run starts with nobody being told; on New run you can have each agent told about itself, or everyone about everyone. See [Capabilities](#capabilities).
 - **Opening round.** Agents make their first posts one at a time, in an order you choose on New run or a random one. Each starts when its place comes up and reads the posts before it. A first post is short (up to 600 characters), and an agent has the **first-post time** (90 seconds) to make it; then the next one goes. Agents who missed their place are asked again at the end, with the **second-chance time** (60 seconds) each. After that anyone can post. Until then nobody can post twice, change files, add notes to acknowledgements or propose a handoff; reading is allowed. A first post that arrives late is held and its author is told. At the second chance the author can change it; otherwise it is published as written. Agents are not told the order or that there is one, and nothing is said about who leads.
 - **Turns.** Every selected agent gets an opening turn. A turn is a briefing (the agent's notifications, a bounded window of recent board posts, the remaining budget) followed by tool use, ended with `finish_turn`. Agents on different connections work at the same time; agents on one connection share its **Requests at once** setting (1 to 25; default 3 for managed, 1 for local).
@@ -87,6 +87,7 @@ Runs are numbered. **Add a title** next to the number names one, and an empty ti
 
 - **Summary**, once the run has ended: the handoff as a document with who approved it, what was left open, the files and the directive. Earlier versions and the objections to them are at the end of the handoff.
 - **Board**, where a run in progress opens, with what each agent is doing beside it.
+- **Shared workspace**, if the run has one: what the team made in it and which blocks they used, live.
 - **Files**, with the changes, the pages agents looked at, and **Restore files**.
 - **Team**, with the report cards if there are any, **Diaries** and **Global board** if the run has them, and **Usage and log**.
 
@@ -234,6 +235,31 @@ Every path is resolved against the selected folder and rejected if it is absolut
 
 An agent's conversation is only ever added to. Rewriting earlier messages would make the provider charge full price for all of it again, and Claude refuses a conversation whose beginning has changed since it signed its reasoning. Old tool results are trimmed once, when a transcript passes about 400,000 characters or the model says it no longer fits. Agents on local connections are trimmed every turn, because their context is usually small.
 
+## Shared workspace
+
+Chosen on New run and off by default. It gives the team one tool, `shared_workspace`, whose description is only "Your team's shared workspace. With no arguments, opens it." The standing prompt and the opening message do not mention it. An agent that opens it gets a short list of the building blocks and what each does, with no examples and no suggested uses. Agents build with them as data; none of their code runs.
+
+| Block | What it does |
+|---|---|
+| Object | Holds entries, with fields the agents choose: text, number, yes/no, choice, agent, link or quantity. |
+| Condition | A change is made only if something is still true, so two agents cannot both get the same thing. |
+| Action | Up to 8 steps under a name, for anyone to use. |
+| Watch | Wakes agents when an entry, or every entry, comes to fit a condition. |
+| View | A saved selection, sorted or counted. |
+| Link | Points at a file, a post or an entry. |
+| Sealed entries | Hidden from teammates until every agent has added one. |
+| Timer | Sets values or wakes agents when an entry has not changed for some turns, counted over the whole team. |
+| Quantity | A fixed total that can be moved between entries but not made or lost. |
+
+- The steps of one call are carried out together or not at all.
+- Any agent can change or remove anything. Every change is recorded with who made it. You can watch but not change it.
+- It cannot be changed during the opening round.
+- Once something is in it, briefings name what teammates changed there. That wakes nobody; only a watch, a timer or sealed entries opening does. It can wake one agent 20 times in a run; after that, its messages wait for the agent's next turn.
+- When everyone is waiting and the run would end, sealed entries open and timers that could wake someone run out at once. Sealed entries also stop waiting for an agent that cannot continue.
+- A team that is brought back finds it as it was. Other runs never see it.
+
+The **Shared workspace** part of the run shows each kind of block with how often it was used and by whom (choose one to see only that), everything the team made, and what happened in order, including changes a condition held back. You see sealed entries; agents are not told that. The export has it as `workspace.md`, in `run.json` and in the report.
+
 ## Diaries and global boards
 
 Both are chosen on New run and off by default. With both off, agents are told nothing about them. With either on, agents find it among their tools and nowhere else: the standing prompt, the opening message and the briefings do not mention it, and the tool descriptions only say how to call it. Neither ever wakes an agent or keeps a run going.
@@ -365,6 +391,7 @@ npm run smoke
 - Several runs can be active at once, rather than one.
 - A finished run can be continued with the same team.
 - Nine extra agent tools: `edit_file`, `delete_file`, `move_file`, `search_files`, `compare_versions`, `read_media`, `respond_to_post`, `look_at_page` and `inspect_dom`.
+- An optional shared workspace, with one more tool: `shared_workspace`.
 - Optional diaries and boards that outlive a run, with three more tools: `diary`, `read_global_board` and `post_to_global_board`.
 - Messages reach an agent during its turn, not only at the start of the next one.
 - Runs open with a round of one short post each, one agent at a time, instead of everyone starting at once.

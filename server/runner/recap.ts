@@ -45,7 +45,7 @@ const ON_DISK: Record<string, string> = {
  * conversation is not replayed: it may be gone, too long, or refused by a
  * provider that signs its replies.
  */
-export function recap(db: Db, runId: string, agentId: string, posts: PostView[], workspace: Workspace, standing: number | null): string {
+export function recap(db: Db, runId: string, agentId: string, posts: PostView[], workspace: Workspace, standing: number | null, space: string[] = []): string {
   const board = latest(posts.map(formatPost), MAX_BOARD_CHARS);
   const own = latest(ownActions(db, runId, agentId), MAX_OWN_CHARS);
   const diary = latest(diaryOf(db, runId).filter((entry) => entry.agentId === agentId && !entry.hidden).map((entry) => `Turn ${entry.turn}: ${entry.body}`), MAX_DIARY_CHARS);
@@ -62,6 +62,7 @@ export function recap(db: Db, runId: string, agentId: string, posts: PostView[],
     ...(diary.kept.length || diary.dropped ? ['', 'Your diary entries:', ...omitted(diary.dropped, 'entries'), ...diary.kept] : []),
     '',
     'Files the team changed:', ...(files.length ? files : ['- None.']),
+    ...(space.length ? ['', `The shared workspace is as the team left it and holds: ${space.join(', ')}.`] : []),
     '',
     'The message board so far:', ...omitted(board.dropped, 'posts'), ...(board.kept.length ? board.kept : ['(empty)']),
   ].join('\n');
