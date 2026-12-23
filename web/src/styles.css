@@ -523,3 +523,5 @@ a.btn.chipbtn.on { color: var(--accent-text); }
 .programs summary { cursor: pointer; overflow-wrap: anywhere; }
 .programs pre { max-height: 24rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .library-settings { margin-bottom: 2.6rem; }
+.library-list { margin: 1rem 0; }
+.library-list summary { cursor: pointer; }

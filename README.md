@@ -243,7 +243,7 @@ This is the browser's own sandbox: the wall that keeps any web page away from yo
 
 #### Libraries
 
-**Settings** has the list of libraries that programs can import. It starts with ten for JavaScript and ten for Python. **Fetch what is missing** downloads everything on it that is not here yet, about 90 MB for the whole starting list, and Python itself. Add a library by its name on npm or PyPI, then fetch again. **Get newer versions** fetches everything on the list anew.
+**Settings** has the list of libraries that programs can import. It starts with about 150 for JavaScript and 170 for Python: data, maths, science, charts, documents, text, dates, web pages, testing and more. **Fetch what is missing** downloads everything on it that is not here yet, and Python itself. The whole starting list takes a minute or more and about 850 MB of disk; take off what you do not want first if that is too much. Quitting halfway keeps most of what was fetched. Add a library by its name on npm or PyPI, then fetch again. **Get newer versions** fetches everything on the list anew.
 
 Agents cannot fetch anything or change the list. A run tells its agents what is there when it starts, so they hear of a new library on the next run.
 
@@ -251,7 +251,7 @@ Agents cannot fetch anything or change the list. A run tells its agents what is 
 - **Nothing runs while fetching.** There are no install scripts, and libraries are only ever used inside the closed-off browser.
 - **Checksums.** Each download is compared with the one its registry publishes. Python itself is pinned in `catalog/libraries.json`, and pins the libraries built for it.
 - **No version less than a week old**, unless you name it. Most hijacked releases are withdrawn within days. Libraries built for Pyodide come in the version that belongs to it.
-- **Not everything works.** Python libraries must be written in Python alone or be built for Pyodide, and JavaScript ones must work in a browser.
+- **Not everything works.** Python libraries must be written in Python alone or be built for Pyodide, and JavaScript ones must work in a browser. Those that draw, such as charts, can be used, but a program gives back only what it prints; [looking at a page](#looking-at-pages) is what gives pictures, and pages cannot use this list.
 
 `catalog/libraries.json` is the starting list. What you add or remove is kept apart from it, so an update of the app can add to the list without undoing your changes.
 
@@ -442,7 +442,7 @@ npm run smoke
 - What providers report about their models is read the way they document it, but has only been tested with made-up lists. No real model has been told its capabilities yet.
 - The Windows folder window is prepared but never shown in the automated tests.
 - Updating has only been tested automatically against a stand-in for GitHub.
-- Running code has been tested with Chromium on Linux and scripted agents, and with the real libraries on the starting list. It has not been tried with real models, nor by hand with Edge on Windows. Importing several large Python libraries at once can take 20 seconds or more of a program's 60.
+- Running code has been tested with Chromium on Linux and scripted agents, and every library on the starting list has been fetched and imported there once, though not used further. It has not been tried with real models, nor by hand with Edge on Windows. Importing several large Python libraries at once can take 20 seconds or more of a program's 60.
 - PDFs, sound and video have been checked as far as what the app sends, against a stand-in, and not with a real model.
 - Looking at pages has been tested with Chromium on Linux and scripted agents, not yet with Edge on Windows outside automated tests, or with real models.
 

@@ -42,8 +42,10 @@ interface LockPackage { name: string; version: string; file_name: string; sha256
 interface Lock { info: { python: string } & Record<string, unknown>; packages: Record<string, LockPackage> }
 
 const NOTHING: Index = { javascript: { listed: {}, types: {}, packages: {} }, python: null };
-const MAX_PACKAGES = 400;
-const MAX_LISTED = 200;
+const MAX_PACKAGES = 1500;
+const MAX_LISTED = 500;
+/** Libraries whose downloads are under way at once. */
+const AHEAD = 8;
 const CORE = ['pyodide.mjs', 'pyodide.asm.mjs', 'pyodide.asm.wasm', 'python_stdlib.zip', 'pyodide-lock.json'];
 const JS_FILES = /\.(js|mjs|cjs|json|ts|mts|cts)$|^licen[cs]e/i;
 
@@ -174,12 +176,12 @@ export class Libraries {
     return version && (item.version === null || item.version === version) ? version : null;
   }
 
-  /** What agents are told is there. */
+  /** What agents are told is there. Without versions: the list is long, and is sent with every call they make. */
   names(language: Language): string[] {
     const { javascript, python } = this.index;
     const on = new Set(this.wanted().map(keyOf));
-    if (language === 'javascript') return Object.keys(javascript.listed).filter((name) => on.has(`javascript:${name}`)).sort().map((name) => `${name} ${javascript.packages[javascript.listed[name]!]!.version}`);
-    return python ? python.listed.filter((name) => on.has(`python:${name}`)).sort().map((name) => `${name} ${python.packages[name]!.version}`) : [];
+    if (language === 'javascript') return Object.keys(javascript.listed).filter((name) => on.has(`javascript:${name}`)).sort();
+    return python ? python.listed.filter((name) => on.has(`python:${name}`)).sort() : [];
   }
 
   // ---- fetching ----
@@ -234,7 +236,27 @@ export class Libraries {
     });
     const lock = next.python?.version === pyodide.version ? JSON.parse(fs.readFileSync(path.join(this.dir, 'py', pyodide.version, 'pyodide-lock.json'), 'utf8')) as Lock : null;
 
+    /** Get the download of a library going while the ones before it are dealt with. What goes wrong here is met again, and told, when its turn comes. */
+    const prepare = async (item: Wanted) => {
+      if (!newer && this.have(item)) return;
+      if (item.language === 'javascript') {
+        const found = await registries.npm(item.name, item.version);
+        if (!found || fs.existsSync(path.join(this.jsDir, folderOf(item.name, found.version)))) return;
+        registries.begin(found.tarball);
+        registries.expect(Object.keys(found.dependencies));
+        return;
+      }
+      const built = lock?.packages[item.name];
+      if (built && (item.version === null || item.version === built.version)) {
+        if (!fs.existsSync(path.join(this.dir, 'py', pyodide.version, path.basename(built.file_name)))) registries.begin(registries.pyodideUrl(pyodide.version, built.file_name));
+      } else if (lock) {
+        const wheel = await registries.pypi(item.name, item.version ? `==${item.version}` : '', lock.info.python, item.version !== null);
+        if (wheel && !fs.existsSync(path.join(this.dir, 'py', pyodide.version, wheel.filename))) registries.begin(wheel.url);
+      }
+    };
+
     for (const [index, item] of wanted.entries()) {
+      for (const soon of wanted.slice(index === 0 ? 0 : index + AHEAD - 1, index + AHEAD)) void prepare(soon).catch(() => undefined);
       this.step(index + 1, wanted.length + 1, item.name);
       await attempt(keyOf(item), async (draft) => {
         if (item.language === 'python') {
@@ -266,6 +288,8 @@ export class Libraries {
           if (typed) javascript.types[item.name] = typed;
         }
       });
+      // Quitting halfway keeps what is here. With newer versions it is all or nothing; see below.
+      if (!newer && index % 10 === 9) this.save(next);
     }
 
     // Getting newer versions must not cost any library that worked before.
@@ -310,6 +334,7 @@ export class Libraries {
     const entry: JsPackage = { name, version: found.version, bytes: sizeOf(target), deps: {} };
     // Before its dependencies, which may need it in turn.
     into.packages[folder] = entry;
+    registries.expect(Object.values(found.dependencies).some((wanted) => wanted.startsWith('npm:')) ? [] : Object.keys(found.dependencies));
     for (const [dependency, wanted] of Object.entries(found.dependencies)) entry.deps[dependency] = await this.addJs(registries, into, dependency, wanted, `${forWhom}`);
     return folder;
   }

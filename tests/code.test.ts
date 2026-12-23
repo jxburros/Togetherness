@@ -121,7 +121,7 @@ describe('fetching libraries', () => {
     const { packages } = libraries.available.javascript;
     expect(packages['top@1.0.0']!.deps).toEqual({ low: 'low@1.5.0', side: 'side@1.0.0' });
     expect(packages['side@1.0.0']!.deps).toEqual({ low: 'low@2.0.0' });
-    expect(libraries.names('javascript')).toEqual(['top 1.0.0']);
+    expect(libraries.names('javascript')).toEqual(['top']);
   });
 
   it('passes over versions less than a week old, unless one is named', async () => {
@@ -193,7 +193,7 @@ describe('fetching libraries', () => {
     online = true;
     busy = true;
     libraries.remove({ language: 'javascript', name: 'one' });
-    expect(libraries.names('javascript')).toEqual(['three 1.0.0']);
+    expect(libraries.names('javascript')).toEqual(['three']);
     expect(() => libraries.fetch(true)).toThrow(/every run/);
     await fetched(libraries);
     expect(fs.readdirSync(libraries.jsDir).sort()).toEqual(['one@1.0.0', 'three@1.0.0', 'two@1.0.0']);
@@ -236,11 +236,16 @@ const libs = async () => {
   const libraries = library(registries({
     greet: { '1.0.0': { files: { 'index.js': "const word = require('word'); exports.greet = (name) => word + ' ' + name;", 'index.d.ts': 'export function greet(name: string): string;' }, dependencies: { word: '1' } } },
     word: { '1.0.0': { files: { 'index.js': "module.exports = 'hello';" } } },
+    // Written for Node.js, with other files for browsers; and with a name of its own that is also passed in.
+    both: { '1.0.0': { files: {
+      'package.json': JSON.stringify({ name: 'both', version: '1.0.0', main: './node.js', browser: { './node.js': './web.js', fs: false } }),
+      'node.js': "require('net');", 'web.js': "const global = 'web'; module.exports = { where: global, fs: require('fs') };",
+    } } },
     sneaky: { '1.0.0': { files: { 'package.json': JSON.stringify({ name: 'sneaky', version: '1.0.0', main: '../../../secret.js' }) } } },
   }).get);
   fs.writeFileSync(path.join(path.dirname(libraries.dir), 'secret.js'), "module.exports = 'secret';");
-  for (const name of ['greet', 'sneaky']) libraries.add({ language: 'javascript', name });
-  expect(await fetched(libraries)).toEqual({ greet: '1.0.0', sneaky: '1.0.0' });
+  for (const name of ['greet', 'sneaky', 'both']) libraries.add({ language: 'javascript', name });
+  expect(await fetched(libraries)).toEqual({ greet: '1.0.0', sneaky: '1.0.0', both: '1.0.0' });
   return libraries;
 };
 
@@ -285,6 +290,10 @@ describe('running code', () => {
     }, { path: 'src/main.ts', args: ['--fast'] }, await libs());
     expect(ran.output).toBe('hello you { a: [ 1, 2 ] } --fast\n');
     expect(ran.error).toMatch(/^Error: odd\n\s+at half \(src\/half\.ts:5:\d+\)/);
+  });
+
+  inBrowser('takes the files a library has for browsers', async () => {
+    expect(await run({}, { code: 'import both from "both"; console.log(both);' }, await libs())).toMatchObject({ output: '{ where: "web", fs: {} }\n', error: null });
   });
 
   inBrowser('has no network, no hidden files and no way out of a library', async () => {

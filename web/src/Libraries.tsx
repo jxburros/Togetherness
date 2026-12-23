@@ -29,7 +29,7 @@ export function LibrarySettings({ canRun }: { canRun: boolean }) {
   return (
     <section className="library-settings">
       <h2>Libraries for agents' code</h2>
-      <p>Agents can run programs, but never download anything. They can use the libraries on this list once you have fetched them.{canRun ? '' : ' Running code needs Edge or Chrome, and neither was found on this computer.'}</p>
+      <p>Agents can run programs, but never download anything. They can use the libraries on this list once you have fetched them. The whole starting list takes about 850 MB of disk; remove what you do not want first if that is too much.{canRun ? '' : ' Running code needs Edge or Chrome, and neither was found on this computer.'}</p>
       <div className="row wrap">
         <button className="btn primary" disabled={busy || data.missing === 0} onClick={() => action.run(() => api('POST', '/libraries/fetch'))}>{data.missing ? `Fetch what is missing (${data.missing})` : 'Everything is fetched'}</button>
         <button className="btn" disabled={busy || data.bytes === 0} onClick={() => action.run(() => api('POST', '/libraries/fetch', { newer: true }))}>Get newer versions</button>
@@ -40,8 +40,8 @@ export function LibrarySettings({ canRun }: { canRun: boolean }) {
 
       <div className="halves">
         {SECTIONS.map(([id, title]) => (
-          <div key={id}>
-            <h3>{title} <span className="small muted">{id === 'javascript' ? 'runs without fetching anything' : python.have ? `${python.language}${python.newer ? ', a newer one can be fetched' : ''}` : 'not fetched yet'}</span></h3>
+          <details key={id} className="library-list">
+            <summary><strong>{title}</strong> <span className="small muted">{data.items.filter((item) => item.language === id).length} libraries, {id === 'javascript' ? 'runs without fetching anything' : python.have ? `${python.language}${python.newer ? ', a newer one can be fetched' : ''}` : 'not fetched yet'}</span></summary>
             <ul className="libraries">
               {data.items.filter((item) => item.language === id).map((item) => (
                 <li key={item.name}>
@@ -50,7 +50,7 @@ export function LibrarySettings({ canRun }: { canRun: boolean }) {
                 </li>
               ))}
             </ul>
-          </div>
+          </details>
         ))}
       </div>
 

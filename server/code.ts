@@ -126,8 +126,8 @@ export function originalPlaces(text: string, bundle: Bundle): string {
   const own = text.split('\n').filter((line) => !/^\s+at .*(eval at evaluate|<anonymous>:\d+)/.test(line)).join('\n');
   return own.replace(/app:\/\/([^\s():]+):(\d+):(\d+)/g, (_all, encoded: string, line: string, column: string) => {
     const id = decodeURIComponent(encoded);
-    // The browser puts two lines of its own before the code.
-    let place = { line: Math.max(1, Number(line) - 2), column: Number(column) };
+    // Two lines from the browser and one from the program's page come before the code.
+    let place = { line: Math.max(1, Number(line) - 3), column: Number(column) };
     const source = bundle.modules[id]?.map;
     if (source) {
       let map = maps.get(id);

@@ -40,6 +40,8 @@ export interface Wheel { name: string; version: string; filename: string; url: s
 
 export class Registries {
   private listings = new Map<string, Promise<any>>();
+  /** Downloads begun before anyone asked for them; each is handed over once. */
+  private early = new Map<string, Promise<Buffer | null>>();
 
   constructor(private get: Fetch, private signal: AbortSignal) {}
 
@@ -64,10 +66,25 @@ export class Registries {
     return Buffer.concat(parts);
   }
 
-  private listing(url: string, accept: string): Promise<any> {
+  /** Begin a download that will be wanted soon. If it fails, whoever then asks for it hears why. */
+  begin(url: string): void {
+    if (this.early.has(url)) return;
+    const download = this.download(url, MAX_FILE_BYTES);
+    download.catch(() => undefined);
+    this.early.set(url, download);
+  }
+
+  private file(url: string): Promise<Buffer | null> {
+    const early = this.early.get(url);
+    this.early.delete(url);
+    return early ?? this.download(url, MAX_FILE_BYTES);
+  }
+
+  private listing(url: string, accept: string, keep: (data: any) => unknown): Promise<any> {
     let found = this.listings.get(url);
     if (!found) {
-      found = this.download(url, MAX_LISTING_BYTES, { Accept: accept }).then((data) => data && JSON.parse(data.toString('utf8')));
+      found = this.download(url, MAX_LISTING_BYTES, { Accept: accept }).then((data) => data && keep(JSON.parse(data.toString('utf8'))));
+      found.catch(() => undefined);
       this.listings.set(url, found);
     }
     return found;
@@ -75,10 +92,26 @@ export class Registries {
 
   // ---- npm ----
 
+  /** Ask about packages that will be wanted soon, all at once. */
+  expect(names: string[]): void {
+    for (const name of names) if (isNpmName(name)) void this.npmListing(name).catch(() => undefined);
+  }
+
+  /** Of what npm knows about a package, often many megabytes, only what is used here. */
+  private npmListing(name: string): Promise<any> {
+    return this.listing(NPM + name.replace('/', '%2f'), 'application/json', (data) => ({
+      'dist-tags': data['dist-tags'], time: data.time,
+      versions: data.versions && Object.fromEntries(Object.entries<any>(data.versions).map(([version, about]) => [version, {
+        dist: { tarball: about.dist?.tarball, integrity: about.dist?.integrity }, deprecated: about.deprecated, dependencies: about.dependencies,
+        optionalDependencies: about.optionalDependencies, peerDependencies: about.peerDependencies, peerDependenciesMeta: about.peerDependenciesMeta,
+      }])),
+    }));
+  }
+
   /** The version to use for a range, or null when npm has no such package. An exact version is taken whatever its age. */
   async npm(name: string, range: string | null): Promise<NpmVersion | null> {
     if (!isNpmName(name)) throw new InputError(`"${name.slice(0, 100)}" is not a name npm uses.`);
-    const data = await this.listing(NPM + name.replace('/', '%2f'), 'application/json');
+    const data = await this.npmListing(name);
     if (!data?.versions) return null;
     const exact = range === null ? null : semver.valid(range);
     if (range !== null && semver.validRange(range) === null) throw new InputError(`${name} is asked for by something other than a version ("${range.slice(0, 100)}"), and only versions from npm are used.`);
@@ -107,7 +140,7 @@ export class Registries {
   /** The files of an npm package that its code or its types can need. */
   async npmFiles(tarball: string, integrity: string, keep: (name: string) => boolean): Promise<Array<{ name: string; data: Buffer }>> {
     if (!tarball.startsWith(NPM)) throw new InputError('That is not a download from npm.');
-    const data = await this.download(tarball, MAX_FILE_BYTES);
+    const data = await this.file(tarball);
     if (!data) throw new InputError('npm no longer has the download.');
     if (`sha512-${crypto.createHash('sha512').update(data).digest('base64')}` !== integrity.split(' ')[0]) throw new InputError('The download does not match the checksum on npm.');
     return untar(zlib.gunzipSync(data, { maxOutputLength: MAX_UNPACKED_BYTES }), keep);
@@ -122,11 +155,15 @@ export class Registries {
   /** A package built for Pyodide. Its lock file, which came with a checked download, says what it must be. */
   async pyodideWheel(version: string, file: string, sha256: string): Promise<Buffer> {
     if (!/^[\w.+-]+\.(whl|zip|tar)$/.test(file)) throw new InputError(`"${file}" is not a package file.`);
-    return this.checked(await this.download(`${PYODIDE}v${version}/full/${file}`, MAX_FILE_BYTES), sha256, file);
+    return this.checked(await this.file(this.pyodideUrl(version, file)), sha256, file);
+  }
+
+  pyodideUrl(version: string, file: string): string {
+    return `${PYODIDE}v${version}/full/${file}`;
   }
 
   async wheel(wheel: Wheel): Promise<Buffer> {
-    return this.checked(await this.download(wheel.url, MAX_FILE_BYTES), wheel.sha256, wheel.filename);
+    return this.checked(await this.file(wheel.url), wheel.sha256, wheel.filename);
   }
 
   private checked(data: Buffer | null, sha256: string, what: string): Buffer {
@@ -137,7 +174,7 @@ export class Registries {
 
   /** A package from PyPI that is written in Python alone; others would have to be built for the browser. Null when PyPI has no such package. */
   async pypi(name: string, range: string, python: string, exact: boolean): Promise<Wheel | null> {
-    const data = await this.listing(`${PYPI}simple/${encodeURIComponent(name)}/`, 'application/vnd.pypi.simple.v1+json');
+    const data = await this.listing(`${PYPI}simple/${encodeURIComponent(name)}/`, 'application/vnd.pypi.simple.v1+json', (found) => found);
     if (!Array.isArray(data?.files)) return null;
     const running = parseVersion(python)!;
     const fits = (data.files as any[]).flatMap((file) => {

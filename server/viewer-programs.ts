@@ -115,8 +115,8 @@ export const RUN_JAVASCRIPT = `(async () => {
       throw Object.assign(new Error('Cannot import "' + wanted + '" in ' + id.replace(/^lib:/, '') + '. ' + known), { code: 'MODULE_NOT_FOUND' });
     };
     const entry = id === job.entry;
-    // Only the program itself may wait at its top level.
-    const start = new (entry ? Async : Function)(...names, code + '\\n//# sourceURL=app://' + id.split('/').map(encodeURIComponent).join('/'));
+    // Only the program itself may wait at its top level. The function inside lets code have names of its own for what is passed in.
+    const start = new (entry ? Async : Function)(...names, 'return (' + (entry ? 'async ' : '') + 'function () {\\n' + code + '\\n}).call(this)\\n//# sourceURL=app://' + id.split('/').map(encodeURIComponent).join('/'));
     try {
       const done = start.call(module.exports, module, module.exports, require, process, window, '/' + id, '/' + id.split('/').slice(0, -1).join('/'), { url: 'https://workspace.invalid/' + id, env: process.env });
       return entry ? done : module.exports;

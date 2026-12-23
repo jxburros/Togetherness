@@ -205,12 +205,24 @@ function bundle(task: Extract<CodeTask, { kind: 'bundle' }>): Bundle {
     return manifests.get(folder);
   };
   const LIB = 'lib:';
+  /** Stands in for what a package says browsers should do without. */
+  const NOTHING = `${LIB}nothing`;
+  /** What a package gives browsers in place of one of its files or of another package; undefined if it says nothing about it. */
+  const instead = (folder: string, wanted: string): string | false | undefined => {
+    const map = manifest(folder).browser;
+    if (!map || typeof map !== 'object') return undefined;
+    const given = [wanted, `${wanted}.js`, `${wanted}/index.js`].map((name) => map[name]).find((entry) => entry !== undefined);
+    return typeof given === 'string' || given === false ? given : undefined;
+  };
   /** A file of a package, as a module id. */
-  const at = (folder: string, file: string): string | null => {
+  const at = (folder: string, file: string, replaced = false): string | null => {
     const root = path.join(libraries.dir, folder);
     for (const candidate of spellings(file.replace(/\/$/, ''))) {
       const full = inside(root, candidate);
-      if (isFile(full)) return `${LIB}${folder}/${path.relative(root, full).split(path.sep).join('/')}`;
+      if (!isFile(full)) continue;
+      const found = path.relative(root, full).split(path.sep).join('/');
+      const other = replaced ? undefined : instead(folder, `./${found}`) ?? instead(folder, found);
+      return other === false ? NOTHING : other !== undefined ? at(folder, other, true) : `${LIB}${folder}/${found}`;
     }
     return null;
   };
@@ -237,7 +249,10 @@ function bundle(task: Extract<CodeTask, { kind: 'bundle' }>): Bundle {
         const target = lookUp(about.imports ?? {}, wanted, conditions);
         return target === null ? null : target.startsWith('.') ? at(folder, target) : resolve(from, target, conditions);
       }
-      const [name, sub] = packageOf(wanted);
+      const other = instead(folder, wanted);
+      if (other === false) return NOTHING;
+      if (other?.startsWith('.')) return at(folder, other, true);
+      const [name, sub] = packageOf(other ?? wanted);
       const needed = name === about.name ? folder : libraries.packages[folder]?.deps[name] ?? libraries.listed[name];
       return needed ? fromPackage(needed, sub, conditions) : null;
     }
@@ -258,6 +273,10 @@ function bundle(task: Extract<CodeTask, { kind: 'bundle' }>): Bundle {
   const queue = [task.entry];
   for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
     if (modules[id]) continue;
+    if (id === NOTHING) {
+      modules[id] = { code: '{}', deps: {}, json: true };
+      continue;
+    }
     const library = id.startsWith(LIB);
     const text = library ? fs.readFileSync(path.join(libraries.dir, id.slice(LIB.length)), 'utf8') : files.get(id)!;
     if (/\.json$/i.test(id)) {
