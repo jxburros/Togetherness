@@ -315,7 +315,8 @@ describe('running code', () => {
   });
 
   inBrowser('survives a program that runs out of memory', async () => {
-    expect((await run({}, { code: 'const all = []; for (;;) all.push(new Array(1e6).fill(Math.random()))' })).error).toContain('memory');
+    // What it printed says how far it got, if this ever fails.
+    expect(await run({}, { code: 'const all = []; for (;;) { all.push(new Array(1e6).fill(Math.random())); if (all.length % 20 === 0) console.log(all.length, Math.round(performance.now())); }' })).toMatchObject({ error: expect.stringContaining('memory') });
   });
 });
 
