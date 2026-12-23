@@ -146,6 +146,8 @@ const OUTPUT_CHARS = { first: 8000, last: 4000 };
 /** What a program may use. Without this, it could take all of the computer's memory. */
 const RUN_MEMORY_MB = 1024;
 const CLOSE_MS = 3000;
+/** Between two looks at whether a program is still alive. */
+const WATCH_MS = 1000;
 const STEP_MS = 3000;
 /** Lets scripts and transitions finish after loading and after each step. */
 const SETTLE_MS = 350;
@@ -338,7 +340,8 @@ export class PageViewer {
         });
         // Told directly: the call into the page may not notice that the page is gone.
         const crashed = new Promise<never>((_resolve, reject) => { page.on('crash', () => reject(new CrashError('The program crashed.'))); });
-        const result = await Promise.race([page.evaluate<{ error: string | null; written?: string[] }>(runner), crashed]);
+        const watch = new AbortController();
+        const result = await Promise.race([page.evaluate<{ error: string | null; written?: string[] }>(runner), crashed, gone(browser, page, watch.signal)]).finally(() => watch.abort());
         // What was printed last may still be on its way.
         await pause(50);
         return done(result.error, result.written);
@@ -596,6 +599,35 @@ function lockOf(dir: string, packages: PyPackage[]): object {
     info,
     packages: Object.fromEntries(packages.map(({ name, version, file, sha256, imports, depends }) => [name, { name, version, file_name: file, sha256, imports, depends, install_dir: 'site', package_type: 'package', unvendored_tests: false }])),
   };
+}
+
+/**
+ * Fails once the page's process is dead. Chrome does not always tell: after a
+ * program ran out of memory, some computers never hear of it. A dead process is
+ * missing, or uses no processor time while the page does not answer; a program
+ * that is busy uses some, and one that is waiting lets the page answer.
+ */
+async function gone(browser: Browser, page: Page, signal: AbortSignal): Promise<never> {
+  const session = await browser.newBrowserCDPSession();
+  let still = 0;
+  let before = -1;
+  while (!signal.aborted) {
+    await pause(WATCH_MS);
+    const answered = await Promise.race([page.evaluate('1').then(() => true, () => false), pause(WATCH_MS).then(() => false)]);
+    if (signal.aborted) break;
+    if (answered) { still = 0; before = -1; continue; }
+    const found = await session.send('SystemInfo.getProcessInfo').catch(() => null);
+    // The browser is closing; whoever closed it knows why.
+    if (!found) break;
+    const { processInfo } = found;
+    const pages = processInfo.filter((process) => process.type === 'renderer');
+    const used = pages.reduce((sum, process) => sum + process.cpuTime, 0);
+    if (process.env.DEBUG) console.error('[watch]', JSON.stringify(processInfo));
+    still = !pages.length || used - before < 0.02 ? still + 1 : 0;
+    before = used;
+    if (still >= 2) throw new CrashError('The program crashed.');
+  }
+  return new Promise<never>(() => undefined);
 }
 
 async function perform(page: Page, step: Step): Promise<void> {
