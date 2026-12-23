@@ -287,6 +287,8 @@ Optional agents that remember the runs they were used in. The agent writes its o
 
 ## A sandbox for running code
 
+**Started in 0.13.0:** agents can run JavaScript and Python in the closed-off browser, with libraries the user fetches. See [Running code](README.md#running-code). What follows is for what a browser cannot do: a shell, Node.js projects, builds and servers.
+
 Let agents run what they build, on a spare computer that has been wiped and holds nothing else, with no internet access for a good while. Being able to test their own work is probably the biggest single jump in what they can take on.
 
 The models are called from the main computer, so the sandbox never needs internet access or API keys. It receives files, runs something and sends back the output.
@@ -320,7 +322,7 @@ It can be built and tried before any hardware is set up, against a virtual machi
 
 ### Things to plan for
 
-- **Missing packages.** Without internet access, `npm install` will not work. Preload common tools, and let agents ask the user for others.
+- **Missing packages.** Without internet access, `npm install` will not work. Preload common tools, and let agents ask the user for others. The library list in Settings is a start: the app fetches, and the sandbox stays offline.
 - **Runaway jobs.** Limit time, memory, disk space and output size.
 - **Seeing results.** Agents can already look at plain web pages. A project that needs a build or its own server would have to be opened from inside the sandbox.
 - **Leaving the sandbox.** It protects the user only while the code stays there. Running a finished project on the main computer is a separate decision.

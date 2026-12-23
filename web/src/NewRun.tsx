@@ -5,6 +5,7 @@ import { CAPABILITY_VIEWS, type CapabilityView } from './Capabilities';
 import { api, count, money, useAction, useLive } from './api';
 import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
 import type { GlobalBoardSummary } from './GlobalBoard';
+import type { LibrariesState } from './Libraries';
 import { Place, placeReady, type FoldersState } from './Folders';
 import type { ConnectionView } from './Providers';
 
@@ -37,6 +38,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const boards = useLive<GlobalBoardSummary[]>('/global-boards', ['global-boards']);
   const [diary, setDiary] = useState<boolean>(saved.diary === true);
   const [sharedSpace, setSharedSpace] = useState<boolean>(saved.sharedSpace === true);
+  const [runCode, setRunCode] = useState<boolean>(saved.runCode !== false);
+  const libraries = useLive<LibrariesState>('/libraries', ['libraries']);
   /** A board's id, '' for none, or 'new'. */
   const [board, setBoard] = useState<string>(typeof saved.board === 'string' ? saved.board : '');
   const [boardName, setBoardName] = useState('');
@@ -49,8 +52,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const defaultsAction = useAction();
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, place: wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, board: board === 'new' ? '' : board }));
-  }, [directive, selected, wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, board]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, place: wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, runCode, board: board === 'new' ? '' : board }));
+  }, [directive, selected, wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, runCode, board]);
 
   const known = new Set((agents.data ?? []).map((agent) => agent.id));
   const chosen = selected.filter((id) => known.has(id));
@@ -69,7 +72,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const placeholders = defaults ? { ...defaults, maxCalls: defaultCalls, maxMinutes: defaults.minutes } : {};
   // What the folded parts are set to, so that they need not be opened to check.
   const gets = [
-    sharedSpace ? 'A shared workspace' : 'No shared workspace',
+    runCode ? meta.data?.browser === null ? 'Can check code' : 'Can check and run code' : 'Cannot run code',
+    sharedSpace ? 'a shared workspace' : 'no shared workspace',
     diary ? 'a diary' : 'no diary',
     chosenBoard ? `global board: ${chosenBoard === 'new' ? 'a new one' : openBoards.find((candidate) => candidate.id === chosenBoard)?.name}` : 'no global board',
     reportCards ? 'report cards at the end' : 'no report cards',
@@ -97,6 +101,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       reportCards,
       diary,
       sharedSpace,
+      runCode,
       globalBoardId,
       ...filled(limits),
     });
@@ -134,6 +139,13 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
             </select>
             <span className="muted small">{CAPABILITY_VIEWS.find(([id]) => id === capabilityView)![2]}</span>
           </label>
+        </div>
+
+        <div className="run-choice">
+          <label className="check"><input type="checkbox" checked={runCode} onChange={(event) => setRunCode(event.target.checked)} /> Let agents check and run code</label>
+          <span className="muted small">{meta.data?.browser === null
+            ? 'Only checking works here: running needs Edge or Chrome, and neither was found on this computer.'
+            : <>Programs run in a hidden browser on a copy of the folder, without internet. They cannot change your files. {libraries.data ? (libraries.data.python.have ? 'JavaScript and Python are ready' : 'JavaScript is ready; Python is not fetched yet') : ''}{libraries.data ? <>, with {libraries.data.items.filter((item) => item.have).length} libraries to import. <a href="#/settings">Change that in Settings</a></> : null}.</>}</span>
         </div>
 
         <div className="run-choice">

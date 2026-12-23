@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api, useAction, useConnected, useLive } from './api';
 import { FolderSettings } from './Folders';
+import { LibrarySettings } from './Libraries';
 import { Updates, type UpdateStatus } from './Updates';
 
 interface AppInfo {
@@ -8,6 +9,7 @@ interface AppInfo {
   platform: string;
   background: boolean;
   canQuit: boolean;
+  browser: string | null;
 }
 
 /** Settings for the app as a whole. A provider's, an agent's and a run's own settings are on their pages. */
@@ -17,6 +19,7 @@ export function Settings({ updates, activeRuns }: { updates: UpdateStatus | null
     <>
       <h1>Settings</h1>
       <FolderSettings />
+      <LibrarySettings canRun={info ? info.browser !== null : true} />
       {info ? <Running info={info} activeRuns={activeRuns} /> : null}
       <Updates status={updates} runActive={activeRuns > 0} />
     </>

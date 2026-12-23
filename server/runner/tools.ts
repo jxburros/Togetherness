@@ -1,5 +1,6 @@
 import type { ToolCall, ToolSchema } from '@jxburros/ai-nugget';
 import { validateToolArgs, type ToolSpec } from '@jxburros/ai-nugget/agent';
+import type { RunLanguage, RunRequest } from '../code.js';
 import { MAX_GLOBAL_POST_CHARS, MAX_TITLE_CHARS } from '../global-board.js';
 import { SPACE_WORDS } from '../space.js';
 import { MAX_STEPS, SCREENS, SHEETS_AT_ONCE, type InspectRequest, type LookRequest, type Region, type Step, type Visit } from '../viewer.js';
@@ -7,9 +8,8 @@ import { MAX_STEPS, SCREENS, SHEETS_AT_ONCE, type InspectRequest, type LookReque
 /**
  * What every agent can do. toolsFor adds what a run has besides. The list a run
  * gets is closed: a call to any other name is refused. There is no shell,
- * network or settings tool, and no
- * provider-hosted tool is ever sent with a request, so agents cannot reach the
- * internet.
+ * network or settings tool, and no provider-hosted tool is ever sent with a
+ * request, so agents cannot reach the internet.
  *
  * The schemas stay within what every provider's function-calling accepts: no
  * union types and no additionalProperties.
@@ -236,6 +236,47 @@ export const INSPECT_TOOL: ToolSchema = {
   },
 };
 
+const NAMES: Record<RunLanguage, string> = { javascript: 'JavaScript', python: 'Python' };
+
+/** What code can use on this computer, by language. A language that is missing cannot be run. */
+export type Languages = Partial<Record<RunLanguage, string[]>>;
+
+/** Offered when the run lets agents run code. Like the others, these say what they do and not when to use them. */
+export function codeTools(languages: Languages): ToolSchema[] {
+  const known = Object.entries(languages) as Array<[RunLanguage, string[]]>;
+  const check: ToolSchema = {
+    name: 'check_code',
+    description: `Find mistakes in code without running it: how JavaScript, TypeScript, JSON${languages.python ? ' and Python' : ''} files are written, and in TypeScript also types.`,
+    parameters: { type: 'object', properties: { path: { type: 'string', description: 'Only this file or folder. Leave out for the whole working folder.' } } },
+  };
+  if (!known.length) return [check];
+  const libraries = known.map(([language, names]) => `${NAMES[language]}${language === 'python' ? ' (with its standard library)' : ''}: ${names.join(', ') || 'none'}.`).join(' ');
+  return [check, {
+    name: 'run_code',
+    description: `Run a program and get what it prints. It runs by itself in a browser on a copy of the working folder: no internet, no input, no Node.js, about a minute and 1 GB of memory at most. The files it makes are thrown away. JavaScript includes TypeScript and JSX. Libraries it can import: ${libraries} No others can be added.`,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'The file to run, relative to the working folder.' },
+        code: { type: 'string', description: 'Instead of path: the code to run, as if it were a file in the working folder.' },
+        language: { type: 'string', enum: known.map(([language]) => language), description: 'With code: what it is written in.' },
+        args: { type: 'array', items: { type: 'string' }, description: `Arguments for the program${languages.python ? ', in process.argv or sys.argv' : ', in process.argv'}.` },
+      },
+    },
+  }];
+}
+
+export function runRequest(args: Record<string, unknown>): Checked<RunRequest> {
+  if ((args.path === undefined) === (args.code === undefined)) return { ok: false, error: 'Pass either path or code.' };
+  const list = (Array.isArray(args.args) ? args.args : []).map(String);
+  if (args.path !== undefined) {
+    const path = String(args.path);
+    return { ok: true, request: { path, language: /\.py$/i.test(path.trim()) ? 'python' : 'javascript', args: list } };
+  }
+  if (args.language === undefined) return { ok: false, error: 'code needs a language.' };
+  return { ok: true, request: { code: String(args.code), language: args.language as RunLanguage, args: list } };
+}
+
 /**
  * Offered when the run has diaries. The descriptions of this and the global
  * board's tools say only how to call them. What else there is to know comes
@@ -330,12 +371,12 @@ export const SPACE_TOOL: ToolSchema = {
 };
 
 /** The tools of one run. They are fixed when it starts, because providers cache them. */
-export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean }): ToolSchema[] {
+export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean; code?: Languages | null }): ToolSchema[] {
   // With another place to write, posting is no longer the only way to tell anyone anything.
   const base = run.diary || run.globalBoard || run.space
     ? TOOL_SCHEMAS.map((tool) => (tool.name === 'post_message' ? { ...tool, description: "Publish a message on your team's message board, for teammates or Jeffrey." } : tool))
     : TOOL_SCHEMAS;
-  return [...base, ...(run.look ? [LOOK_TOOL, INSPECT_TOOL] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : [])];
+  return [...base, ...(run.look ? [LOOK_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : [])];
 }
 
 type Checked<T> = { ok: true; request: T } | { ok: false; error: string };
@@ -375,12 +416,10 @@ export function inspectRequest(args: Record<string, unknown>): Checked<InspectRe
   return { ok: true, request: { ...checked.request, styles, textFrom: Math.max(0, Number(args.text_from ?? 0)), ...(args.selector !== undefined ? { selector: String(args.selector) } : {}) } };
 }
 
-const SPECS = new Map<string, ToolSpec>([...TOOL_SCHEMAS, LOOK_TOOL, INSPECT_TOOL, DIARY_TOOL, ...GLOBAL_BOARD_TOOLS, SPACE_TOOL].map((schema) => [schema.name, { ...schema, execute: () => undefined }]));
-
 /** Shape-check a tool call before the runner acts on it. */
 export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHEMAS): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
-  const spec = offered.some((tool) => tool.name === call.name) ? SPECS.get(call.name) : undefined;
-  if (!spec) return { ok: false, error: `Unknown tool: ${call.name}. Available: ${offered.map((tool) => tool.name).join(', ')}.` };
+  const schema = offered.find((tool) => tool.name === call.name);
+  if (!schema) return { ok: false, error: `Unknown tool: ${call.name}. Available: ${offered.map((tool) => tool.name).join(', ')}.` };
   if (call.raw?.trim()) {
     try { JSON.parse(call.raw); } catch { return { ok: false, error: `Tool ${call.name} was called with malformed JSON arguments.` }; }
   }
@@ -397,11 +436,13 @@ export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHE
     }
     // Optional arguments some models fill in with nothing. (move_file's required `to` is then reported as missing.)
     for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to', 'open']) if (record[key] === null || record[key] === '') delete record[key];
-    if (call.name === 'search_files' && !record.path) delete record.path;
+    if (['search_files', 'check_code', 'run_code'].includes(call.name) && !record.path) delete record.path;
+    if (call.name === 'run_code') for (const key of ['code', 'language', 'args']) if (record[key] === null || record[key] === '') delete record[key];
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;
     if (record.base_revision === null) delete record.base_revision;
     normalized = record;
   }
+  const spec: ToolSpec = { ...schema, execute: () => undefined };
   const result = validateToolArgs(spec, { ...call, arguments: normalized });
   if (!result.ok) return { ok: false, error: result.message };
   return { ok: true, args: result.args as Record<string, unknown> };

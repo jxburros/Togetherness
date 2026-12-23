@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { Browser, BrowserContext, Page, Route } from 'playwright-core';
+import type { Bundle, CodeFile, Problem } from './code-worker.js';
+import type { PyPackage } from './libraries.js';
+import { CHECK_PYTHON, RUN_JAVASCRIPT, RUN_PYTHON } from './viewer-programs.js';
 import { BoundaryError, FileError, resolveInside } from './workspace.js';
 
 /**
@@ -17,6 +20,10 @@ import { BoundaryError, FileError, resolveInside } from './workspace.js';
  * the browser has no way out: its proxy and every host name fail to resolve,
  * which also covers what request interception does not see (web sockets,
  * WebRTC, preconnects) and this app's own port.
+ *
+ * Programs run in the same kind of browser: JavaScript as it is, and Python in
+ * Pyodide, which is Python built for browsers. They get a copy of the working
+ * folder, so nothing they do changes it.
  *
  * PDFs are opened in the same kind of browser, with pdf.js, because reading an
  * untrusted PDF is no safer than running an untrusted page.
@@ -116,8 +123,31 @@ export interface Look {
   height: number;
 }
 
+/** What came of a program. */
+export interface Ran {
+  /** Everything it printed, in order. */
+  output: string;
+  /** Why it did not finish, or null. */
+  error: string | null;
+  notes: string[];
+  /** Files it made or changed in its copy of the folder. Python only. */
+  written: string[];
+  ms: number;
+}
+
+interface PythonProgram { entry: string | null; code: string; args: string[]; files: string[] }
+
 /** All looks together, from starting the browser to the picture. */
 const LOOK_MS = Number(process.env.TOGETHERNESS_LOOK_MS ?? 30_000);
+/** A program, from starting the browser to its end. */
+const RUN_MS = Number(process.env.TOGETHERNESS_RUN_CODE_MS ?? 60_000);
+/** Of what a program prints, from its beginning and from its end. */
+const OUTPUT_CHARS = { first: 8000, last: 4000 };
+/** What a program may use. Without this, it could take all of the computer's memory. */
+const RUN_MEMORY_MB = 1024;
+const CLOSE_MS = 3000;
+/** A program that has not let the browser answer for this long is taken for dead. Only a single step of its own that takes longer, such as sorting many millions of numbers, could be wronged. */
+const SILENT_MS = Number(process.env.TOGETHERNESS_SILENT_MS ?? 8000);
 const STEP_MS = 3000;
 /** Lets scripts and transitions finish after loading and after each step. */
 const SETTLE_MS = 350;
@@ -177,7 +207,11 @@ class Notes {
   private lines: string[] = [];
   private counts = new Map<string, number>();
 
+  /** Kinds that mean nothing here. */
+  constructor(private ignored: string[] = []) {}
+
   add(kind: string, line: string): void {
+    if (this.ignored.includes(kind)) return;
     if (this.lines.includes(line)) return;
     const count = (this.counts.get(kind) ?? 0) + 1;
     this.counts.set(kind, count);
@@ -204,6 +238,37 @@ class ConsoleLines {
     return this.left ? [...this.lines, `(${this.left} more lines were left out)`] : this.lines;
   }
 }
+
+/** What a program printed. Of a long output, the beginning and the end are kept. */
+class Output {
+  private first = '';
+  private last = '';
+  private dropped = 0;
+
+  add(line: string): void {
+    let text = `${line}\n`;
+    const room = OUTPUT_CHARS.first - this.first.length;
+    if (room > 0) { this.first += text.slice(0, room); text = text.slice(room); }
+    this.last += text;
+    // Not at every line: cutting a string is not free.
+    if (this.last.length > OUTPUT_CHARS.last * 4) this.cut();
+  }
+
+  private cut(): void {
+    const over = this.last.length - OUTPUT_CHARS.last;
+    if (over > 0) { this.dropped += over; this.last = this.last.slice(over); }
+  }
+
+  all(): string {
+    this.cut();
+    return this.dropped ? `${this.first}\n(${this.dropped} characters left out)\n${this.last}` : this.first + this.last;
+  }
+}
+
+/** The time was up. */
+class LateError extends FileError {}
+/** The page went away by itself. */
+class CrashError extends FileError {}
 
 function pageFile(root: string, input: string): string {
   const page = resolveInside(root, input);
@@ -242,12 +307,73 @@ export class PageViewer {
     return this.withBrowser(signal, (browser) => readPdf(browser, data, from));
   }
 
-  private async withBrowser<T>(signal: AbortSignal, work: (browser: Browser) => Promise<T>): Promise<T> {
+  /** Runs a program that has been put together by code-worker.ts. */
+  async runJavaScript(root: string, bundle: Bundle, args: string[], signal: AbortSignal): Promise<Ran> {
+    return this.runProgram(root, signal, RUN_JAVASCRIPT, (name) => (name === 'job' ? { type: 'application/json', body: JSON.stringify({ ...bundle, args }) } : null));
+  }
+
+  /** Runs a Python program with the packages that have been fetched. `dir` holds Python itself and those packages. */
+  async runPython(root: string, python: { dir: string; packages: PyPackage[] }, program: PythonProgram, signal: AbortSignal): Promise<Ran> {
+    return this.runProgram(root, signal, RUN_PYTHON, pythonFiles(python.dir, { ...program, lock: lockOf(python.dir, python.packages) }));
+  }
+
+  /** Mistakes in how Python files are written. They are read, not run. */
+  async checkPython(dir: string, files: CodeFile[], signal: AbortSignal): Promise<Problem[]> {
+    return this.withBrowser(signal, async (browser) => {
+      const page = await this.programPage(browser, null, new Notes(), pythonFiles(dir, { files, lock: lockOf(dir, []) }));
+      return page.evaluate<Problem[]>(CHECK_PYTHON);
+    }, RUN_MS);
+  }
+
+  private async runProgram(root: string, signal: AbortSignal, runner: string, own: OwnFiles): Promise<Ran> {
+    const notes = new Notes(['disk', 'missing files']);
+    const output = new Output();
+    let started = Date.now();
+    const done = (error: string | null, written: string[] = []): Ran => ({ output: output.all(), error, notes: notes.all(), written, ms: Date.now() - started });
+    try {
+      return await this.withBrowser(signal, async (browser) => {
+        started = Date.now();
+        const page = await this.programPage(browser, root, notes, own);
+        page.on('console', (message) => {
+          // The browser's own remarks; blocked addresses are in the notes.
+          if (!/^Failed to load resource/.test(message.text())) output.add(message.text());
+        });
+        // Told directly: the call into the page may not notice that the page is gone.
+        const crashed = new Promise<never>((_resolve, reject) => { page.on('crash', () => reject(new CrashError('It ended abruptly.'))); });
+        const watch = new AbortController();
+        const result = await Promise.race([page.evaluate<{ error: string | null; written?: string[] }>(runner), crashed, gone(page, watch.signal)]).finally(() => watch.abort());
+        // What was printed last may still be on its way.
+        await pause(50);
+        return done(result.error, result.written);
+      }, RUN_MS, [`--js-flags=--max-old-space-size=${RUN_MEMORY_MB} --wasm-max-mem-pages=${RUN_MEMORY_MB * 16}`]);
+    } catch (error) {
+      if (error instanceof LateError) return done(`Stopped after ${Math.round(RUN_MS / 1000)} seconds: it was still running.`);
+      if (!signal.aborted && (error instanceof CrashError || (error instanceof FileError && /Target crashed/.test(error.message)))) return done(`${error instanceof CrashError ? error.message : 'It ended abruptly.'} The usual reason is running out of memory: about ${RUN_MEMORY_MB / 1024} GB is available.`);
+      throw error;
+    }
+  }
+
+  /** An empty page that can load the files the app gives it under /.app/, the working folder's if there is one, and nothing else. */
+  private async programPage(browser: Browser, root: string | null, notes: Notes, own: OwnFiles): Promise<Page> {
+    const context = await this.newContext(browser, SCREENS.desktop, root, notes);
+    await context.route(`${ORIGIN}/.app/**`, async (route) => {
+      const name = decodeURIComponent(new URL(route.request().url()).pathname).slice('/.app/'.length);
+      const file = name === 'page' ? { type: 'text/html', body: '<!doctype html><title>Program</title><body></body>' } : own(name);
+      await (file ? route.fulfill({ status: 200, contentType: file.type, body: file.body }) : route.fulfill({ status: 404, body: '' })).catch(() => undefined);
+    });
+    const page = await context.newPage();
+    page.on('dialog', (dialog) => { dialog.dismiss().catch(() => undefined); });
+    context.on('page', (other) => { if (other !== page) other.close().catch(() => undefined); });
+    await page.goto(`${ORIGIN}/.app/page`);
+    return page;
+  }
+
+  private async withBrowser<T>(signal: AbortSignal, work: (browser: Browser) => Promise<T>, most = LOOK_MS, more: string[] = []): Promise<T> {
     if (this.busy >= AT_ONCE) await new Promise<void>((resolve) => { this.queue.push(resolve); });
     else this.busy += 1;
     try {
       if (signal.aborted) throw new FileError('The run was stopped.');
-      return await this.launch(signal, work);
+      return await this.launch(signal, work, most, more);
     } finally {
       const next = this.queue.shift();
       if (next) next();
@@ -255,7 +381,7 @@ export class PageViewer {
     }
   }
 
-  private async launch<T>(signal: AbortSignal, use: (browser: Browser) => Promise<T>): Promise<T> {
+  private async launch<T>(signal: AbortSignal, use: (browser: Browser) => Promise<T>, most: number, more: string[]): Promise<T> {
     const { chromium } = await import('playwright-core');
     let browser: Browser;
     try {
@@ -269,7 +395,7 @@ export class PageViewer {
         timeout: LOOK_MS,
         args: [
           '--proxy-server=http://blocked.invalid:1', '--proxy-bypass-list=<-loopback>', '--host-resolver-rules=MAP * ~NOTFOUND',
-          '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--dns-prefetch-disable', '--no-pings',
+          '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--dns-prefetch-disable', '--no-pings', ...more,
         ],
       });
     } catch (error) {
@@ -280,7 +406,7 @@ export class PageViewer {
     signal.addEventListener('abort', close, { once: true });
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new FileError(`The page did not finish within ${Math.round(LOOK_MS / 1000)} seconds, so there is nothing to show. A script on it may be running without end.`)), LOOK_MS);
+      timer = setTimeout(() => reject(new LateError(`The page did not finish within ${Math.round(most / 1000)} seconds, so there is nothing to show. A script on it may be running without end.`)), most);
     });
     try {
       const work = use(browser);
@@ -294,13 +420,13 @@ export class PageViewer {
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', close);
-      await browser.close().catch(() => undefined);
+      // After a crash the browser can take long to go. It is made to, but nobody has to wait for that.
+      await Promise.race([browser.close().catch(() => undefined), pause(CLOSE_MS)]);
     }
   }
 
-  /** Opens the page and carries out the steps. */
-  private async open(browser: Browser, root: string, rel: string, request: Visit, notes: Notes, heard?: ConsoleLines): Promise<Page> {
-    const screen = SCREENS[request.screen];
+  /** A window onto the working folder, or onto nothing if that is null, and never onto a network. */
+  private async newContext(browser: Browser, screen: { width: number; height: number; mobile: boolean }, root: string | null, notes: Notes): Promise<BrowserContext> {
     const context = await browser.newContext({
       viewport: { width: screen.width, height: screen.height },
       isMobile: screen.mobile, hasTouch: screen.mobile,
@@ -309,11 +435,17 @@ export class PageViewer {
     context.setDefaultTimeout(STEP_MS);
     // WebRTC does not go through request interception. The browser's switches keep it off the network; this takes it away as well.
     await context.addInitScript('delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;');
-    await context.route('**/*', (route) => this.answer(route, root, notes));
+    await context.route('**/*', (route) => (root === null ? route.abort('blockedbyclient').catch(() => undefined) : this.answer(route, root, notes)));
     await context.routeWebSocket(/.*/, (socket) => {
       notes.add('blocked connections', `Not connected, because there is no network here: ${oneLine(socket.url(), 200)}`);
       void socket.close();
     });
+    return context;
+  }
+
+  /** Opens the page and carries out the steps. */
+  private async open(browser: Browser, root: string, rel: string, request: Visit, notes: Notes, heard?: ConsoleLines): Promise<Page> {
+    const context = await this.newContext(browser, SCREENS[request.screen], root, notes);
     const page = await context.newPage();
     this.listen(context, page, notes, heard);
 
@@ -446,6 +578,50 @@ export class PageViewer {
       other.close().catch(() => undefined);
     });
   }
+}
+
+/** The app's own files for a program's page, by the name they have under /.app/. */
+type OwnFiles = (name: string) => { type: string; body: string | Buffer } | null;
+
+function pythonFiles(dir: string, job: object): OwnFiles {
+  return (name) => {
+    if (name === 'job') return { type: 'application/json', body: JSON.stringify(job) };
+    const file = /^python\/([\w.+-]+)$/.exec(name)?.[1];
+    if (!file || !fs.existsSync(path.join(dir, file))) return null;
+    return { type: TYPES[path.extname(file).slice(1)] ?? 'application/octet-stream', body: fs.readFileSync(path.join(dir, file)) };
+  };
+}
+
+/** The list Pyodide loads packages by, with only those that are here. */
+function lockOf(dir: string, packages: PyPackage[]): object {
+  const { info } = JSON.parse(fs.readFileSync(path.join(dir, 'pyodide-lock.json'), 'utf8')) as { info: object };
+  return {
+    info,
+    packages: Object.fromEntries(packages.map(({ name, version, file, sha256, imports, depends }) => [name, { name, version, file_name: file, sha256, imports, depends, install_dir: 'site', package_type: 'package', unvendored_tests: false }])),
+  };
+}
+
+/**
+ * Fails once the page is dead. Chrome does not always say so in time: after a
+ * program runs out of memory, the system can take its time over the remains,
+ * which from outside look like a program that is busy. But a running program is
+ * interrupted for this question, whatever it is doing, and a dead one is not.
+ */
+async function gone(page: Page, signal: AbortSignal): Promise<never> {
+  const never = new Promise<never>(() => undefined);
+  try {
+    const session = await page.context().newCDPSession(page);
+    await session.send('Performance.enable');
+    while (!signal.aborted) {
+      const answered = await Promise.race([session.send('Performance.getMetrics').then(() => true), pause(SILENT_MS).then(() => false)]);
+      if (!answered && !signal.aborted) throw new CrashError('It stopped responding.');
+      await pause(500);
+    }
+  } catch (error) {
+    if (error instanceof CrashError) throw error;
+    // The page or the browser is closing; whoever closed it knows why.
+  }
+  return never;
 }
 
 async function perform(page: Page, step: Step): Promise<void> {

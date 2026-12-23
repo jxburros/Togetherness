@@ -196,6 +196,8 @@ Per connection you also set **Requests at once** (1 to 25) and the two dollar ca
 | `finish_turn` | Continue, wait, propose a handoff, or give a review verdict. |
 | `look_at_page` | See a web page from the folder, a part of it, or how it prints. Only offered when the computer has a browser; see below. |
 | `inspect_dom` | The same page in words: its console, its text, or facts about its elements. Offered together with `look_at_page`. |
+| `check_code` | Find mistakes in code without running it. Only on runs that let agents run code; see [Running code](#running-code). |
+| `run_code` | Run a program and get what it prints. Needs a browser as well. |
 
 Writes and deletions are committed one at a time. A stale revision returns a conflict and changes nothing; unless it is very long, the difference from that revision to the current one comes with it, so the agent can redo its edit without reading the file again. The first version of every file a run touches is kept, so it can be restored from **Files** after the run, including files the run deleted; restoring reports a conflict if the file was changed outside the run after the run last touched it.
 
@@ -222,6 +224,37 @@ Looking at a page runs the scripts agents wrote for it, so it is boxed in:
 - The page can load files from the working folder only, through the same checks as `read_file`, so `.env`, `.git` and links stay out of reach.
 - It has no network at all: not the internet, not your home network, and not this app.
 
+### Running code
+
+**Let agents check and run code**, under **What agents get** on New run, gives a team two more tools. It is on unless you turn it off. Their descriptions say what they do and what they can use, and nothing about when to use them.
+
+`check_code` reads code and never runs it. It finds mistakes in how JavaScript, TypeScript, JSON and Python files are written. In TypeScript it also checks types, with the options in the folder's `tsconfig.json`; in plain JavaScript it reports only names that are not defined, imports that lead nowhere and changed constants. Python needs a browser and has to be fetched first.
+
+`run_code` runs a file from the folder, or code that comes with the call, and gives back what it prints and why it failed. JavaScript, TypeScript and JSX work from the start; Python once you have fetched it. A program runs in the same closed-off browser as [web pages](#looking-at-pages):
+
+- **It has no network**, and cannot reach this app, your home network or your other files.
+- **It works on a copy.** JavaScript can only read the folder. Python can write to its copy, which is then thrown away; the agent is told which files those were.
+- **It is stopped after 60 seconds**, and has about 1 GB of memory. No limit is set on how much of the processor it uses in that time.
+- **It is a browser, not Node.js.** There is no shell, no `npm`, no `fs` and no server. Python is [Pyodide](https://pyodide.org), which is Python built for browsers.
+
+**What agents ran**, under **Files** on the run, shows each program with its output. The export has them too.
+
+This is the browser's own sandbox: the wall that keeps any web page away from your computer. It is a strong one, but keep your browser up to date, because it is only as good as its latest fixes.
+
+#### Libraries
+
+**Settings** has the list of libraries that programs can import. It starts with about 150 for JavaScript and 170 for Python: data, maths, science, charts, documents, text, dates, web pages, testing and more. **Fetch what is missing** downloads everything on it that is not here yet, and Python itself. The whole starting list takes a minute or more and about 850 MB of disk; take off what you do not want first if that is too much. Quitting halfway keeps most of what was fetched. Add a library by its name on npm or PyPI, then fetch again. **Get newer versions** fetches everything on the list anew.
+
+Agents cannot fetch anything or change the list. A run tells its agents what is there when it starts, so they hear of a new library on the next run.
+
+- **Only from npm, PyPI and Pyodide.** A library that needs something from any other address is refused.
+- **Nothing runs while fetching.** There are no install scripts, and libraries are only ever used inside the closed-off browser.
+- **Checksums.** Each download is compared with the one its registry publishes. Python itself is pinned in `catalog/libraries.json`, and pins the libraries built for it.
+- **No version less than a week old**, unless you name it. Most hijacked releases are withdrawn within days. Libraries built for Pyodide come in the version that belongs to it.
+- **Not everything works.** Python libraries must be written in Python alone or be built for Pyodide, and JavaScript ones must work in a browser. Those that draw, such as charts, can be used, but a program gives back only what it prints; [looking at a page](#looking-at-pages) is what gives pictures, and pages cannot use this list.
+
+`catalog/libraries.json` is the starting list. What you add or remove is kept apart from it, so an update of the app can add to the list without undoing your changes.
+
 ### PDFs, pictures, sound and video
 
 `read_media` opens files you put in the folder. The app goes by a file's content, not its name: PDF, PNG, JPEG, GIF, WebP, MP3, WAV, OGG, FLAC, M4A, MP4, MOV and WebM. Not every provider takes every format.
@@ -239,9 +272,9 @@ Agents cannot reach the internet, and this is enforced in four places:
 1. **The tool list is closed.** The tools above are all there is. A call to any other name (`web_search`, `fetch_url`, a shell) is refused and does nothing. File paths that look like URLs are rejected by the folder boundary.
 2. **Nothing is delegated to the provider.** Requests carry only those function definitions. The app never sends a provider-hosted tool (web search, web fetch, code execution, MCP servers), and the model library is configured to refuse a hosted MCP server even if one were added by mistake.
 3. **Models that browse by themselves are refused.** Model ids that look like search or browsing models (`…-search-…`, `sonar…`, `…:online`, `…-deep-research`) and Perplexity endpoints cannot be added to a connection or used in a run.
-4. **Nothing agents write is fetched.** Posts and handoffs are formatted as Markdown, but links and images in them are shown as text and raw HTML is dropped. The export does the same. Pages agents look at are opened [without a network](#looking-at-pages).
+4. **Nothing agents write is fetched.** Posts and handoffs are formatted as Markdown, but links and images in them are shown as text and raw HTML is dropped. The export does the same. Pages agents look at and programs they run have [no network](#looking-at-pages).
 
-The app itself contacts your providers, GitHub for [updates](#updates), and a rate catalog if you set one.
+The app itself contacts your providers, GitHub for [updates](#updates), a rate catalog if you set one, and npm, PyPI and jsDelivr (for Pyodide) when you fetch [libraries](#libraries).
 
 One thing the app cannot see: if a gateway account is itself configured to add web search to every request, that happens on the gateway's side. Use a direct provider connection, or check the gateway's defaults.
 
@@ -345,7 +378,7 @@ The app does not fetch account-level usage from providers; it only records what 
 
 ## Where things live
 
-App state is one SQLite file, outside any working folder:
+App state is one SQLite file, with fetched [libraries](#libraries) in a folder next to it, outside any working folder:
 
 - Windows: `%APPDATA%\Togetherness`
 - Linux: `~/.local/share/togetherness`
@@ -409,7 +442,7 @@ npm run smoke
 - What providers report about their models is read the way they document it, but has only been tested with made-up lists. No real model has been told its capabilities yet.
 - The Windows folder window is prepared but never shown in the automated tests.
 - Updating has only been tested automatically against a stand-in for GitHub.
-- Agents cannot run what they build, apart from looking at web pages, so their handoff checks are mostly read-throughs.
+- Running code has been tested with Chromium on Linux and scripted agents, and every library on the starting list has been fetched and imported there once, though not used further. It has not been tried with real models, nor by hand with Edge on Windows. Importing several large Python libraries at once can take 20 seconds or more of a program's 60.
 - PDFs, sound and video have been checked as far as what the app sends, against a stand-in, and not with a real model.
 - Looking at pages has been tested with Chromium on Linux and scripted agents, not yet with Edge on Windows outside automated tests, or with real models.
 
@@ -418,6 +451,7 @@ npm run smoke
 - Several runs can be active at once, rather than one.
 - A finished run can be continued with the same team.
 - Nine extra agent tools: `edit_file`, `delete_file`, `move_file`, `search_files`, `compare_versions`, `read_media`, `respond_to_post`, `look_at_page` and `inspect_dom`.
+- Agents can check and run code, with two more tools: `check_code` and `run_code`.
 - An optional shared workspace, with one more tool: `shared_workspace`.
 - Optional diaries and boards that outlive a run, with three more tools: `diary`, `read_global_board` and `post_to_global_board`.
 - Messages reach an agent during its turn, not only at the start of the next one.
