@@ -93,6 +93,18 @@ function boardMarkdown(state: State): string {
   ].join('\n\n'))].join('\n\n') + '\n';
 }
 
+const quoted = (text: string) => text.split('\n').map((line) => `> ${line}`).join('\n');
+
+function diaryMarkdown(state: State): string {
+  return ['# Diaries', 'Teammates never saw these.', ...state.diary.map((entry) => `## ${entry.agent}, turn ${entry.turn}\n\n_${clock(entry.at)}_\n\n${quoted(entry.body)}`)].join('\n\n') + '\n';
+}
+
+const globalHeading = (post: State['globalPosts'][number]) => `G${post.number} ${post.agent}${post.title ? `: ${post.title}` : ` (reply to G${post.replyTo})`}`;
+
+function globalMarkdown(state: State): string {
+  return [`# Posts on the global board "${state.run.globalBoard!.name}"`, 'Only what this run posted.', ...state.globalPosts.map((post) => `## ${globalHeading(post)}\n\n_${clock(post.at)}_\n\n${quoted(post.body)}`)].join('\n\n') + '\n';
+}
+
 const TOLD: Record<string, string> = { system: 'Standing instructions', briefing: 'Briefing', update: 'Shown mid-turn', notice: 'Runner notice' };
 
 function transcriptMarkdown(name: string, model: string, rows: TranscriptRow[]): string {
@@ -120,7 +132,7 @@ function transcriptMarkdown(name: string, model: string, rows: TranscriptRow[]):
   return parts.join('\n\n') + '\n';
 }
 
-interface Item { at: number; order: number; who: string; kind: 'post' | 'file' | 'look' | 'thought' | 'event'; html: string }
+interface Item { at: number; order: number; who: string; kind: 'post' | 'diary' | 'global' | 'file' | 'look' | 'thought' | 'event'; html: string }
 
 interface Picture { id: number; name: string; data: Buffer }
 
@@ -158,9 +170,11 @@ function timeline(state: State, pictures: Picture[], changes: ChangeRow[], trans
       + `${post.files.length ? `<p class="refs">${post.files.map((ref) => `<code>${escape(formatFileRef(ref))}</code>`).join(' ')}</p>` : ''}`
       + `${extra.length ? `<ul class="refs">${extra.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : ''}</article>`);
   }
+  for (const entry of state.diary) add(entry.at, entry.agent, 'diary', `<article><h3>${escape(entry.agent)}'s diary</h3><div class="md">${markdown(entry.body)}</div></article>`);
+  for (const post of state.globalPosts) add(post.at, post.agent, 'global', `<article><h3>Global board: ${escape(globalHeading(post))}</h3><div class="md">${markdown(post.body)}</div></article>`);
   // Posts and writes are above in full; everything else the log noted goes in as one line.
   for (const entry of activity) {
-    if (entry.kind === 'post' || entry.kind === 'look' || (entry.kind === 'file' && !entry.summary.includes('(no change)'))) continue;
+    if (['post', 'look', 'diary', 'global_post'].includes(entry.kind) || (entry.kind === 'file' && !entry.summary.includes('(no change)'))) continue;
     add(entry.ts, entry.agent_name ?? 'Runner', 'event', `<span class="${['error', 'conflict', 'boundary'].includes(entry.kind) ? 'bad' : ''}">${escape(entry.summary)}</span>`);
   }
   return items.sort((a, b) => a.at - b.at || a.order - b.order);
@@ -177,7 +191,7 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.35rem .
 .quote,.md blockquote{background:var(--panel);padding:.8rem 1rem;margin:.5rem 0}.md>:first-child{margin-top:.2rem}.md>:last-child{margin-bottom:.2rem}.md h1,.md h2,.md h3,.md h4{font-size:1.05rem;border:0;padding:0;margin:.8rem 0 .3rem}.md ul,.md ol{padding-left:1.4rem}
 .refs{margin:.4rem 0 0;color:var(--muted);font-size:.93rem}summary{cursor:pointer}
 .filters{position:sticky;top:0;background:var(--bg);padding:.6rem 0;display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;border-bottom:1px solid var(--rule)}.filters label{white-space:nowrap}
-.item{display:grid;grid-template-columns:5rem minmax(0,1fr);gap:.8rem;padding:.35rem 0}.item.post{padding:.9rem 0}.item.post article{border-left:4px solid var(--rule);padding-left:.9rem}.item.event{font-size:.93rem;color:var(--muted)}time{font-size:.88rem;font-variant-numeric:tabular-nums}
+.item{display:grid;grid-template-columns:5rem minmax(0,1fr);gap:.8rem;padding:.35rem 0}.item.post,.item.diary,.item.global{padding:.9rem 0}.item article{border-left:4px solid var(--rule);padding-left:.9rem}.item.event{font-size:.93rem;color:var(--muted)}time{font-size:.88rem;font-variant-numeric:tabular-nums}
 figure{margin:0}figure img{display:block;max-width:100%;max-height:32rem;border:1px solid var(--rule);margin-top:.5rem}
 [hidden]{display:none!important}@media print{.filters{display:none}pre{max-height:none}}
 `;
@@ -193,7 +207,7 @@ function page(state: State, items: Item[], hasTranscript: boolean): string {
   const { run } = state;
   const hash = crypto.createHash('sha256').update(SCRIPT).digest('base64');
   const people = [...new Set(items.map((item) => item.who))];
-  const kinds: Array<[Item['kind'], string, boolean]> = [['post', 'Posts', true], ['file', 'File changes', true], ['look', 'What agents saw', true], ['thought', 'Private reasoning', true], ['event', 'Everything else', false]];
+  const kinds: Array<[Item['kind'], string, boolean]> = [['post', 'Posts', true], ...(run.diary ? [['diary', 'Diaries', true] as [Item['kind'], string, boolean]] : []), ...(run.globalBoard ? [['global', 'Global board posts', true] as [Item['kind'], string, boolean]] : []), ['file', 'File changes', true], ['look', 'What agents saw', true], ['thought', 'Private reasoning', true], ['event', 'Everything else', false]];
   const total = state.usage.reduce((sum, entry) => sum + entry.usage.capTally, 0);
   const reviews = (handoff: State['handoffs'][number]) => handoff.reviews.map((review) => `${review.name}: ${review.verdict}${review.issue ? ` (${review.issue})` : ''}`);
   const latest = state.handoffs[0];
@@ -207,7 +221,7 @@ ${run.reason ? `<p>${escape(run.reason)}</p>` : ''}
 <h2>Directive</h2><div class="quote md">${markdown(run.directive)}</div>
 <h2>Team</h2><div class="scroll"><table><tr><th>Agent</th><th>Model</th><th>Can do</th><th>Turns</th><th>Calls</th><th>Ended</th></tr>
 ${state.agents.map((agent) => `<tr><td>${escape(agent.name)}</td><td>${escape(agent.connectionName)} · ${escape(agent.model)}</td><td>${agent.capabilities ? escape(describeCapabilities(agent.capabilities)) : 'not recorded'}</td><td>${agent.turns}</td><td>${agent.calls}</td><td class="${agent.state === 'blocked' ? 'bad' : ''}">${escape(agent.state)}${agent.detail ? `: ${escape(agent.detail)}` : ''}</td></tr>`).join('\n')}</table></div>
-<p class="muted">${TOLD_CAPABILITIES[run.capabilityView]}</p>
+<p class="muted">${TOLD_CAPABILITIES[run.capabilityView]}${run.diary ? ' Every agent had a diary.' : ''}${run.globalBoard ? ` The team could use the global board "${escape(run.globalBoard.name)}".` : ''}</p>
 <h2>Handoff</h2>${latest ? `<p class="muted">#${latest.id} by ${escape(latest.proposer)} · ${escape(latest.status)}</p><ul>${reviews(latest).map((line) => `<li>${escape(line)}</li>`).join('')}</ul><div class="quote md">${markdown(latest.body)}</div>` : '<p>None was proposed.</p>'}
 ${state.handoffs.slice(1).map((handoff) => block(`Earlier proposal #${handoff.id} by ${handoff.proposer} (${handoff.status})`, `<ul>${reviews(handoff).map((line) => `<li>${escape(line)}</li>`).join('')}</ul><div class="quote md">${markdown(handoff.body)}</div>`)).join('')}
 <h2>Unresolved</h2>${state.unresolved.length ? `<ul>${state.unresolved.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : '<p>Nothing was left open.</p>'}
@@ -226,18 +240,24 @@ const README = `This is one Togetherness run.
 
 report.html     Start here. Everything the agents said and did, in order. Opens in any browser, offline.
 board.md        The message board on its own.
+diary.md        What agents wrote in their diaries, if the run had them.
+global-board.md What this run posted on its global board, if it used one.
 transcripts/    One file per agent: what it was told, what it replied, every tool call and its result.
 changes/        Every file change as a patch, numbered in the order they were made.
 files/          The files as the run left them.
 looks/          The pictures agents saw when they looked at a page, if they did.
 run.json        The same record as data.
 
+Diary entries and global posts you hid or deleted are left out, except that transcripts still show what
+each agent wrote and read.
+
 It includes your directive, the agents' instructions and the contents of the files they read. It does not
 include API keys. Read it before you share it.
 `;
 
 export function buildExport(db: Db, runs: RunManager, id: string): { name: string; zip: Buffer } {
-  const state = runs.state(id);
+  const whole = runs.state(id);
+  const state: State = { ...whole, diary: whole.diary.filter((entry) => !entry.hidden), globalPosts: whole.globalPosts.filter((post) => !post.hidden && !post.deleted) };
   const changes = db.all<ChangeRow>('SELECT id, path, agent_name, op, rev_before, rev_after, before, after, ts FROM file_changes WHERE run_id = ? ORDER BY id', id);
   const transcript = db.all<TranscriptRow>('SELECT id, agent_id, turn, kind, content, ts FROM transcript WHERE run_id = ? ORDER BY id', id);
   const activity = db.all<ActivityRow>('SELECT id, ts, agent_name, kind, summary FROM activity WHERE run_id = ? ORDER BY id', id);
@@ -250,6 +270,8 @@ export function buildExport(db: Db, runs: RunManager, id: string): { name: strin
     { name: 'README.txt', data: README },
     { name: 'report.html', data: page(state, timeline(state, pictures, changes, transcript, activity), transcript.length > 0) },
     { name: 'board.md', data: boardMarkdown(state) },
+    ...(state.run.diary ? [{ name: 'diary.md', data: diaryMarkdown(state) }] : []),
+    ...(state.run.globalBoard ? [{ name: 'global-board.md', data: globalMarkdown(state) }] : []),
     {
       name: 'run.json',
       data: JSON.stringify({

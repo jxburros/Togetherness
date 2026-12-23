@@ -30,6 +30,7 @@ export interface PromptRun {
  * to organize the work.
  */
 export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
+  const has = (name: string) => run.tools.some((tool) => tool.name === name);
   const lines = [
     `You are ${agent.name}, an AI agent${run.teamSize > 1 ? ' on a team' : ''}. Jeffrey started the run and can read the board and post to it, but may not be watching.`,
     '',
@@ -37,9 +38,10 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     run.directive.trim(),
     '',
     '## How the workspace works',
-    '- The message board and the working folder are the only things you share with your teammates. Nobody on the team sees your plain-text replies or your reasoning.',
+    // Diaries and global boards are never mentioned here: agents find them among their tools. The line only has to stay true.
+    `- ${has('read_global_board') ? 'You share the message board and the working folder with your teammates.' : 'The message board and the working folder are the only things you share with your teammates.'} Nobody on the team sees your plain-text replies or your reasoning.`,
     "- You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.",
-    run.tools.some((tool) => tool.name === 'look_at_page')
+    has('look_at_page')
       ? '- You cannot run code or reach the internet. You can look at web pages in the working folder with look_at_page.'
       : '- You cannot run code, open a browser or reach the internet.',
     '- A post wakes the agents it mentions. A reply that mentions no teammate wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes wake nobody; you are told what teammates changed when you next act.',
