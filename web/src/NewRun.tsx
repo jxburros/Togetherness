@@ -61,7 +61,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     setSelected(next);
   };
   const defaults = meta.data?.defaults;
-  const defaultCalls = defaults ? defaults.callsPerAgent * Math.max(1, chosen.length) : 0;
+  const defaultCalls = defaults?.calls ?? 0;
   const byId = new Map((connections.data ?? []).map((connection) => [connection.id, connection]));
   const usedConnections = [...new Set((agents.data ?? []).filter((agent) => chosen.includes(agent.id)).map((agent) => agent.connectionId))]
     .map((id) => byId.get(id)).filter((connection): connection is ConnectionView => !!connection);

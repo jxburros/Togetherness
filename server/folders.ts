@@ -36,6 +36,8 @@ export interface Leftover {
 export interface ClearPlan {
   lost: Leftover[];
   lostCount: number;
+  /** Everything in the folder, in bytes. */
+  bytes: number;
   /** Files that are safe: the records have them as they are. */
   kept: number;
   /** Stands for exactly these leftovers, so that a file that turns up later is not deleted unseen. */
@@ -204,12 +206,18 @@ export class Folders {
     return this.realHome();
   }
 
+  /** The folder itself is there, and not a link in its place. */
+  isThere(folder: string): boolean {
+    return fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  }
+
   /** What would be lost if this run's folder were deleted now. */
   plan(runId: string, folder: string): ClearPlan {
     const written = new Map(this.db.all<{ path: string; last_hash: string | null }>('SELECT path, last_hash FROM file_originals WHERE run_id = ?', runId).map((row) => [row.path, row.last_hash]));
     const lost: Leftover[] = [];
     const seal = crypto.createHash('sha256');
     let kept = 0;
+    let bytes = 0;
     const walk = (dir: string, prefix: string): void => {
       let entries: fs.Dirent[];
       try {
@@ -226,6 +234,7 @@ export class Folders {
           walk(full, rel);
           continue;
         }
+        bytes += stat.size;
         const last = written.get(rel);
         if (last && stat.isFile() && revisionOf(fs.readFileSync(full)) === last) {
           kept += 1;
@@ -235,8 +244,8 @@ export class Folders {
         seal.update(`${rel}\0${stat.size}\0${stat.mtimeMs}\0`);
       }
     };
-    if (isDirectory(folder)) walk(folder, '');
-    return { lost: lost.slice(0, MAX_NAMED), lostCount: lost.length, kept, token: seal.digest('hex') };
+    if (this.isThere(folder)) walk(folder, '');
+    return { lost: lost.slice(0, MAX_NAMED), lostCount: lost.length, bytes, kept, token: seal.digest('hex') };
   }
 
   /** Why this run's folder may not be deleted, if it may not. */
@@ -258,7 +267,9 @@ export class Folders {
     try {
       stat = fs.lstatSync(folder);
     } catch (error) {
-      if (code(error) === 'ENOENT') return;
+      // Deleted by hand already. Without the folder around it, its drive may just not be connected.
+      if (code(error) === 'ENOENT' && isDirectory(path.dirname(folder))) return;
+      if (code(error) === 'ENOENT') throw new InputError(`${path.dirname(folder)} cannot be found, so the folder in it was left alone.`);
       throw new InputError(`The folder could not be checked: ${code(error)}.`);
     }
     if (!stat.isDirectory() || !samePath(this.check(folder), folder)) throw new InputError('Something else is at the folder\'s path now, so nothing was deleted.');

@@ -13,6 +13,7 @@ import { archiveBoard, boardState, createBoard, deleteGlobalPost, hideGlobalPost
 import { nextLook, prunePictures, readPicture, savePicture } from './pictures.js';
 import { ensureDataDir, resolveDataDir } from './paths.js';
 import { InputError, presets, Providers } from './providers.js';
+import { openCommand, openFolder } from './open-folder.js';
 import { applyCatalogRates, priceCandidates } from './rates.js';
 import { buildExport } from './export.js';
 import { RunManager } from './runner/manager.js';
@@ -36,6 +37,8 @@ export interface AppOptions {
   browser?: string | null;
   /** Opens the system's folder window; tests bring their own. */
   folderDialog?: FolderDialog;
+  /** Shows a folder in the file manager; tests bring their own. */
+  openFolder?: (folder: string) => Promise<void>;
   /** It runs without a window of its own. */
   background?: boolean;
 }
@@ -138,6 +141,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     platform: process.platform,
     browser: viewer?.name ?? null,
     background: options.background ?? false,
+    canOpenFolders: options.openFolder !== undefined || openCommand('') !== null,
     canQuit: options.quit !== undefined,
   })));
   api.post('/quit', wrap((req) => {
@@ -324,14 +328,21 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
 
   // ---- where runs work ----
-  api.get('/folders', wrap(() => runs.folders.state()));
+  // Only folders the app already knows can be opened, so these take no path.
+  const open = options.openFolder ?? ((folder: string) => openFolder(folder));
+  api.get('/folders', wrap(() => ({ ...runs.folders.state(), leftovers: runs.leftoverCount() })));
+  api.get('/folders/leftovers', wrap(() => runs.leftovers()));
+  api.post('/folders/leftovers/clear', wrap((req) => ({ results: runs.clearMany(req.body?.runs) })));
+  api.post('/folders/home/open', wrap(() => open(runs.folders.home() ?? '')));
+  api.post('/folders/:id/open', wrap((req) => open(runs.folders.pathOf(param(req, 'id')))));
+  api.post('/runs/:id/open', wrap((req) => open(runs.folderOf(param(req, 'id')))));
   api.put('/folders/home', wrap((req) => runs.folders.setHome(req.body?.path)));
   api.post('/folders', wrap((req) => ({ id: runs.folders.add(req.body ?? {}) })));
   api.patch('/folders/:id', wrap((req) => runs.folders.change(param(req, 'id'), req.body ?? {})));
   api.delete('/folders/:id', wrap((req) => runs.folders.remove(param(req, 'id'))));
 
   // ---- runs ----
-  api.get('/runs', wrap(() => ({ runs: runs.list(), activeRunIds: runs.activeRuns().map((run) => run.id) })));
+  api.get('/runs', wrap((req) => ({ runs: runs.list(Math.max(1, Math.floor(Number(req.query.limit)) || 100)), total: runs.count(), activeRunIds: runs.activeRuns().map((run) => run.id) })));
   api.post('/runs', wrap((req) => {
     if (updater.installing) throw new InputError('The app is updating and will restart in a moment. Start the run after that.');
     return { id: runs.create(req.body ?? {}) };

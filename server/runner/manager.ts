@@ -21,7 +21,7 @@ import { RunController, type AgentSeed } from './run.js';
 const MAX_TITLE_CHARS = 80;
 
 /** Most patches a run's quilt is drawn with. */
-const MAX_PATCHES = 480;
+const MAX_PATCHES = 528;
 
 export { FACTORY_DEFAULTS };
 export type { RunDefaults };
@@ -58,7 +58,7 @@ interface RunRow {
 
 /** The limits a stored run had, for runs that are no longer live. */
 function storedLimits(row: RunRow): Limits {
-  const { callsPerAgent: _calls, minutes: _minutes, turnSteps: _steps, ...options } = FACTORY_DEFAULTS;
+  const { calls: _calls, minutes: _minutes, turnSteps: _steps, ...options } = FACTORY_DEFAULTS;
   return { ...options, ...parseJson<Partial<RunOptions>>(row.options, {}), maxCalls: row.max_calls, maxMinutes: row.max_minutes, turnSteps: row.turn_steps };
 }
 
@@ -213,8 +213,8 @@ export class RunManager {
       postingOrder = order;
     }
 
-    // Anything not given falls back to the saved defaults; calls scale with the team size.
-    const limits = mergeLimits(limitsFromDefaults(this.defaults(), seeds.length), input);
+    // Anything not given falls back to the saved defaults.
+    const limits = mergeLimits(limitsFromDefaults(this.defaults()), input);
     const { maxCalls, maxMinutes, turnSteps, ...options } = limits;
 
     const id = newId('run');
@@ -284,7 +284,7 @@ export class RunManager {
     const gone = seeds.find((seed) => seed.earlier!.absent && asked.includes(seed.name));
     if (gone) throw new InputError(gone.earlier!.absent!);
 
-    const more = mergeLimits(limitsFromDefaults(this.defaults(), seeds.length), { maxCalls: input.maxCalls, maxMinutes: input.maxMinutes });
+    const more = mergeLimits(limitsFromDefaults(this.defaults()), { maxCalls: input.maxCalls, maxMinutes: input.maxMinutes });
     const limits = { ...storedLimits(row), maxCalls: row.calls_used + more.maxCalls, maxMinutes: Math.ceil(row.active_ms / 60_000) + more.maxMinutes };
     const handoff = row.outcome === 'handoff' ? this.db.get<{ id: number }>("SELECT id FROM handoffs WHERE run_id = ? AND status = 'accepted' ORDER BY id DESC LIMIT 1", id) : undefined;
     // A cleared folder is made again from the run's records, under a new name if its old one is taken.
@@ -309,8 +309,13 @@ export class RunManager {
     this.hub.emit(`run:${id}`);
   }
 
-  list() {
-    return this.db.all<RunRow>('SELECT * FROM runs ORDER BY started_at DESC LIMIT 100').map((row) => ({
+  count(): number {
+    return this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runs')!.n;
+  }
+
+  /** The newest runs, and any older one whose team is back at work. */
+  list(limit = 100) {
+    return this.db.all<RunRow>("SELECT * FROM runs WHERE status != 'ended' OR id IN (SELECT id FROM runs ORDER BY started_at DESC LIMIT ?) ORDER BY started_at DESC", limit).map((row) => ({
       id: row.id,
       directive: row.directive,
       folder: row.folder,
@@ -517,6 +522,51 @@ export class RunManager {
     if (row.cleared_at !== null) throw new InputError('This run\'s folder has already been cleared.');
     if (this.activeRuns().some((run) => isInside(row.folder, run.folder) || isInside(run.folder, row.folder))) throw new InputError('Another run is working in this folder. Wait until it has ended.');
     return row;
+  }
+
+  /** Where the run's folder is now, to open it. */
+  folderOf(id: string): string {
+    const row = this.row(id);
+    if (row.cleared_at !== null) throw new InputError('This run\'s folder was cleared.');
+    return row.folder;
+  }
+
+  /** Folders made for runs that have ended, which nobody has decided on yet, oldest first. */
+  private leftoverRows(): RunRow[] {
+    return this.db.all<RunRow>("SELECT * FROM runs WHERE own_folder = 1 AND cleared_at IS NULL AND status = 'ended' ORDER BY started_at")
+      .filter((row) => this.place(row).canClear && this.folders.isThere(row.folder));
+  }
+
+  leftoverCount(): number {
+    return this.leftoverRows().length;
+  }
+
+  /** The same folders with what is in them. This reads every file, so it is only done when asked for. */
+  leftovers() {
+    return this.leftoverRows().map((row) => {
+      const about = { id: row.id, number: row.number, title: row.title, folder: row.folder, endedAt: row.ended_at };
+      try {
+        return { ...about, plan: this.clearPlan(row.id), problem: null };
+      } catch (error) {
+        if (!(error instanceof InputError)) throw error;
+        return { ...about, plan: null, problem: error.message };
+      }
+    });
+  }
+
+  /** Clear several folders. One that cannot be cleared does not stop the rest. */
+  clearMany(input: unknown): Array<{ id: string; error: string | null }> {
+    const wanted = Array.isArray(input) ? input as Array<{ id?: unknown; token?: unknown } | null> : [];
+    return wanted.map((entry) => {
+      const id = String(entry?.id);
+      try {
+        this.clear(id, entry?.token);
+        return { id, error: null };
+      } catch (error) {
+        if (!(error instanceof InputError)) throw error;
+        return { id, error: error.message };
+      }
+    });
   }
 
   designate(id: string, input: { name?: unknown; note?: unknown }): void {

@@ -120,7 +120,7 @@ const MAC_SCRIPT = `on run argv
   end try
 end run`;
 
-function onPath(name: string, env: NodeJS.ProcessEnv): string | null {
+export function onPath(name: string, env: NodeJS.ProcessEnv): string | null {
   for (const dir of (env.PATH ?? '').split(':')) if (path.isAbsolute(dir) && fs.existsSync(path.join(dir, name))) return path.join(dir, name);
   return null;
 }

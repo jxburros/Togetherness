@@ -1,8 +1,11 @@
-import { clock, count, dateTime } from './api';
+import { useRef, useState } from 'react';
+import { clock, count, dateTime, useLive } from './api';
 import { AgentIcon, type Look } from './Blocks';
 
 export interface RunList {
   runs: Array<{ id: string; number: number; title: string | null; directive: string; folder: string; status: string; outcome: string | null; startedAt: number; agents: Array<Look & { id: string; name: string }> }>;
+  /** How many there are, listed or not. */
+  total: number;
   activeRunIds: string[];
 }
 
@@ -18,8 +21,16 @@ export function RunStatus({ status, outcome }: { status: string; outcome: string
 /** Minutes once there are any; seconds only for the shortest runs. */
 export const duration = (ms: number) => (ms >= 60_000 ? count(Math.round(ms / 60_000), 'minute') : count(Number(clock(ms).split(':')[1]), 'second'));
 
-/** Every run, newest first. */
-export function Runs({ runs }: { runs: RunList | null }) {
+const PAGE = 100;
+
+/** Every run, newest first, a hundred at a time. `newest` is the list the app keeps anyway. */
+export function Runs({ runs: newest }: { runs: RunList | null }) {
+  const [limit, setLimit] = useState(PAGE);
+  const more = useLive<RunList>(limit > PAGE ? `/runs?limit=${limit}` : null, ['runs']);
+  // What is on the page stays while a longer list loads.
+  const last = useRef<RunList | null>(null);
+  if (more.data) last.current = more.data;
+  const runs = more.data ?? last.current ?? newest;
   if (!runs) return <p className="muted">Loading…</p>;
   if (runs.runs.length === 0) return <div className="empty">No runs yet. Set up a provider and agents, then press New run.</div>;
   return (
@@ -38,6 +49,13 @@ export function Runs({ runs }: { runs: RunList | null }) {
           </li>
         ))}
       </ul>
+      {runs.runs.length < runs.total ? (
+        <div className="row wrap">
+          <button className="btn" disabled={limit > PAGE && !more.data && !more.error} onClick={() => setLimit(limit + PAGE)}>Show {Math.min(PAGE, runs.total - runs.runs.length)} more</button>
+          <span className="muted">{runs.runs.length} of {runs.total} runs</span>
+        </div>
+      ) : null}
+      {more.error ? <p className="error">{more.error}</p> : null}
     </section>
   );
 }

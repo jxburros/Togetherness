@@ -77,7 +77,7 @@ describe('agent pictures', () => {
     expect(state.agents.map((entry: any) => [entry.look, entry.picture])).toEqual([[0, first], [1, null], [2, null]]);
     expect(stored()).toBe(1);
 
-    expect(done.quilt).toMatchObject({ unit: 1, size: 120 });
+    expect(done.quilt).toMatchObject({ unit: 1, size: 500 });
     expect(done.quilt.patches).toHaveLength(done.run.callsUsed);
     for (const entry of done.agents) {
       expect(done.quilt.patches.filter((patch: any) => patch.agentId === entry.id)).toHaveLength(entry.calls);

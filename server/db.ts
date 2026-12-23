@@ -429,6 +429,16 @@ export class Db {
       this.raw.exec("UPDATE models SET max_output_tokens = 50000 WHERE max_output_tokens = 16000 AND connection_id IN (SELECT id FROM connections WHERE kind = 'managed')");
       this.raw.exec('PRAGMA user_version = 1');
     }
+    // Once only: saved defaults hold every value, so those nobody changed would keep the old ones alive.
+    if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 2) {
+      const saved = this.getSetting<Record<string, unknown> | null>('runDefaults', null);
+      if (saved) {
+        const { callsPerAgent: _perAgent, ...kept } = saved;
+        if (kept.turnSteps === 8) delete kept.turnSteps;
+        this.setSetting('runDefaults', kept);
+      }
+      this.raw.exec('PRAGMA user_version = 2');
+    }
   }
 
   run(sql: string, ...params: SQLInputValue[]): { changes: number; lastInsertRowid: number } {

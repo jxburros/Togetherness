@@ -15,7 +15,7 @@ export interface LimitValues {
 }
 
 export interface DefaultValues extends Omit<LimitValues, 'maxCalls' | 'maxMinutes'> {
-  callsPerAgent: number;
+  calls: number;
   minutes: number;
 }
 
@@ -27,7 +27,7 @@ interface Field {
 
 const FIELDS: Record<string, Field> = {
   maxCalls: { label: 'Model calls', hint: 'Every request counts, including local calls and retries.' },
-  callsPerAgent: { label: 'Model calls per agent', hint: 'A new run starts with this many calls for each selected agent.' },
+  calls: { label: 'Model calls', hint: 'For the whole run, however many agents are on it.' },
   maxMinutes: { label: 'Minutes', hint: 'Active time; the clock stops while paused.', step: 'any' },
   minutes: { label: 'Minutes', hint: 'Active time; the clock stops while paused.', step: 'any' },
   turnSteps: { label: 'Calls per turn', hint: 'Most model calls one agent makes before another turn is scheduled.' },
@@ -42,7 +42,7 @@ const FIELDS: Record<string, Field> = {
 };
 
 export const RUN_LIMIT_KEYS = ['maxCalls', 'maxMinutes', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries'] as const;
-export const DEFAULT_KEYS = ['callsPerAgent', 'minutes', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries'] as const;
+export const DEFAULT_KEYS = ['calls', 'minutes', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries'] as const;
 
 /** Number inputs for a set of limits. Empty means "leave as it is" and shows the current value as a placeholder. */
 export function LimitFields({ keys, values, placeholders, onChange }: {

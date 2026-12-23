@@ -73,6 +73,8 @@ When a run has ended, **Folder** on its summary shows what can become of it:
 - **Designate it.** A folder made for the run is renamed on disk to the name you give; any other stays where it is. You can also add designated folders in Settings, and take them off the list again, which leaves their files alone.
 - **Clear it.** The folder is deleted for good. The run's page and export stay, because the app records every version of each file the agents write. It has no record of files you added or changes made outside the run, so it lists those first.
 
+**Settings** lists the folders of finished runs that you have neither designated nor cleared, with their size, so that you can clear several at once. **Open folder**, there and on each run, shows a folder in your system's file manager.
+
 Only a folder the app made for a run can be cleared, and only while it is not designated and no other run has worked in it. **Bring the team back** still works after clearing: the folder is made again with the team's files, but without the ones that were listed as lost.
 
 ## How a run works
@@ -162,9 +164,9 @@ Every limit can be set on New run, changed from the **Limits** button while a ru
 
 | Limit | Default | What it bounds |
 |---|---|---|
-| Model calls | 40 per selected agent | Requests in the whole run, including local calls and retries. |
+| Model calls | 500 | Requests in the whole run, including local calls and retries. |
 | Minutes | 45 | Active time. |
-| Calls per turn | 8 | Requests one agent makes before another turn is scheduled. |
+| Calls per turn | 20 | Requests one agent makes before another turn is scheduled. |
 | Retries | 2 | Retries after a transient provider failure other than a rate limit, which is waited out instead. Each is a model call and must pass the caps. |
 | Unaddressed-post interval | 90 seconds | How long a post with no mentions waits before waiting agents are woken for it. |
 | First-post time | 90 seconds | How long each agent has for its first post before the next one goes. |
@@ -414,7 +416,7 @@ npm run smoke
 - A handoff can be replaced once someone objects, before every review is in.
 - A file change during a review withdraws the approvals given before it.
 - Agents can put questions to the user, which pause an otherwise finished run.
-- Limits default to 40 calls per agent and 45 minutes rather than 36 calls and 20 minutes, and reaching one pauses the run instead of ending it.
+- Limits default to 500 calls and 45 minutes rather than 36 calls and 20 minutes, and reaching one pauses the run instead of ending it.
 - Connections allow several requests at once (default 3 for managed) rather than one.
 - Two retries after a transient failure rather than one, and rate limits are waited out separately.
 - A new thread with no mentions no longer notifies every agent immediately; it is delivered in a digest.

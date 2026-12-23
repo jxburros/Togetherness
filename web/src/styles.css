@@ -458,6 +458,7 @@ a.btn.chipbtn.on { color: var(--accent-text); }
 .folder-row { grid-template-columns: minmax(0, 1fr) auto auto; }
 .folder-row > .folder-words { grid-column: 1 / -1; }
 .folder-words { margin-top: .4rem; }
+.leftover .btn { margin-top: 0; }
 .run-folder code, .folder-row code, .lost code { overflow-wrap: anywhere; }
 .run-folder .fields { grid-template-columns: 1fr; }
 .run-folder .fields .wide { grid-column: auto; }

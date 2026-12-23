@@ -6,7 +6,7 @@ import { CapabilityList, type Capabilities, type CapabilityView } from './Capabi
 import { Diff } from './Diff';
 import { DiaryPanel, GlobalPostsPanel, type DiaryEntry, type GlobalPost } from './Entries';
 import { FileViewer } from './FileViewer';
-import { RunFolder, type RunPlace } from './Folders';
+import { OpenFolder, RunFolder, type RunPlace } from './Folders';
 import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits';
 import { Markdown, type FileRef } from './Markdown';
 import { CapBar, type CapView } from './Providers';
@@ -130,7 +130,7 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
 }
 
 function Directive({ run }: { run: RunState['run'] }) {
-  return <div><h2>Directive</h2><div className="clamp"><Markdown body={run.directive} /></div>{run.status === 'ended' ? null : <p className="small muted">{run.place.designated ? `${run.place.designated}: ` : ''}<code>{run.folder}</code></p>}</div>;
+  return <div><h2>Directive</h2><div className="clamp"><Markdown body={run.directive} /></div>{run.status === 'ended' ? null : <p className="small muted">{run.place.designated ? `${run.place.designated}: ` : ''}<code>{run.folder}</code> <OpenFolder of={`/runs/${run.id}`} /></p>}</div>;
 }
 
 /** The run's number or title, which can be changed at any time. */
@@ -222,7 +222,7 @@ function Controls({ state }: { state: RunState }) {
 
 /** Ask a finished team something, or give it more to do. */
 function BringBack({ state, onClose }: { state: RunState; onClose: () => void }) {
-  const meta = useLive<{ defaults: { callsPerAgent: number; minutes: number } }>('/meta', []);
+  const meta = useLive<{ defaults: { calls: number; minutes: number } }>('/meta', []);
   const [body, setBody] = useState('');
   const [to, setTo] = useState('');
   const [limits, setLimits] = useState<Record<string, string>>({});
@@ -244,7 +244,7 @@ function BringBack({ state, onClose }: { state: RunState; onClose: () => void })
           <span className="muted small">{to ? `Only ${to} starts; ${to} can call on the others.` : 'Everyone starts, which uses at least one call each.'}</span>
         </label>
         <label>Model calls for this
-          <input inputMode="numeric" value={limits.maxCalls ?? ''} placeholder={defaults ? String(defaults.callsPerAgent * state.agents.length) : ''} onChange={(event) => setLimits({ ...limits, maxCalls: event.target.value })} />
+          <input inputMode="numeric" value={limits.maxCalls ?? ''} placeholder={defaults ? String(defaults.calls) : ''} onChange={(event) => setLimits({ ...limits, maxCalls: event.target.value })} />
         </label>
         <label>Minutes for this
           <input inputMode="decimal" value={limits.maxMinutes ?? ''} placeholder={defaults ? String(defaults.minutes) : ''} onChange={(event) => setLimits({ ...limits, maxMinutes: event.target.value })} />

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { teamBrain, type Brain } from '../server/fake-provider.js';
+import { openCommand, openFolder } from '../server/open-folder.js';
 import { harness, runEnded, tempDir, type Harness } from './helpers.js';
 
 let h: Harness;
@@ -142,6 +143,54 @@ describe('clearing', () => {
     expect(back.run.place).toMatchObject({ clearedAt: null, canClear: true });
     expect(contents(back.run.folder)).toMatchObject(before);
     expect(contents(run.folder)).toEqual({ 'notes.txt': 'mine' });
+  });
+});
+
+describe('folders of finished runs', () => {
+  it('are listed with what is in them, and cleared several at once', async () => {
+    await useHome();
+    const [first, second, third] = [await finished(), await finished(), await finished()];
+    await finished({ folder: h.folder });
+    await h.api('POST', `/runs/${third.run.id}/designate`, { name: 'Kept' });
+    fs.writeFileSync(path.join(second.run.folder, 'mine.txt'), 'mine');
+    expect((await h.api('GET', '/folders')).leftovers).toBe(2);
+    const list = await h.api('GET', '/folders/leftovers');
+    expect(list.map((entry: any) => [entry.id, entry.plan.lostCount])).toEqual([[first.run.id, 0], [second.run.id, 1]]);
+    expect(list[1].plan.bytes).toBe(list[0].plan.bytes + 4);
+
+    fs.writeFileSync(path.join(second.run.folder, 'late.txt'), 'late');
+    const { results } = await h.api('POST', '/folders/leftovers/clear', { runs: [second, first, third].map(({ run }) => ({ id: run.id, token: list.find((entry: any) => entry.id === run.id)?.plan.token })) });
+    expect(results.map((result: any) => result.error)).toEqual([expect.stringMatching(/changed since/), null, expect.stringMatching(/designated/)]);
+    expect(fs.readdirSync(home).sort()).toEqual(['Kept', 'run-2']);
+    expect((await h.api('GET', '/folders')).leftovers).toBe(1);
+  });
+
+  it('are left as they are when their drive is not there', async () => {
+    await useHome();
+    const { run } = await finished();
+    fs.renameSync(home, `${home}-away`);
+    expect((await h.api('GET', '/folders')).leftovers).toBe(0);
+    const { token } = await h.api('GET', `/runs/${run.id}/clear`);
+    await expect(h.api('POST', `/runs/${run.id}/clear`, { token })).rejects.toThrow(/cannot be found/);
+    expect((await h.api('GET', `/runs/${run.id}`)).run.place.clearedAt).toBeNull();
+    fs.renameSync(`${home}-away`, home);
+  });
+});
+
+describe('opening a folder', () => {
+  it('hands the path over in the way each system reads it', () => {
+    expect(openCommand('C:\\a, b', 'win32', { SystemRoot: 'C:\\Windows' })).toEqual({ program: 'C:\\Windows\\explorer.exe', args: ['"C:\\a, b"'], verbatim: true });
+    expect(openCommand('/x/y.app', 'darwin', {})).toEqual({ program: '/usr/bin/open', args: ['-a', 'Finder', '/x/y.app'] });
+    expect(openCommand('/x', 'linux', {})).toBeNull();
+  });
+
+  it('starts the program, and says so when it cannot', async () => {
+    const mark = path.join(tempDir('open'), 'opened');
+    await openFolder(h.folder, (folder) => ({ program: process.execPath, args: ['-e', 'fs.writeFileSync(process.argv[1], process.argv[2])', mark, folder] }));
+    await h.waitFor(() => fs.existsSync(mark) && fs.readFileSync(mark, 'utf8') === h.folder, 'the program');
+    await expect(openFolder(h.folder, () => ({ program: path.join(h.folder, 'missing'), args: [] }))).rejects.toThrow(/could not be opened/);
+    await expect(openFolder(h.folder, () => null)).rejects.toThrow(/no file manager/);
+    await expect(openFolder(path.join(h.folder, 'gone'))).rejects.toThrow(/not there/);
   });
 });
 

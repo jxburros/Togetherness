@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, count, day, useAction, useLive } from './api';
+import { runName } from './Runs';
 
 export interface DesignatedFolder {
   id: string;
@@ -14,6 +15,8 @@ export interface DesignatedFolder {
 export interface FoldersState {
   home: { path: string; exists: boolean } | null;
   folders: DesignatedFolder[];
+  /** How many folders made for runs are still there undecided. */
+  leftovers: number;
 }
 
 interface Listing {
@@ -124,7 +127,7 @@ export function FolderSettings() {
     <section className="your-data">
       <h2>Folders</h2>
       {data.home?.exists && !moving
-        ? <p>New folders for runs are made in <code>{data.home.path}</code>. <button className="btn link flush" onClick={() => setMoving(true)}>Change</button></p>
+        ? <p>New folders for runs are made in <code>{data.home.path}</code>. <button className="btn link flush" onClick={() => setMoving(true)}>Change</button> <OpenFolder of="/folders/home" /></p>
         : <HomeForm state={data} onDone={moving ? () => setMoving(false) : undefined} />}
       <h3>Designated folders</h3>
       <p className="muted">For work that spans many runs, such as a project, a kind of task or a lounge. Pick one on New run. Agents are not told that a folder is designated, but they find what earlier runs left in it.</p>
@@ -143,6 +146,7 @@ export function FolderSettings() {
                   </div>
                   <span className="small muted">{folder.lastRunAt ? `${count(folder.runs, 'run')}, last ${day(folder.lastRunAt)}` : 'No runs yet'}</span>
                   <div className="row wrap">
+                    {folder.exists ? <OpenFolder of={`/folders/${folder.id}`} button /> : null}
                     <button className="btn" onClick={() => setEditing(folder.id)}>Edit</button>
                     <button className="btn" disabled={action.busy} onClick={() => { if (window.confirm(`Take "${folder.name}" off the list? The folder and its files stay where they are.`)) void action.run(() => api('DELETE', `/folders/${folder.id}`)); }}>Take off the list</button>
                   </div>
@@ -155,7 +159,111 @@ export function FolderSettings() {
       {adding
         ? <FolderWords withPath submit="Add folder" onCancel={() => setAdding(false)} onSubmit={async (words) => { await api('POST', '/folders', words); setAdding(false); }} />
         : <button className="btn" onClick={() => setAdding(true)}>Add a designated folder</button>}
+      <Leftovers amount={data.leftovers} />
     </section>
+  );
+}
+
+/** Opens a folder in the system's file manager. Not there when the computer has none. */
+export function OpenFolder({ of, button }: { of: string; button?: boolean }) {
+  const able = useLive<{ canOpenFolders: boolean }>('/meta', []).data?.canOpenFolders;
+  const action = useAction();
+  if (!able) return null;
+  return (
+    <>
+      <button className={button ? 'btn' : 'btn link flush'} disabled={action.busy} onClick={() => action.run(() => api('POST', `${of}/open`))}>Open folder</button>
+      {action.error ? <span className="error">{action.error}</span> : null}
+    </>
+  );
+}
+
+interface Leftover {
+  id: string;
+  number: number;
+  title: string | null;
+  folder: string;
+  endedAt: number | null;
+  plan: ClearPlan | null;
+  problem: string | null;
+}
+
+const size = (bytes: number) => (bytes < 1024 ? count(bytes, 'byte') : bytes < 1024 ** 2 ? `${Math.round(bytes / 1024)} KB` : bytes < 1024 ** 3 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${(bytes / 1024 ** 3).toFixed(1)} GB`);
+
+/** Folders made for runs that are still there, to clear several at once. */
+function Leftovers({ amount }: { amount: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <h3>Folders of finished runs</h3>
+      <p className="muted">{amount ? `${count(amount, 'folder')} made for a run and neither designated nor cleared.` : 'None are waiting to be designated or cleared.'}</p>
+      {open && amount ? <LeftoverList /> : null}
+      {amount ? <button className="btn" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Close' : 'Look through them'}</button> : null}
+    </>
+  );
+}
+
+function LeftoverList() {
+  const { data, error, reload } = useLive<Leftover[]>('/folders/leftovers', ['folders']);
+  const [ticked, setTicked] = useState<string[]>([]);
+  const [asking, setAsking] = useState(false);
+  const [failed, setFailed] = useState<Array<{ name: string; error: string }>>([]);
+  const action = useAction();
+  if (error && !data) return <p className="error">{error}</p>;
+  if (!data) return <p className="muted">Looking…</p>;
+  const chosen = data.filter((entry): entry is Leftover & { plan: ClearPlan } => ticked.includes(entry.id) && entry.plan !== null);
+  const safe = data.filter((entry) => entry.plan?.lostCount === 0).map((entry) => entry.id);
+  const losing = chosen.filter((entry) => entry.plan.lostCount);
+  const pick = (ids: string[]) => { setTicked(ids); setAsking(false); };
+  const clear = () => action.run(async () => {
+    const { results } = await api<{ results: Array<{ id: string; error: string | null }> }>('POST', '/folders/leftovers/clear', { runs: chosen.map((entry) => ({ id: entry.id, token: entry.plan.token })) });
+    setFailed(results.flatMap((result) => (result.error ? [{ name: runName(data.find((entry) => entry.id === result.id)!), error: result.error }] : [])));
+    pick([]);
+    reload();
+  });
+  return (
+    <>
+      <ul className="list">
+        {data.map((entry) => (
+          <li key={entry.id} className="list-row folder-row leftover">
+            <div>
+              <label className="check"><input type="checkbox" disabled={!entry.plan} checked={ticked.includes(entry.id)} onChange={(event) => pick(event.target.checked ? [...ticked, entry.id] : ticked.filter((id) => id !== entry.id))} /> {runName(entry)}</label>
+              <div className="small muted"><code>{entry.folder}</code></div>
+              {entry.problem ? <div className="small error">{entry.problem}</div> : null}
+              {entry.plan?.lostCount ? <div className="small">{count(entry.plan.lostCount, 'file')} the run has no record of</div> : null}
+            </div>
+            <span className="small muted">{entry.plan ? size(entry.plan.bytes) : ''}{entry.endedAt ? `, ended ${day(entry.endedAt)}` : ''}</span>
+            <div className="row wrap"><OpenFolder of={`/runs/${entry.id}`} button /><a className="btn" href={`#/run/${entry.id}`}>See the run</a></div>
+          </li>
+        ))}
+      </ul>
+      {failed.map((entry) => <p key={entry.name} className="error">{entry.name}: {entry.error}</p>)}
+      {action.error ? <p className="error">{action.error}</p> : null}
+      {asking && chosen.length ? (
+        <div className="card form">
+          <p><strong>Delete {count(chosen.length, 'folder')}?</strong> The runs and their exports stay.</p>
+          {losing.length ? (
+            <>
+              <p className="error">These files would be lost for good:</p>
+              <ul className="plain lost">
+                {losing.flatMap((entry) => [
+                  ...entry.plan.lost.map((file) => <li key={`${entry.id}:${file.path}`}><code>{file.path}</code> <span className="small muted">{runName(entry)}, {file.why === 'changed' ? 'changed after the run' : 'not made by the team'}</span></li>),
+                  ...(entry.plan.lostCount > entry.plan.lost.length ? [<li key={entry.id}>and {entry.plan.lostCount - entry.plan.lost.length} more in {runName(entry)}</li>] : []),
+                ])}
+              </ul>
+            </>
+          ) : null}
+          <div className="row wrap">
+            <button className="btn danger" disabled={action.busy} onClick={clear}>{losing.length ? 'Delete the folders and these files' : 'Delete'}</button>
+            <button className="btn" onClick={() => setAsking(false)}>Keep them</button>
+          </div>
+        </div>
+      ) : (
+        <div className="row wrap">
+          {safe.length ? <button className="btn" onClick={() => pick(safe)}>Select all with nothing to lose</button> : null}
+          <button className="btn" disabled={!chosen.length} onClick={() => { setFailed([]); setAsking(true); }}>{chosen.length ? `Clear ${count(chosen.length, 'folder')}…` : 'Clear…'}</button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -201,6 +309,7 @@ export interface RunPlace {
 }
 
 interface ClearPlan {
+  bytes: number;
   lost: Array<{ path: string; bytes: number; why: 'added' | 'changed' }>;
   lostCount: number;
   kept: number;
@@ -247,6 +356,7 @@ export function RunFolder({ runId, folder, place }: { runId: string; folder: str
       {action.error ? <p className="error">{action.error}</p> : null}
       {!naming && !plan ? (
         <div className="row wrap">
+          <OpenFolder of={`/runs/${runId}`} button />
           {place.canDesignate ? <button className="btn" onClick={() => { action.clear(); setNaming(true); }}>Designate…</button> : null}
           {place.canClear ? <button className="btn" disabled={action.busy} onClick={look}>Clear…</button> : null}
         </div>

@@ -28,17 +28,17 @@ export interface Limits {
 
 export type RunOptions = Omit<Limits, 'maxCalls' | 'maxMinutes' | 'turnSteps'>;
 
-/** Defaults for new runs. Calls scale with the number of agents selected. */
+/** Defaults for new runs. */
 export interface RunDefaults extends RunOptions {
-  callsPerAgent: number;
+  calls: number;
   minutes: number;
   turnSteps: number;
 }
 
 export const FACTORY_DEFAULTS: RunDefaults = {
-  callsPerAgent: 40,
+  calls: 500,
   minutes: 45,
-  turnSteps: 8,
+  turnSteps: 20,
   retries: 2,
   boardWindow: 12,
   digestSeconds: 90,
@@ -58,9 +58,9 @@ interface Rule {
 
 // The ranges only rule out values that cannot work (zero calls, a negative
 // wait); they are not policy.
-const RULES: Record<keyof Limits | 'callsPerAgent' | 'minutes', Rule> = {
+const RULES: Record<keyof Limits | 'calls' | 'minutes', Rule> = {
   maxCalls: { label: 'Model calls', integer: true, min: 1, max: 1_000_000 },
-  callsPerAgent: { label: 'Model calls per agent', integer: true, min: 1, max: 1_000_000 },
+  calls: { label: 'Model calls', integer: true, min: 1, max: 1_000_000 },
   maxMinutes: { label: 'Minutes', integer: false, min: 0.1, max: 100_000 },
   minutes: { label: 'Minutes', integer: false, min: 0.1, max: 100_000 },
   turnSteps: { label: 'Calls per turn', integer: true, min: 1, max: 10_000 },
@@ -102,7 +102,7 @@ export function mergeDefaults(base: RunDefaults, input: Partial<Record<keyof Run
   return next;
 }
 
-export function limitsFromDefaults(defaults: RunDefaults, agents: number): Limits {
-  const { callsPerAgent, minutes, ...rest } = defaults;
-  return { ...rest, maxCalls: callsPerAgent * Math.max(1, agents), maxMinutes: minutes };
+export function limitsFromDefaults(defaults: RunDefaults): Limits {
+  const { calls, minutes, ...rest } = defaults;
+  return { ...rest, maxCalls: calls, maxMinutes: minutes };
 }

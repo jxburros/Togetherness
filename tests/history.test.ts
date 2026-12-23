@@ -38,6 +38,32 @@ describe('run numbers and titles', () => {
     expect(JSON.stringify(h.fake.requests)).not.toContain('Answer page');
   });
 
+  it('lists the newest hundred, more on request, and always a run that is going', async () => {
+    h = await harness({ brain: teamBrain });
+    for (let n = 1; n <= 130; n += 1) h.app.db.run("INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, started_at, number) VALUES (?, 'x', '/x', ?, 1, 1, 1, ?, ?)", `r${n}`, n === 5 ? 'paused' : 'ended', n, n);
+    const numbers = async (query = '') => { const { runs, total } = await h!.api('GET', `/runs${query}`); return { total, numbers: runs.map((entry: any) => entry.number) }; };
+    const newest = await numbers();
+    expect(newest.total).toBe(130);
+    expect(newest.numbers).toEqual([...Array.from({ length: 100 }, (_, index) => 130 - index), 5]);
+    expect((await numbers('?limit=200')).numbers).toHaveLength(130);
+    expect((await numbers('?limit=x')).numbers).toHaveLength(101);
+  });
+
+  it('drops the old call defaults from saved ones, once, and keeps the rest', () => {
+    const file = path.join(tempDir('data'), 'old.db');
+    const old = new Db(file);
+    old.setSetting('runDefaults', { callsPerAgent: 40, turnSteps: 8, minutes: 90 });
+    old.raw.exec('PRAGMA user_version = 1');
+    old.close();
+    const store = new Db(file);
+    expect(store.getSetting('runDefaults', null)).toEqual({ minutes: 90 });
+    store.setSetting('runDefaults', { turnSteps: 8 });
+    store.close();
+    const again = new Db(file);
+    expect(again.getSetting('runDefaults', null)).toEqual({ turnSteps: 8 });
+    again.close();
+  });
+
   it('numbers the runs of an earlier build by when they started', () => {
     const file = path.join(tempDir('data'), 'old.db');
     const old = new Db(file);
