@@ -146,8 +146,8 @@ const OUTPUT_CHARS = { first: 8000, last: 4000 };
 /** What a program may use. Without this, it could take all of the computer's memory. */
 const RUN_MEMORY_MB = 1024;
 const CLOSE_MS = 3000;
-/** Between two looks at whether a program is still alive. */
-const WATCH_MS = 1000;
+/** A program that has not let the browser answer for this long is taken for dead. Only a single step of its own that takes longer, such as sorting many millions of numbers, could be wronged. */
+const SILENT_MS = Number(process.env.TOGETHERNESS_SILENT_MS ?? 8000);
 const STEP_MS = 3000;
 /** Lets scripts and transitions finish after loading and after each step. */
 const SETTLE_MS = 350;
@@ -339,16 +339,16 @@ export class PageViewer {
           if (!/^Failed to load resource/.test(message.text())) output.add(message.text());
         });
         // Told directly: the call into the page may not notice that the page is gone.
-        const crashed = new Promise<never>((_resolve, reject) => { page.on('crash', () => reject(new CrashError('The program crashed.'))); });
+        const crashed = new Promise<never>((_resolve, reject) => { page.on('crash', () => reject(new CrashError('It ended abruptly.'))); });
         const watch = new AbortController();
-        const result = await Promise.race([page.evaluate<{ error: string | null; written?: string[] }>(runner), crashed, gone(browser, page, watch.signal)]).finally(() => watch.abort());
+        const result = await Promise.race([page.evaluate<{ error: string | null; written?: string[] }>(runner), crashed, gone(page, watch.signal)]).finally(() => watch.abort());
         // What was printed last may still be on its way.
         await pause(50);
         return done(result.error, result.written);
       }, RUN_MS, [`--js-flags=--max-old-space-size=${RUN_MEMORY_MB} --wasm-max-mem-pages=${RUN_MEMORY_MB * 16}`]);
     } catch (error) {
       if (error instanceof LateError) return done(`Stopped after ${Math.round(RUN_MS / 1000)} seconds: it was still running.`);
-      if (!signal.aborted && (error instanceof CrashError || (error instanceof FileError && /Target crashed/.test(error.message)))) return done(`It ended abruptly. The usual reason is running out of memory: about ${RUN_MEMORY_MB / 1024} GB is available.`);
+      if (!signal.aborted && (error instanceof CrashError || (error instanceof FileError && /Target crashed/.test(error.message)))) return done(`${error instanceof CrashError ? error.message : 'It ended abruptly.'} The usual reason is running out of memory: about ${RUN_MEMORY_MB / 1024} GB is available.`);
       throw error;
     }
   }
@@ -602,32 +602,26 @@ function lockOf(dir: string, packages: PyPackage[]): object {
 }
 
 /**
- * Fails once the page's process is dead. Chrome does not always tell: after a
- * program ran out of memory, some computers never hear of it. A dead process is
- * missing, or uses no processor time while the page does not answer; a program
- * that is busy uses some, and one that is waiting lets the page answer.
+ * Fails once the page is dead. Chrome does not always say so in time: after a
+ * program runs out of memory, the system can take its time over the remains,
+ * which from outside look like a program that is busy. But a running program is
+ * interrupted for this question, whatever it is doing, and a dead one is not.
  */
-async function gone(browser: Browser, page: Page, signal: AbortSignal): Promise<never> {
-  const session = await browser.newBrowserCDPSession();
-  let still = 0;
-  let before = -1;
-  while (!signal.aborted) {
-    await pause(WATCH_MS);
-    const answered = await Promise.race([page.evaluate('1').then(() => true, () => false), pause(WATCH_MS).then(() => false)]);
-    if (signal.aborted) break;
-    if (answered) { still = 0; before = -1; continue; }
-    const found = await session.send('SystemInfo.getProcessInfo').catch(() => null);
-    // The browser is closing; whoever closed it knows why.
-    if (!found) break;
-    const { processInfo } = found;
-    const pages = processInfo.filter((process) => process.type === 'renderer');
-    const used = pages.reduce((sum, process) => sum + process.cpuTime, 0);
-    if (process.env.DEBUG) console.error('[watch]', JSON.stringify(processInfo));
-    still = !pages.length || used - before < 0.02 ? still + 1 : 0;
-    before = used;
-    if (still >= 2) throw new CrashError('The program crashed.');
+async function gone(page: Page, signal: AbortSignal): Promise<never> {
+  const never = new Promise<never>(() => undefined);
+  try {
+    const session = await page.context().newCDPSession(page);
+    await session.send('Performance.enable');
+    while (!signal.aborted) {
+      const answered = await Promise.race([session.send('Performance.getMetrics').then(() => true), pause(SILENT_MS).then(() => false)]);
+      if (!answered && !signal.aborted) throw new CrashError('It stopped responding.');
+      await pause(500);
+    }
+  } catch (error) {
+    if (error instanceof CrashError) throw error;
+    // The page or the browser is closing; whoever closed it knows why.
   }
-  return new Promise<never>(() => undefined);
+  return never;
 }
 
 async function perform(page: Page, step: Step): Promise<void> {

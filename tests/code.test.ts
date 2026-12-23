@@ -314,6 +314,12 @@ describe('running code', () => {
     expect(long.output.length).toBeLessThan(13_000);
   });
 
+  inBrowser('does not take a busy program for a dead one', async () => {
+    const busy = (work: string) => run({}, { code: `const start = Date.now(); let n = 0; while (Date.now() - start < 6000) { ${work} } console.log('done');` });
+    const ran = await Promise.all([busy('n += 1;'), busy('/^(a+)+$/.test("a".repeat(24) + "b");')]);
+    expect(ran).toMatchObject([{ output: 'done\n', error: null }, { output: 'done\n', error: null }]);
+  });
+
   inBrowser('survives a program that runs out of memory', async () => {
     // What it printed says how far it got, if this ever fails.
     expect(await run({}, { code: 'const all = []; for (;;) { all.push(new Array(1e6).fill(Math.random())); if (all.length % 20 === 0) console.log(all.length, Math.round(performance.now())); }' })).toMatchObject({ error: expect.stringContaining('memory') });
