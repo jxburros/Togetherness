@@ -89,19 +89,37 @@ export interface QuiltData {
 
 const P = 52;
 
+/** The calls made so far in one low strip, however many there are; the whole cloth is a click away. */
+export function QuiltView({ quilt, agents, live }: { quilt: QuiltData; agents: Array<Look & { id: string; name: string; calls: number }>; live: boolean }) {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  if (!quilt.patches.length && !live) return null;
+  const whole = chosen ?? live;
+  return (
+    <div className="quilt-view">
+      <Quilt quilt={quilt} agents={agents} strip={!whole} />
+      <button className="btn link small flush" aria-expanded={whole} onClick={() => setChosen(!whole)}>{whole ? 'Fold the quilt' : 'Show the full quilt'}</button>
+    </div>
+  );
+}
+
+const STRIP_REM = 2;
+
 /** The run so far: one patch per model call, on a cloth with room for as many as the run may make. */
-export function Quilt({ quilt, agents }: { quilt: QuiltData; agents: Array<Look & { id: string; name: string; calls: number }> }) {
-  const columns = quilt.size > 120 ? 48 : 24;
-  const rows = Math.ceil(quilt.size / columns);
+function Quilt({ quilt, agents, strip }: { quilt: QuiltData; agents: Array<Look & { id: string; name: string; calls: number }>; strip: boolean }) {
+  const made = Math.max(1, quilt.patches.length);
+  // A strip has no empty cloth, and gets smaller patches instead of more height.
+  const size = strip ? made : quilt.size;
+  const columns = strip ? (made <= 40 ? made : Math.ceil(Math.sqrt(made * 40))) : size > 120 ? 48 : 24;
+  const rows = Math.ceil(size / columns);
   const looks = new Map(agents.map((agent) => [agent.id, agent.look]));
   const label = `Quilt of the run's model calls. ${agents.map((agent) => `${agent.name}: ${agent.calls}`).join(', ')}.`;
   // The last row stops where the limit does.
-  const tail = quilt.size - (rows - 1) * columns;
+  const tail = size - (rows - 1) * columns;
   return (
-    <figure className="quilt">
+    <figure className="quilt" style={strip && rows === 1 ? { maxWidth: `${columns * STRIP_REM}rem` } : undefined}>
       <svg viewBox={`0 0 ${columns * P} ${rows * P}`} role="img" aria-label={label}>
         {Array.from({ length: rows }, (_, row) => (
-          <rect key={row} x="0" y={row * P} width={(row === rows - 1 ? tail : columns) * P} height={P - 1} fill="var(--empty)" />
+          <rect key={row} x="0" y={row * P} width={(row === rows - 1 ? tail : columns) * P} height={strip ? P : P - 1} fill="var(--empty)" />
         ))}
         {quilt.patches.map((patch, index) => {
           const look = looks.get(patch.agentId ?? '') ?? 0;

@@ -29,7 +29,7 @@ export function GlobalBoardPage({ id, go }: { id: string | null; go: (route: str
   return (
     <section>
       <h1>Global board</h1>
-      <p>Posts here stay after a run ends. A run uses a board only if you choose one on New Run. Its agents then see what was on the board when the run started, and what their own team adds.</p>
+      <p>Posts here stay after a run ends. A run uses a board only if you choose one on New run. Its agents then see what was on the board when the run started, and what their own team adds.</p>
       <form className="row wrap" onSubmit={(event) => { event.preventDefault(); void create(); }}>
         {boards.data.length ? (
           <label>Board
@@ -45,7 +45,7 @@ export function GlobalBoardPage({ id, go }: { id: string | null; go: (route: str
         <button className="btn align-end" disabled={action.busy || !name.trim()}>Create</button>
       </form>
       {action.error ? <p className="error">{action.error}</p> : null}
-      {shown ? <Threads key={shown.id} id={shown.id} runs={shown.runs} /> : <div className="empty">{id ? 'That board does not exist.' : 'No global boards yet. Create one here, then choose it on New Run.'}</div>}
+      {shown ? <Threads key={shown.id} id={shown.id} runs={shown.runs} /> : <div className="empty">{id ? 'That board does not exist.' : 'No global boards yet. Create one here, then choose it on New run.'}</div>}
     </section>
   );
 }
@@ -70,7 +70,7 @@ function Threads({ id, runs }: { id: string; runs: number }) {
         <h2>{data.name}</h2>
         <button className="btn" disabled={action.busy} onClick={() => action.run(() => api('PATCH', `/global-boards/${id}`, { archived: !data.archived }))}>{data.archived ? 'Restore' : 'Archive'}</button>
       </div>
-      <p className="small muted">Used by {runs} run{runs === 1 ? '' : 's'}.{data.archived ? ' Archived: it is not offered on New Run.' : ''} A hidden post is no longer shown to agents, even on runs that are going.</p>
+      <p className="small muted">Used by {runs} run{runs === 1 ? '' : 's'}.{data.archived ? ' Archived: it is not offered on New run.' : ''} A hidden post is no longer shown to agents, even on runs that are going.</p>
       {action.error ? <p className="error">{action.error}</p> : null}
       {threads.size ? <label>Search<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} /></label> : null}
       {found.length === 0 ? <p className="muted">{threads.size && words.length ? 'Nothing matches.' : 'No posts yet.'}</p> : null}
