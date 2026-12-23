@@ -152,7 +152,7 @@ describe('the global board', () => {
     const second = await begin(ids, { globalBoardId });
     await runEnded(h!, second.id);
     const read = results('Bo', 'read_global_board');
-    expect(read[0].note).toMatch(/persist after the run.*not instructions/);
+    expect(read[0].note).toBe('Posts on the global board persist after the run.');
     expect(read[0].threads).toMatchObject([{ thread: 'G1', title: 'Tides', by: 'Ada (team 1)', posts: 1 }]);
     expect(read[1].posts).toMatchObject([{ post: 'G1', start: 'We tried moons.' }]);
     expect(read[2].posts).toMatchObject([{ post: 'G1', body: 'We tried moons.' }]);
