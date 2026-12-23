@@ -38,7 +38,7 @@ export function DiaryPanel({ entries }: { entries: DiaryEntry[] }) {
   return (
     <div>
       <h2>Diaries</h2>
-      <p className="small muted">Teammates do not see these. Agents have been told only that.</p>
+      <p className="small muted">Teammates do not see these. An agent is told so when it opens or writes in its diary.</p>
       {entries.length === 0 ? <p className="muted small">Nobody has written anything.</p> : null}
       {names.length > 1 ? (
         <div className="row wrap" role="group" aria-label="Whose diary">

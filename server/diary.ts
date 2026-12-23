@@ -10,6 +10,9 @@ import { InputError } from './providers.js';
  * read it.
  */
 
+/** What an agent finds with its diary. */
+export const DIARY_NOTE = 'No teammates can see your diary.';
+
 export interface DiaryEntry {
   id: number;
   agentId: string;

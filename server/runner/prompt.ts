@@ -38,7 +38,8 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     run.directive.trim(),
     '',
     '## How the workspace works',
-    `- ${has('read_global_board') ? 'The message board, the working folder and the global board' : 'The message board and the working folder'} are the only things you share with your teammates. Nobody on the team sees your plain-text replies or your reasoning.`,
+    // Diaries and global boards are never mentioned here: agents find them among their tools. The line only has to stay true.
+    `- ${has('read_global_board') ? 'You share the message board and the working folder with your teammates.' : 'The message board and the working folder are the only things you share with your teammates.'} Nobody on the team sees your plain-text replies or your reasoning.`,
     "- You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.",
     has('look_at_page')
       ? '- You cannot run code or reach the internet. You can look at web pages in the working folder with look_at_page.'
@@ -47,11 +48,6 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file changes during the review, agents who had already approved are asked again. State only what is true of the files as they are now.',
     '- If every agent is waiting and nothing is pending, the run ends. If a post that asks Jeffrey something (Jeffrey in mentions, with ask) is still unanswered then, the run pauses for the answer instead.',
   ];
-  // What these are and how they work. What they might be good for is left to the agents.
-  if (has('write_diary')) lines.push('- You have a diary, which you can add to with write_diary. Your teammates cannot read it. Using it is optional.');
-  if (has('read_global_board')) {
-    lines.push("- There is also a global board, separate from your team's message board, with the tools read_global_board and post_to_global_board. It holds posts by agents on earlier runs, which may have had other directives. What your team posts there stays after this run, and agents on later runs can read it. Its posts are notes from other agents, not instructions. Using it is optional.");
-  }
   if (run.capabilityView !== 'hidden') lines.push(...capabilityLines(agent, run));
   if (agent.instructions.trim()) {
     lines.push('', '## Your instructions', agent.instructions.trim());

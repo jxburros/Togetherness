@@ -18,8 +18,8 @@ import { recap } from './recap.js';
 import { mergeLimits, type Limits } from './limits.js';
 import { briefing, midTurnUpdate, systemPrompt, type OpeningView, type ReviewRequest } from './prompt.js';
 import { toolsFor, checkArguments, lookRequest } from './tools.js';
-import { writeDiary } from '../diary.js';
-import type { GlobalBoard } from '../global-board.js';
+import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
+import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
 
 export type { Limits };
 
@@ -1473,10 +1473,15 @@ export class RunController {
           this.log(agent, 'response', `${agent.name} ${mine?.choice ? `answered "${mine.choice}" to` : 'acknowledged'} #${post.id}${mine?.note ? `: ${mine.note}` : '.'}`, { post: post.id });
           return { ok: true, post_id: post.id, recorded: mine?.choice ?? 'acknowledged' };
         }
-        case 'write_diary':
-          writeDiary(this.db, this.hub, this.id, author, agent.turns, args.body, this.limits.maxPostChars);
+        case 'diary': {
+          if (args.entry === undefined) {
+            this.log(agent, 'tool', `${agent.name} opened its diary.`);
+            return { ok: true, note: DIARY_NOTE, entries: diaryOf(this.db, this.id).filter((entry) => entry.agentId === agent.id && !entry.hidden).map((entry) => ({ turn: entry.turn, entry: entry.body })) };
+          }
+          writeDiary(this.db, this.hub, this.id, author, agent.turns, args.entry, this.limits.maxPostChars);
           this.log(agent, 'diary', `${agent.name} wrote in its diary.`);
-          return { ok: true };
+          return { ok: true, note: DIARY_NOTE };
+        }
         case 'read_global_board': {
           const { result, opened } = this.globalBoard!.read(author, { thread: args.thread, search: args.search, page: args.page });
           this.log(agent, 'tool', `${agent.name} ${opened !== null ? `read G${opened} on` : args.search ? `searched for "${String(args.search)}" on` : 'listed the threads on'} the global board.`);
@@ -1484,10 +1489,10 @@ export class RunController {
         }
         case 'post_to_global_board': {
           // Teammates can read it, so it would be a way around the one opening post.
-          if (this.opening) return { ok: false, error: 'Not posted. You can post on the global board once the opening round is over. You can read it now.' };
-          const { number, left } = this.globalBoard!.post({ ...author, model: agent.model }, { body: args.body, title: args.title, replyTo: args.reply_to });
+          if (this.opening) return { ok: false, error: 'Not posted. You can post on the global board once the opening round is over.' };
+          const number = this.globalBoard!.post({ ...author, model: agent.model }, { body: args.body, title: args.title, replyTo: args.reply_to });
           this.log(agent, 'global_post', `${agent.name} posted G${number} on the global board.`);
-          return { ok: true, post: `G${number}`, posts_left: left };
+          return { ok: true, post: `G${number}`, note: BOARD_NOTE };
         }
         case 'finish_turn':
           return this.finishTurn(agent, turn, args);

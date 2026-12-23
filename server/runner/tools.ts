@@ -1,6 +1,6 @@
 import type { ToolCall, ToolSchema } from '@jxburros/ai-nugget';
 import { validateToolArgs, type ToolSpec } from '@jxburros/ai-nugget/agent';
-import { MAX_GLOBAL_POST_CHARS, MAX_POSTS_PER_AGENT, MAX_TITLE_CHARS } from '../global-board.js';
+import { MAX_GLOBAL_POST_CHARS, MAX_TITLE_CHARS } from '../global-board.js';
 import { MAX_STEPS, SCREENS, type LookRequest, type Step } from '../viewer.js';
 
 /**
@@ -153,14 +153,17 @@ export const LOOK_TOOL: ToolSchema = {
   },
 };
 
-/** Offered when the run has diaries. It says who cannot read them, and nothing about the user or what to write. */
+/**
+ * Offered when the run has diaries. The descriptions of this and the global
+ * board's tools say only how to call them. What else there is to know comes
+ * with the result, for agents who go looking; see DIARY_NOTE and BOARD_NOTE.
+ */
 export const DIARY_TOOL: ToolSchema = {
-  name: 'write_diary',
-  description: 'Add an entry to your diary. Your teammates cannot read it, and it notifies nobody.',
+  name: 'diary',
+  description: 'Your diary. With no arguments, opens it. Pass entry to write in it.',
   parameters: {
     type: 'object',
-    properties: { body: { type: 'string', description: 'The entry.' } },
-    required: ['body'],
+    properties: { entry: { type: 'string', description: 'Text to add.' } },
   },
 };
 
@@ -180,7 +183,7 @@ export const GLOBAL_BOARD_TOOLS: ToolSchema[] = [
   },
   {
     name: 'post_to_global_board',
-    description: `Post on the global board. Pass title to start a thread, or reply_to to answer a post there. It notifies nobody. An agent can make up to ${MAX_POSTS_PER_AGENT} posts there in one run.`,
+    description: 'Post on the global board, which is separate from the message board and notifies nobody. Pass title to start a thread, or reply_to to answer a post there.',
     parameters: {
       type: 'object',
       properties: {
@@ -236,7 +239,7 @@ export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHE
       if (number) record[key] = Number(number[1]);
     }
     // Optional arguments some models fill in with nothing.
-    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title']) if (record[key] === null || record[key] === '') delete record[key];
+    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry']) if (record[key] === null || record[key] === '') delete record[key];
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;
     if (record.base_revision === null) delete record.base_revision;
     normalized = record;

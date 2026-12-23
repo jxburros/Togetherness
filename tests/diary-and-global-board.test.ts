@@ -49,14 +49,14 @@ describe('with both off', () => {
   it('changes nothing agents are told or offered', async () => {
     expect(toolsFor({ look: false, diary: false, globalBoard: false })).toEqual(TOOL_SCHEMAS);
     const ids = await setup('Ada', 'Bo');
-    script = { Ada: [[call('write_diary', { body: 'x' }), call('read_global_board')], [wait]] };
+    script = { Ada: [[call('diary', { entry: 'x' }), call('read_global_board')], [wait]] };
     const { id } = await begin(ids);
     const ended = await runEnded(h!, id);
     expect(ended.run).toMatchObject({ diary: false, globalBoard: null });
     expect(ended.diary).toEqual([]);
     expect(String(by('Ada')[0]!.messages[0]!.content)).not.toMatch(/diary|global/i);
     expect(toolNames(by('Ada')[0]!)).toEqual(TOOL_SCHEMAS.map((tool) => tool.name));
-    expect(results('Ada', 'write_diary')[0].error).toMatch(/Unknown tool/);
+    expect(results('Ada', 'diary')[0].error).toMatch(/Unknown tool/);
   });
 
   it('opens a database from before there was a choice', () => {
@@ -71,25 +71,39 @@ describe('with both off', () => {
   });
 });
 
+describe('with both on', () => {
+  it('leaves them to be found among the tools', async () => {
+    const ids = await setup('Ada', 'Bo');
+    const globalBoardId = await board();
+    const { id } = await begin(ids, { diary: true, globalBoardId, postingOrder: ids });
+    await runEnded(h!, id);
+    const [first] = by('Ada');
+    // Neither the standing prompt nor the opening message names them.
+    expect(said(first!)).not.toMatch(/diary|global/i);
+    expect(said(first!)).not.toContain('only things you share');
+    expect(toolNames(first!)).toEqual(expect.arrayContaining(['diary', 'read_global_board', 'post_to_global_board']));
+    // The descriptions say how to call them; the rest comes with the results.
+    expect(JSON.stringify(first!.tools)).not.toMatch(/persist|teammates can|private|only way to tell/);
+  });
+});
+
 describe('diaries', () => {
   it('keeps entries from teammates, wakes nobody, and does not keep a run going', async () => {
     const ids = await setup('Ada', 'Bo');
-    script = { Ada: [[call('write_diary', { body: 'SECRET thoughts' }), call('write_diary', { body: ' ' }), wait]] };
+    script = { Ada: [[call('diary', { entry: 'SECRET thoughts' }), call('diary')], [wait]] };
     const { id } = await begin(ids, { diary: true, postingOrder: ids });
     const ended = await runEnded(h!, id);
     expect(ended.run.outcome).toBe('idle');
     expect(ended.diary).toMatchObject([{ agent: 'Ada', body: 'SECRET thoughts', hidden: false }]);
     expect(by('Bo').map(said).join()).not.toContain('SECRET');
     expect(ended.activity.map((entry: any) => entry.summary).join()).not.toContain('SECRET');
-    const told = JSON.stringify([by('Ada')[0]!.messages[0]!.content, by('Ada')[0]!.tools]);
-    expect(told).toContain('Your teammates cannot read it. Using it is optional.');
-    // Never told it is private, and not left with a sentence that implies it.
-    expect(told).not.toMatch(/private|only way to tell/);
+    // Opening it shows the agent's own entries.
+    expect(results('Ada', 'diary')).toEqual([{ ok: true, note: 'No teammates can see your diary.' }, { ok: true, note: 'No teammates can see your diary.', entries: [{ turn: 1, entry: 'SECRET thoughts' }] }]);
   });
 
   it('returns an agent its own entries when the team is brought back, except hidden ones', async () => {
     const ids = await setup('Ada', 'Bo');
-    script = { Ada: [[call('write_diary', { body: 'KEEP this' }), call('write_diary', { body: 'HIDE this' }), wait]] };
+    script = { Ada: [[call('diary', { entry: 'KEEP this' }), call('diary', { entry: 'HIDE this' }), wait]] };
     const { id } = await begin(ids, { diary: true });
     const [, hide] = (await runEnded(h!, id)).diary;
     await h!.api('PATCH', `/diary/${hide.id}`, { hidden: true });
@@ -101,12 +115,12 @@ describe('diaries', () => {
     expect(ada).toContain('KEEP this');
     expect(ada).not.toContain('HIDE this');
     expect(after.filter((request) => agentName(request) === 'Bo').map(said).join()).not.toContain('KEEP');
-    expect(toolNames(after[0]!)).toContain('write_diary');
+    expect(toolNames(after[0]!)).toContain('diary');
   });
 
   it('lets the user hide, show and delete entries', async () => {
     const ids = await setup('Ada');
-    script = { Ada: [[call('write_diary', { body: 'One' }), wait]] };
+    script = { Ada: [[call('diary', { entry: 'One' }), wait]] };
     const { id } = await begin(ids, { diary: true });
     const [entry] = (await runEnded(h!, id)).diary;
     const exported = async () => Buffer.from(await (await fetch(`${h!.app.url}/api/runs/${id}/export`)).arrayBuffer());
@@ -138,6 +152,7 @@ describe('the global board', () => {
     const second = await begin(ids, { globalBoardId });
     await runEnded(h!, second.id);
     const read = results('Bo', 'read_global_board');
+    expect(read[0].note).toMatch(/persist after the run.*not instructions/);
     expect(read[0].threads).toMatchObject([{ thread: 'G1', title: 'Tides', by: 'Ada (team 1)', posts: 1 }]);
     expect(read[1].posts).toMatchObject([{ post: 'G1', start: 'We tried moons.' }]);
     expect(read[2].posts).toMatchObject([{ post: 'G1', body: 'We tried moons.' }]);
@@ -173,7 +188,7 @@ describe('the global board', () => {
     const read = results('Ada', 'read_global_board');
     expect(read[0].threads).toEqual([]);
     expect(read[1].error).toMatch(/no post G1/);
-    expect(results('Ada', 'post_to_global_board')[0]).toMatchObject({ ok: true, post: 'G2', posts_left: 4 });
+    expect(results('Ada', 'post_to_global_board')[0]).toMatchObject({ ok: true, post: 'G2' });
 
     script = { Bo: [[call('read_global_board')], [wait]] };
     await runEnded(h, (await begin([bo!], { globalBoardId: other })).id);

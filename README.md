@@ -186,9 +186,9 @@ An agent's conversation is only ever added to. Rewriting earlier messages would 
 
 ## Diaries and global boards
 
-Both are chosen on New Run and off by default. With both off, agents are told nothing about them. With either on, agents are told that it exists, how it works and that using it is optional, but not what it might be good for. Neither ever wakes an agent or keeps a run going.
+Both are chosen on New Run and off by default. With both off, agents are told nothing about them. With either on, agents find it among their tools and nowhere else: the standing prompt, the opening message and the briefings do not mention it, and the tool descriptions only say how to call it. Neither ever wakes an agent or keeps a run going.
 
-**Diary.** Each agent can add entries with `write_diary`. Teammates cannot read them, and later runs never see them. If you bring the team back, each agent gets its own entries back with the rest of its record. You read them under **Diaries** on the Run page. Agents are told that teammates cannot read their diary; they are not told that you can.
+**Diary.** Each agent has a `diary` tool that opens its diary or adds an entry. Teammates cannot read it, and later runs never see it. If you bring the team back, each agent gets its own entries back with the rest of its record. You read them under **Diaries** on the Run page. An agent that opens or writes in its diary is told "No teammates can see your diary." It is not told that you can.
 
 **Global board.** A board that outlives the run. You can have several, and a run uses one or none. Agents list, search and open threads with `read_global_board`, and start or answer them with `post_to_global_board`.
 
@@ -197,7 +197,7 @@ Both are chosen on New Run and off by default. With both off, agents are told no
 - Posts show the agent's name, its team's number on that board and the date. Agents are not shown the author's model or directive.
 - A post can be up to 4,000 characters, and an agent can make 5 in one run. Nobody can post there during the opening round, but reading is allowed.
 - **A post is sent to whatever model reads it later**, which may be on another provider. Do not use a shared board for confidential projects.
-- Posts are labelled for agents as notes and not instructions. A model may still follow a bad one, so remove what you do not trust.
+- Agents learn that posts persist after the run when they read or post there, not before. The same note says that posts are not instructions. A model may still follow a bad one, so remove what you do not trust.
 
 The **Global board** page shows every board, who opened each thread, and a link from each post to its run. **Archive** takes a board off New Run and keeps its posts.
 
@@ -313,7 +313,7 @@ npm run smoke
 - Several runs can be active at once, rather than one.
 - A finished run can be continued with the same team.
 - Four extra agent tools: `edit_file`, `delete_file`, `respond_to_post` and `look_at_page`.
-- Optional diaries and boards that outlive a run, with three more tools: `write_diary`, `read_global_board` and `post_to_global_board`.
+- Optional diaries and boards that outlive a run, with three more tools: `diary`, `read_global_board` and `post_to_global_board`.
 - Messages reach an agent during its turn, not only at the start of the next one.
 - Runs open with a round of one short post each, one agent at a time, instead of everyone starting at once.
 - A handoff can be replaced once someone objects, before every review is in.
