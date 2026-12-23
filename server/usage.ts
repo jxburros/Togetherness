@@ -1,3 +1,4 @@
+import { priceOf } from './media.js';
 import type { Usage } from '@jxburros/ai-nugget';
 import { newId, type Db } from './db.js';
 import type { EventHub } from './events.js';
@@ -450,11 +451,17 @@ export class Ledger {
 /** Providers bill a picture by its size on screen, not its bytes: about this many tokens for the ones agents are shown. */
 export const IMAGE_TOKENS = 1500;
 
+/** What one part of a message counts for, in characters: text by its length, anything else by its price. */
+export function partChars(part: { type?: string } | null): number {
+  if (!part || part.type === 'text' || !part.type) return JSON.stringify(part ?? '').length;
+  return (priceOf(part) ?? IMAGE_TOKENS) * 4;
+}
+
 /** Characters a message counts for, with each picture at its token price. */
 function contentChars(content: unknown): number {
   if (typeof content === 'string') return content.length;
   if (!Array.isArray(content)) return JSON.stringify(content ?? '').length;
-  return content.reduce((sum: number, part) => sum + (part?.type === 'image' ? IMAGE_TOKENS * 4 : JSON.stringify(part).length), 0);
+  return content.reduce((sum: number, part) => sum + partChars(part), 0);
 }
 
 export function estimateRequestTokens(messages: Array<{ content: unknown; toolCalls?: unknown }>, tools: unknown): number {

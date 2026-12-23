@@ -259,7 +259,7 @@ function Summary({ state, onOpenFile, onView }: { state: RunState; onOpenFile: (
   const [handoff, ...earlier] = state.handoffs;
   // The list words each item for the export; here the heading already says where it comes from.
   const open = [...(handoff?.outstanding ?? []), ...state.unresolved.filter((item) => !item.startsWith('Listed as outstanding in handoff'))];
-  const looked = state.looks.length;
+  const looked = state.looks.filter((look) => look.screen !== 'pdf').length;
   return (
     <div className="with-aside">
       {handoff ? (
@@ -556,7 +556,7 @@ function FilesPanel({ state, open, onOpen }: { state: RunState; open: string | n
   );
 }
 
-/** The pictures agents were shown of the pages they are building, newest first. */
+/** The pictures agents were shown of the pages they are building and the PDFs they opened, newest first. */
 function LooksPanel({ state }: { state: RunState }) {
   const [all, setAll] = useState(false);
   if (!state.looks.length) return null;
@@ -570,7 +570,7 @@ function LooksPanel({ state }: { state: RunState }) {
       <div className="looks">
         {(all ? newest : newest.slice(0, 12)).map((look) => (
           <a key={look.id} href={`/api/runs/${state.run.id}/looks/${look.id}`} target="_blank" rel="noreferrer">
-            <img loading="lazy" src={`/api/runs/${state.run.id}/looks/${look.id}`} alt={`${look.path} on a ${look.screen.replace('_', ' ')} screen`} />
+            <img loading="lazy" src={`/api/runs/${state.run.id}/looks/${look.id}`} alt={look.screen === 'print' ? `${look.path} as it prints` : look.screen === 'pdf' ? `Pages of ${look.path}` : `${look.path} on a ${look.screen.replace('_', ' ')} screen`} />
             <strong>{look.agent}</strong> <span className="small muted">{timeOfDay(look.at)} · {look.path}, {look.screen.replace('_', ' ')}{look.steps.length ? `, after ${look.steps.length} step${look.steps.length === 1 ? '' : 's'}` : ''}{look.notes.length ? ` · ${look.notes.length} note${look.notes.length === 1 ? '' : 's'}` : ''}</span>
           </a>
         ))}

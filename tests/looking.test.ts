@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { agentName, callsMade, type Brain, type FakeReply, type FakeRequest } from '../server/fake-provider.js';
 import { lookRequest } from '../server/runner/tools.js';
 import { estimateRequestTokens } from '../server/usage.js';
-import { findBrowser, PageViewer, type LookRequest } from '../server/viewer.js';
+import { findBrowser, PageViewer, type InspectRequest, type LookRequest } from '../server/viewer.js';
 import { unzipTo } from '../server/zip.js';
 import { harness, runEnded, tempDir, type Harness } from './helpers.js';
 
@@ -69,6 +69,9 @@ describe('offering the page viewer', () => {
   it('checks the steps before opening anything', () => {
     expect(lookRequest({ path: 'a.html' })).toEqual({ ok: true, request: { path: 'a.html', screen: 'desktop', steps: [], wholePage: false } });
     expect(lookRequest({ path: 'a.html', steps: [{ action: 'click', text: 'Go' }, { action: 'type', text: 'x' }] })).toMatchObject({ ok: false, error: 'Step 2 (type) needs a selector and text.' });
+    expect(lookRequest({ path: 'a.html', print: true, element: 'p' })).toMatchObject({ ok: false, error: 'Use one of element and print, not both.' });
+    expect(lookRequest({ path: 'a.html', print_from: 3 })).toMatchObject({ ok: true, request: { printFrom: 3 } });
+    expect(lookRequest({ path: 'a.html', region: { x: 0, y: 0, width: 0, height: 5 } })).toMatchObject({ ok: false });
     expect(lookRequest({ path: 'a.html', steps: Array(11).fill({ action: 'press', key: 'Tab' }) })).toMatchObject({ ok: false });
   });
 
@@ -104,6 +107,76 @@ describe('looking at a page', () => {
     expect(notes).toContain('Not loaded: missing.css (there is no such file)');
     expect(notes).toMatch(/scrolls sideways\. Reaching past the edge: div#wide/);
     expect(notes).toContain('Step 3 (click "No such thing") did not work');
+  });
+
+  const jpegSize = (image: Buffer) => {
+    for (let at = 2; at < image.length; at += 2 + image.readUInt16BE(at + 2)) if (image[at + 1] === 0xc0) return { width: image.readUInt16BE(at + 7), height: image.readUInt16BE(at + 5) };
+    throw new Error('no size');
+  };
+  const tall = `${head}<style>body{margin:0}div{height:1000px}</style><div>one</div><div>two</div><div id="three">three</div><div>four</div><div>five</div>`;
+
+  inBrowser('scrolls to an element, on one screen and on a page too long for one picture', async () => {
+    const notes = async (request: Partial<LookRequest>) => (await look({ 'index.html': tall }, request)).notes.join('\n');
+    const scroll = [{ action: 'scroll' as const, selector: '#three' }];
+    expect(await notes({ steps: scroll })).toContain('one screen of 844, starting at 2000.');
+    expect(await notes({ steps: [{ action: 'scroll', text: 'four' }] })).toContain('starting at 3000.');
+    expect(await notes({ wholePage: true })).toContain('shows 2400 of them, starting at 0.');
+    expect(await notes({ wholePage: true, steps: scroll })).toContain('shows 2400 of them, starting at 2000.');
+    // The picture moves too, not only what is said about it.
+    const [top, down] = [await look({ 'index.html': tall }, { wholePage: true }), await look({ 'index.html': tall }, { wholePage: true, steps: scroll })];
+    expect(top.image.equals(down.image)).toBe(false);
+  });
+
+  inBrowser('shows one element or one region', async () => {
+    const files = { 'index.html': `${tall}<p id="box" style="width:120px;height:50px;margin:0;background:red"></p><p id="none" style="display:none"></p>` };
+    const element = await look(files, { element: '#box' });
+    expect(jpegSize(element.image)).toEqual({ width: 120, height: 50 });
+    expect(element).toMatchObject({ width: 120, height: 50 });
+    const region = await look(files, { region: { x: 10, y: 4990, width: 100, height: 40 } });
+    expect(jpegSize(region.image)).toEqual({ width: 100, height: 40 });
+    expect(await look(files, { element: 'body' })).toMatchObject({ height: 2400, notes: [expect.stringContaining('Use region to see the rest')] });
+    await expect(look(files, { element: '#none' })).rejects.toThrow(/could not be shown|takes up no room/);
+    await expect(look(files, { element: '#missing' })).rejects.toThrow(/nothing on the page matched/);
+    await expect(look(files, { region: { x: 0, y: 9000, width: 10, height: 10 } })).rejects.toThrow(/outside the page, which is 390x5050/);
+  });
+
+  inBrowser('shows how a page prints and counts the sheets', async () => {
+    const sheet = '<section style="break-after:page">x</section>';
+    const files = { 'index.html': `${head}<style>@media print{.screen{display:none}}</style><p class="screen" style="height:9000px">screen only</p>${sheet.repeat(5)}<p>last</p>`, 'a4.html': `${head}<style>@page{size:A4 landscape}</style>one` };
+    const first = await look(files, { printFrom: 1 });
+    expect(first.notes.join()).toMatch(/takes 6 sheets of Letter\. The picture shows sheets 1 to 4/);
+    expect(jpegSize(first.image)).toEqual({ width: first.width, height: first.height });
+    expect((await look(files, { printFrom: 5 })).notes.join()).toContain('sheets 5 to 6');
+    await expect(look(files, { printFrom: 7 })).rejects.toThrow(/no page 7: the last one is 6/);
+    expect((await look(files, { path: 'a4.html', printFrom: 1 })).notes.join()).toContain('1 sheet of A4 (landscape)');
+  });
+
+  inBrowser('says when the text for an agent without vision is not all of it', async () => {
+    const seen = await look({ 'index.html': `${head}<p>${'word '.repeat(2000)}</p>` });
+    expect(seen.text).toMatch(/This is the first 3000 of 9999 characters\. inspect_dom gives the rest\./);
+  });
+
+  inBrowser('reports the console, the text and the elements of a page', async () => {
+    const root = tempDir('inspect');
+    fs.writeFileSync(path.join(root, 'index.html'), `${head}<style>button{color:rgb(1, 2, 3)}</style><input value="before"><button id="go" class="big" onclick="console.log('clicked', {a: 1}); this.textContent = 'Done'">Go</button><i hidden>secret</i><p>${'long '.repeat(3000)}</p><script>console.warn('careful'); console.table; for (let i = 0; i < 70; i += 1) console.log('line ' + i)</script>`);
+    const inspect = (request: Partial<InspectRequest>) => new PageViewer(browser!).inspect(root, { path: 'index.html', screen: 'phone', steps: [], styles: [], textFrom: 0, ...request }, signal);
+    const page = await inspect({});
+    expect(page.console.slice(0, 2)).toEqual(['warning: careful', 'log: line 0']);
+    expect(page.console.at(-1)).toBe('(11 more lines were left out)');
+    expect(page.text).toMatchObject({ from: 0, content: expect.stringMatching(/^Go/) });
+    expect(page.text!.content).not.toContain('secret');
+    expect(page.text!.content).toHaveLength(12_000);
+    expect((await inspect({ textFrom: 12_000 })).text!.content.length).toBe(page.text!.length - 12_000);
+
+    const elements = (await inspect({ selector: '#go, input, i', styles: ['color'], steps: [{ action: 'type', selector: 'input', text: 'after' }, { action: 'click', selector: '#go' }] })).elements!;
+    expect(elements.matched).toBe(3);
+    expect(elements.shown).toMatchObject([
+      { tag: 'input', value: 'after', visible: true },
+      { tag: 'button', text: 'Done', attributes: { id: 'go', class: 'big' }, styles: { color: 'rgb(1, 2, 3)' } },
+      { tag: 'i', visible: false },
+    ]);
+    expect((await inspect({ selector: '.nothing' })).elements).toEqual({ matched: 0, shown: [] });
+    await expect(inspect({ selector: 'a[[' })).rejects.toThrow(/selector could not be used/);
   });
 
   inBrowser('says when a page only works through a web server', async () => {

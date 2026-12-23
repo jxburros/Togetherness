@@ -5,10 +5,16 @@ import type { FileChange, Workspace } from '../workspace.js';
 const MAX_FILE_DIFF_CHARS = 6000;
 const MAX_TOTAL_DIFF_CHARS = 20_000;
 
-/** The changed parts, without the file header; null when they are longer than `max`. */
-function changedParts(path: string, before: string, after: string, max: number): string | null {
+/** The changed parts, without the file header. Empty when nothing changed. */
+export function changedLines(path: string, before: string, after: string): string {
   const patch = createTwoFilesPatch(path, path, before, after, '', '', { context: 3 });
-  const hunks = patch.slice(Math.max(0, patch.indexOf('@@'))).trimEnd();
+  const start = patch.indexOf('@@');
+  return start < 0 ? '' : patch.slice(start).trimEnd();
+}
+
+/** The same, or null when it is longer than `max`. */
+function changedParts(path: string, before: string, after: string, max: number): string | null {
+  const hunks = changedLines(path, before, after);
   return hunks.length <= max ? hunks : null;
 }
 
@@ -39,6 +45,17 @@ export class FileAwareness {
   saw(path: string): void {
     const { path: rel, revision, content } = this.workspace.read(path);
     this.know(rel, revision, content);
+  }
+
+  /** The agent has just been shown everything that changed from this revision to the current one. */
+  sawChangesFrom(path: string, revision: string): void {
+    if (this.known.get(path)?.revision === revision) this.saw(path);
+  }
+
+  /** What the agent knows of a file, also under the name it had before a teammate moved it. */
+  private knownOf(path: string, changes: FileChange[]): { revision: string; content: string } | undefined {
+    const from = changes.findLast((change) => change.op === 'create')?.moved;
+    return this.known.get(path) ?? (from ? this.known.get(from) : undefined);
   }
 
   private know(path: string, revision: string, content: string): void {
@@ -97,7 +114,7 @@ export class FileAwareness {
     for (const [path, changes] of files) {
       if (news && !news.has(path)) continue;
       const entry = this.describe(path, changes);
-      const before = this.known.get(path);
+      const before = this.knownOf(path, changes);
       if (entry.standing === 'older' && before) {
         const after = this.workspace.contentAfter(changes.at(-1)!.id);
         const hunks = changedParts(path, before.content, after, Math.min(MAX_FILE_DIFF_CHARS, room));
@@ -132,11 +149,11 @@ export class FileAwareness {
   private describe(path: string, changes: FileChange[]): FileNews {
     const last = changes.at(-1)!;
     const names = (list: FileChange[]) => [...new Set(list.map((change) => change.agent_name))].join(', ');
-    const known = this.known.get(path);
-    if (last.op === 'delete') return { path, what: `deleted by ${last.agent_name}`, standing: 'deleted', diff: null };
+    const known = this.knownOf(path, changes);
+    if (last.op === 'delete') return { path, what: last.moved ? `moved to ${last.moved} by ${last.agent_name}` : `deleted by ${last.agent_name}`, standing: 'deleted', diff: null };
     const created = changes.findLastIndex((change) => change.op === 'create');
     const edits = changes.slice(created + 1);
-    const what = [created >= 0 ? `created by ${changes[created]!.agent_name}` : '', edits.length ? `edited by ${names(edits)}` : ''].filter(Boolean).join(', ');
+    const what = [created >= 0 ? `${changes[created]!.moved ? `moved from ${changes[created]!.moved}` : 'created'} by ${changes[created]!.agent_name}` : '', edits.length ? `edited by ${names(edits)}` : ''].filter(Boolean).join(', ');
     return { path, what, standing: !known ? 'unread' : known.revision === last.rev_after ? 'current' : 'older', diff: null };
   }
 }

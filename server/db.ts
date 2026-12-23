@@ -309,7 +309,9 @@ CREATE TABLE IF NOT EXISTS file_changes (
   rev_after TEXT NOT NULL,
   before TEXT,
   after TEXT NOT NULL,
-  ts INTEGER NOT NULL
+  ts INTEGER NOT NULL,
+  -- The other path, when a file was moved: recorded as a deletion and a creation.
+  moved TEXT
 );
 CREATE INDEX IF NOT EXISTS file_changes_run ON file_changes (run_id, id);
 
@@ -380,6 +382,7 @@ export class Db {
     if (!has('requests', 'purpose')) this.raw.exec('ALTER TABLE requests ADD COLUMN purpose TEXT');
     if (!has('runs', 'diary')) this.raw.exec('ALTER TABLE runs ADD COLUMN diary INTEGER NOT NULL DEFAULT 0');
     if (!has('runs', 'global_board_id')) this.raw.exec('ALTER TABLE runs ADD COLUMN global_board_id TEXT');
+    if (!has('file_changes', 'moved')) this.raw.exec('ALTER TABLE file_changes ADD COLUMN moved TEXT');
     if (!has('runs', 'global_seen')) this.raw.exec('ALTER TABLE runs ADD COLUMN global_seen INTEGER NOT NULL DEFAULT 0');
     if (!has('runs', 'number')) {
       this.raw.exec('ALTER TABLE runs ADD COLUMN number INTEGER');
