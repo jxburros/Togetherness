@@ -3,6 +3,7 @@ import path from 'node:path';
 import { Board } from '../board.js';
 import { isCapabilityView, storedCapabilities, type CapabilityView } from '../capabilities.js';
 import { diaryOf } from '../diary.js';
+import { agentRuns } from '../history.js';
 import { boardForRun, boardName, GlobalBoard, globalPostsOf, newestGlobalPost } from '../global-board.js';
 import { newId, parseJson, type Db } from '../db.js';
 import type { EventHub } from '../events.js';
@@ -15,6 +16,8 @@ import { ReportCards } from './cards.js';
 import { ProviderGate } from './gate.js';
 import { FACTORY_DEFAULTS, limitsFromDefaults, mergeDefaults, mergeLimits, type Limits, type RunDefaults, type RunOptions } from './limits.js';
 import { RunController, type AgentSeed } from './run.js';
+
+const MAX_TITLE_CHARS = 80;
 
 /** Most patches a run's quilt is drawn with. */
 const MAX_PATCHES = 480;
@@ -45,6 +48,8 @@ interface RunRow {
   diary: number;
   global_board_id: string | null;
   global_seen: number;
+  number: number;
+  title: string | null;
 }
 
 /** The limits a stored run had, for runs that are no longer live. */
@@ -74,6 +79,7 @@ interface RunAgentRow {
 
 interface HandoffRow {
   id: number;
+  proposer_id: string;
   proposer_name: string;
   body: string;
   outstanding: string;
@@ -225,7 +231,7 @@ export class RunManager {
     // The run keeps its own copy of the directive, roster and instructions; later edits to agents do not change it.
     this.db.tx(() => {
       this.db.run(
-        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, global_board_id, global_seen, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, global_board_id, global_seen, started_at, number) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM runs))`,
         id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, globalBoardId, globalSeen, Date.now(),
       );
       for (const seed of seeds) {
@@ -312,8 +318,26 @@ export class RunManager {
       outcome: row.outcome,
       startedAt: row.started_at,
       endedAt: row.ended_at,
-      agents: this.db.all<{ name: string }>('SELECT name FROM run_agents WHERE run_id = ? ORDER BY position', row.id).map((agent) => agent.name),
+      number: row.number,
+      title: row.title,
+      agents: this.db.all<Pick<RunAgentRow, 'agent_id' | 'name' | 'look' | 'picture' | 'position'>>('SELECT agent_id, name, look, picture, position FROM run_agents WHERE run_id = ? ORDER BY position', row.id)
+        .map((agent) => ({ id: agent.agent_id, name: agent.name, look: agent.look ?? agent.position, picture: agent.picture })),
     }));
+  }
+
+  /** Give a run a title, or take it away with an empty one. Agents never see it. */
+  rename(id: string, input: unknown): void {
+    this.row(id);
+    const title = typeof input === 'string' ? input.replace(/\s+/g, ' ').trim() : '';
+    if (title.length > MAX_TITLE_CHARS) throw new InputError(`A title may be at most ${MAX_TITLE_CHARS} characters.`);
+    this.db.run('UPDATE runs SET title = ? WHERE id = ?', title || null, id);
+    this.hub.emit('runs');
+    this.hub.emit(`run:${id}`);
+  }
+
+  /** An agent's runs, with its diary and report cards. */
+  agentRuns(agentId: string) {
+    return agentRuns(this.db, this.cards, agentId);
   }
 
   private row(id: string): RunRow {
@@ -336,11 +360,12 @@ export class RunManager {
     const board = live?.board ?? new Board(this.db, this.hub, id, agentRows.map((agent) => ({ id: agent.agent_id, name: agent.name })));
     const handoffs = this.db.all<HandoffRow>('SELECT * FROM handoffs WHERE run_id = ? ORDER BY id DESC', id).map((handoff) => ({
       id: handoff.id,
+      proposerId: handoff.proposer_id,
       proposer: handoff.proposer_name,
       body: handoff.body,
       outstanding: parseJson<string[]>(handoff.outstanding, []),
       status: handoff.status,
-      reviews: parseJson<Array<{ name: string; verdict: string; issue?: string }>>(handoff.reviews, []),
+      reviews: parseJson<Array<{ agentId?: string; name: string; verdict: string; issue?: string }>>(handoff.reviews, []),
       createdAt: handoff.created_at,
       resolvedAt: handoff.resolved_at,
     }));
@@ -378,6 +403,8 @@ export class RunManager {
     return {
       run: {
         id: row.id,
+        number: row.number,
+        title: row.title,
         directive: row.directive,
         folder: row.folder,
         status: live ? live.status : row.status,

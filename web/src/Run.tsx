@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, clock, dateTime, money, timeOfDay, tokens, useAction, useLive } from './api';
-import { AgentIcon, FileBlock, Quilt, type Look, type QuiltData } from './Blocks';
+import { api, clock, count, dateTime, money, timeOfDay, tokens, useAction, useLive } from './api';
+import { AgentIcon, FileBlock, QuiltView, type Look, type QuiltData } from './Blocks';
 import { Board, type Post } from './Board';
 import { CapabilityList, type Capabilities, type CapabilityView } from './Capabilities';
 import { Diff } from './Diff';
@@ -9,10 +9,13 @@ import { FileViewer } from './FileViewer';
 import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits';
 import { Markdown, type FileRef } from './Markdown';
 import { CapBar, type CapView } from './Providers';
+import { RunStatus, duration, runName } from './Runs';
 
 interface RunState {
   run: {
     id: string;
+    number: number;
+    title: string | null;
     directive: string;
     folder: string;
     status: 'running' | 'paused' | 'ended';
@@ -36,7 +39,7 @@ interface RunState {
   agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; capabilities: Capabilities | null; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
   posts: Post[];
   activity: Array<{ id: number; at: number; agent: string | null; kind: string; summary: string }>;
-  handoffs: Array<{ id: number; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ name: string; verdict: string; issue?: string }>; createdAt: number }>;
+  handoffs: Array<{ id: number; proposerId: string; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ agentId?: string; name: string; verdict: string; issue?: string }>; createdAt: number }>;
   files: Array<{ path: string; created: boolean; deleted: boolean; disk: string; changes: Array<{ id: number; agent_name: string; op: string; ts: number }> }>;
   usage: Array<{ connectionId: string; connectionName: string; usage: any; byModel: Array<{ model: string; requests: number; cost: number }> }>;
   connections: Array<{ id: string; name: string; kind: string; currency: string; cap: CapView }>;
@@ -60,56 +63,88 @@ interface Card {
   record: string;
 }
 
-const OUTCOMES: Record<string, string> = {
-  handoff: 'Finished: the team approved the handoff',
-  idle: 'Ended idle',
-  stopped: 'Stopped',
-  limit: 'Ended at a limit',
-  blocked: 'Ended blocked',
-  interrupted: 'Interrupted',
-};
+type Handoff = RunState['handoffs'][number];
 
-export function Run({ runId }: { runId: string }) {
+export function Run({ runId, tab }: { runId: string; tab: string }) {
   const { data, error } = useLive<RunState>(`/runs/${runId}`, [`run:${runId}`, 'usage', 'runs']);
   const [openFile, setOpenFile] = useState<string | null>(null);
   const [viewing, setViewing] = useState<FileRef | null>(null);
   const view = useCallback((ref: FileRef) => setViewing(ref), []);
   if (error && !data) return <p className="error">{error}</p>;
   if (!data) return <p className="muted">Loading…</p>;
-  const ended = data.run.status === 'ended';
+  const { run } = data;
+  const ended = run.status === 'ended';
+  const waiting = ended ? 0 : data.posts.filter((post) => post.ask?.waitingOn.includes('Jeffrey')).length;
+  const tabs: Array<[key: string, label: string, amount?: number]> = [
+    ...(ended ? [['summary', 'Summary'] as [string, string]] : []),
+    ['board', 'Board', data.posts.length],
+    ['files', 'Files', data.files.length],
+    ['team', data.cards.length ? 'Team and report cards' : 'Team', data.agents.length],
+    ...(run.diary ? [['diaries', 'Diaries', data.diary.length] as [string, string, number]] : []),
+    ...(run.globalBoard ? [['global', 'Global board', data.globalPosts.filter((post) => !post.deleted).length] as [string, string, number]] : []),
+    ['usage', 'Usage and log'],
+  ];
+  // Without a choice, a run is followed on its board and read in its summary.
+  const shown = tabs.find(([key]) => key === tab)?.[0] ?? tabs[0]![0];
+  const showFile = (path: string | null) => {
+    setOpenFile(path);
+    window.location.hash = `/run/${runId}/files`;
+  };
 
   return (
     <section className="run">
       <Controls state={data} />
-      <Quilt quilt={data.quilt} agents={data.agents} />
-      <Team state={data} />
-      {ended ? <BringBack state={data} /> : null}
-      {ended ? <Summary state={data} onOpenFile={setOpenFile} onView={view} /> : null}
-      <ReportCards state={data} onView={view} />
-      <details className="directive" open={!ended && data.posts.length === 0}>
-        <summary>Directive · <code>{data.run.folder}</code></summary>
-        <div className="panel"><Markdown body={data.run.directive} /></div>
-      </details>
-      <div className="columns">
-        <div className="col main">
-          <Board runId={data.run.id} live={!ended} posts={data.posts} agents={data.agents} files={data.files} handoffs={data.handoffs} onOpen={view} />
-        </div>
-        <div className="col side">
-          <FilesPanel state={data} open={openFile} onOpen={setOpenFile} />
-          <LooksPanel state={data} />
-          {data.run.diary ? <DiaryPanel entries={data.diary} /> : null}
-          {data.run.globalBoard ? <GlobalPostsPanel board={data.run.globalBoard} posts={data.globalPosts} /> : null}
-          <UsagePanel state={data} />
-          <ActivityPanel state={data} />
-        </div>
+      <QuiltView quilt={data.quilt} agents={data.agents} live={!ended} />
+      <nav className="subtabs" aria-label="Parts of this run">
+        {tabs.map(([key, label, amount]) => (
+          <a key={key} href={`#/run/${runId}/${key}`} className={shown === key ? 'on' : ''} aria-current={shown === key ? 'true' : undefined}>
+            {label}{amount === undefined ? null : <span className="muted"> {amount}</span>}
+            {key === 'board' && waiting ? <span className="chip live">Waiting for you</span> : null}
+          </a>
+        ))}
+      </nav>
+      {shown === 'summary' ? <Summary state={data} onOpenFile={showFile} onView={view} /> : null}
+      {/* Kept while another part is open, so that a message being written is not lost. */}
+      <div className="with-aside" hidden={shown !== 'board'}>
+        <Board runId={run.id} live={!ended} posts={data.posts} agents={data.agents} files={data.files} handoffs={data.handoffs} onOpen={view} />
+        <aside>
+          <TeamStatus state={data} />
+          {ended ? null : <Directive run={run} />}
+        </aside>
       </div>
-      {viewing ? <FileViewer key={`${viewing.path}:${viewing.start}:${viewing.revision}`} runId={data.run.id} target={viewing} onClose={() => setViewing(null)} /> : null}
+      {shown === 'files' ? <><FilesPanel state={data} open={openFile} onOpen={setOpenFile} />{ended && data.files.length ? <Restore state={data} /> : null}<LooksPanel state={data} /></> : null}
+      {shown === 'team' ? <Team state={data} onView={view} /> : null}
+      {shown === 'diaries' ? <DiaryPanel entries={data.diary} /> : null}
+      {shown === 'global' && run.globalBoard ? <GlobalPostsPanel board={run.globalBoard} posts={data.globalPosts} /> : null}
+      {shown === 'usage' ? <div className="halves"><UsagePanel state={data} /><ActivityPanel state={data} /></div> : null}
+      {viewing ? <FileViewer key={`${viewing.path}:${viewing.start}:${viewing.revision}`} runId={run.id} target={viewing} onClose={() => setViewing(null)} /> : null}
     </section>
+  );
+}
+
+function Directive({ run }: { run: RunState['run'] }) {
+  return <div><h2>Directive</h2><div className="clamp"><Markdown body={run.directive} /></div><p className="small muted"><code>{run.folder}</code></p></div>;
+}
+
+/** The run's number or title, which can be changed at any time. */
+function RunTitle({ run }: { run: RunState['run'] }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const action = useAction();
+  if (draft === null) return <h1>{runName(run)} <button className="btn link small" onClick={() => setDraft(run.title ?? '')}>{run.title ? 'Rename' : 'Add a title'}</button></h1>;
+  const save = () => action.run(async () => { await api('PATCH', `/runs/${run.id}`, { title: draft }); setDraft(null); });
+  return (
+    <form className="row wrap title-form" onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') setDraft(null); }}>
+      <input autoFocus aria-label="Title of this run" maxLength={80} value={draft} placeholder={`Run ${run.number}`} onChange={(event) => setDraft(event.target.value)} />
+      <button className="btn primary" disabled={action.busy}>Save</button>
+      <button type="button" className="btn" onClick={() => setDraft(null)}>Cancel</button>
+      {action.error ? <span className="error">{action.error}</span> : null}
+    </form>
   );
 }
 
 function Controls({ state }: { state: RunState }) {
   const { run } = state;
+  const [returning, setReturning] = useState(false);
   const action = useAction();
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState(false);
@@ -125,32 +160,36 @@ function Controls({ state }: { state: RunState }) {
   const elapsed = run.status === 'running' ? anchor.ms + Math.max(0, now - anchor.at) : run.activeMs;
   const post = (path: string, body?: unknown) => action.run(() => api('POST', `/runs/${run.id}/${path}`, body));
   const atLimit = run.pauseReason === 'limit_calls' || run.pauseReason === 'limit_time';
-  const pageLooks = state.looks.filter((look) => look.screen !== 'pdf').length;
-  const sewn = `${run.callsUsed} of ${run.limits.maxCalls} calls sewn in`;
-  const title = run.status === 'ended' ? OUTCOMES[run.outcome ?? ''] ?? run.outcome : run.status === 'paused' ? `Paused with ${sewn}` : sewn;
+  const cost = state.usage.reduce((sum, entry) => sum + entry.usage.capTally, 0);
+  const calls = `${run.callsUsed} of ${run.limits.maxCalls} calls`;
 
   return (
     <>
       <div className="controls">
         <div>
-          <h1>{title}</h1>
-          {run.status === 'ended'
-            ? <p>{sewn} over {clock(elapsed)}. Started {dateTime(run.startedAt)}.</p>
-            : <p>{run.status === 'paused' ? 'Stopped the clock at' : 'Running for'} {clock(elapsed)} of {run.limits.maxMinutes} minutes. {run.inFlight} call{run.inFlight === 1 ? '' : 's'} in flight, {run.queued} queued.</p>}
+          <RunTitle run={run} />
+          <p>
+            <RunStatus status={run.status} outcome={run.outcome} />{' '}
+            {run.title ? `Run ${run.number} · ` : ''}
+            {run.status === 'ended'
+              ? <>{duration(elapsed)} · {calls} · {money(cost, state.connections[0]?.currency)} · {dateTime(run.startedAt)}</>
+              : <>{clock(elapsed)} of {run.limits.maxMinutes} minutes · {calls} · {run.inFlight} in flight, {run.queued} queued</>}
+          </p>
         </div>
         <div className="row wrap">
           <a className="btn" href={`/api/runs/${run.id}/export`} download>Export</a>
-          {run.status !== 'ended' ? <>
+          {run.status === 'ended' ? <button className="btn primary" aria-expanded={returning} onClick={() => setReturning(!returning)}>Bring the team back</button> : <>
             {run.status === 'running'
               ? <button className="btn" disabled={action.busy} onClick={() => post('pause')}>Pause</button>
               : <button className="btn primary" disabled={action.busy} onClick={() => post('resume')}>Resume</button>}
             <button className="btn" aria-expanded={editing} onClick={() => setEditing(!editing)}>{editing ? 'Close limits' : 'Limits'}</button>
             <button className="btn stopnow" disabled={action.busy} onClick={() => post('stop')}>Stop Now</button>
-          </> : null}
+          </>}
         </div>
       </div>
-      {run.reason ? <p className="reason">{run.reason}</p> : null}
-      {run.outcome === 'handoff' ? <p className="notice">The approval means the reviewers read the files. {pageLooks ? `Agents looked at the pages in a browser ${pageLooks === 1 ? 'once' : `${pageLooks} times`}, but could not run anything else, so try it yourself.` : 'Nobody has tried it out yet.'}</p> : null}
+      {/* An accepted handoff says who approved it by itself. */}
+      {run.reason && !/^Handoff #\d+ by .* was accepted/.test(run.reason) ? <p className="reason">{run.reason}</p> : null}
+      {returning && run.status === 'ended' ? <BringBack state={state} onClose={() => setReturning(false)} /> : null}
       {run.status !== 'ended' && (editing || (run.status === 'paused' && atLimit)) ? (
         <div className="limits-editor">
           <div className="small muted">Any limit can be changed while the run is going; empty fields stay as they are. Changes apply from the next model call.</div>
@@ -175,15 +214,13 @@ function Controls({ state }: { state: RunState }) {
 }
 
 /** Ask a finished team something, or give it more to do. */
-function BringBack({ state }: { state: RunState }) {
+function BringBack({ state, onClose }: { state: RunState; onClose: () => void }) {
   const meta = useLive<{ defaults: { callsPerAgent: number; minutes: number } }>('/meta', []);
-  const [open, setOpen] = useState(false);
   const [body, setBody] = useState('');
   const [to, setTo] = useState('');
   const [limits, setLimits] = useState<Record<string, string>>({});
   const action = useAction();
   const defaults = meta.data?.defaults;
-  if (!open) return <div className="bring-back"><button className="btn primary" onClick={() => setOpen(true)}>Bring the team back</button> <span className="muted">to ask about the project or have something changed.</span></div>;
   return (
     <div className="card form">
       <h2>Bring the team back</h2>
@@ -209,111 +246,137 @@ function BringBack({ state }: { state: RunState }) {
       {action.error ? <p className="error">{action.error}</p> : null}
       <div className="row">
         <button className="btn primary" disabled={action.busy || !body.trim()} onClick={() => action.run(() => api('POST', `/runs/${state.run.id}/reassemble`, { body, mentions: to ? [to] : [], ...filled(limits) }))}>Send</button>
-        <button className="btn" onClick={() => setOpen(false)}>Cancel</button>
+        <button className="btn" onClick={onClose}>Cancel</button>
       </div>
     </div>
   );
 }
 
-function Summary({ state, onOpenFile, onView }: { state: RunState; onOpenFile: (path: string) => void; onView: (ref: FileRef) => void }) {
+/** What the team delivered, set as a document, next to what to know before relying on it. */
+function Summary({ state, onOpenFile, onView }: { state: RunState; onOpenFile: (path: string | null) => void; onView: (ref: FileRef) => void }) {
   const paths = state.files.map((file) => file.path).join('\n');
-  const handoff = state.handoffs[0];
-  const earlier = state.handoffs.slice(1);
+  const { run } = state;
+  const [handoff, ...earlier] = state.handoffs;
+  // The list words each item for the export; here the heading already says where it comes from.
+  const open = [...(handoff?.outstanding ?? []), ...state.unresolved.filter((item) => !item.startsWith('Listed as outstanding in handoff'))];
+  const looked = state.looks.filter((look) => look.screen !== 'pdf').length;
   return (
-    <div className="card summary">
-      <h2>Run Summary</h2>
-      <h3>Handoff</h3>
+    <div className="with-aside">
       {handoff ? (
-        <>
-          <div className="small muted">
-            #{handoff.id} by {handoff.proposer} · <span className={`chip ${handoff.status}`}>{handoff.status === 'accepted' ? 'accepted' : handoff.status === 'objected' ? 'returned with objections' : 'review not finished'}</span>
-            {handoff.reviews.length ? <> · {handoff.reviews.map((review) => `${review.name}: ${review.verdict === 'approve' ? 'approved' : review.verdict === 'object' ? 'objected' : 'did not review'}`).join(', ')}</> : null}
-          </div>
-          <div className="handoff-text"><Markdown body={handoff.body} files={paths} onOpen={onView} /></div>
-        </>
-      ) : <p className="muted">No handoff was proposed during this run.</p>}
-      {earlier.length ? (
-        <details>
-          <summary>{earlier.length} earlier proposal{earlier.length === 1 ? '' : 's'}</summary>
-          {earlier.map((entry) => (
-            <div key={entry.id} className="panel">
-              <div className="small muted">#{entry.id} by {entry.proposer} · {entry.status} · {entry.reviews.map((review) => `${review.name}: ${review.verdict}${review.issue ? ` (${review.issue})` : ''}`).join(', ')}</div>
-              <Markdown body={entry.body} files={paths} onOpen={onView} />
-            </div>
-          ))}
-        </details>
-      ) : null}
-      <h3>Unresolved</h3>
-      {state.unresolved.length ? <ul>{state.unresolved.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p className="muted">Nothing was left open.</p>}
-      <h3>Changed files</h3>
-      <Restore state={state} onOpenFile={onOpenFile} />
+        <article className="sheet">
+          <HandoffHead handoff={handoff} state={state} />
+          <div className="doc"><Markdown body={handoff.body} files={paths} onOpen={onView} /></div>
+          {earlier.length ? (
+            <footer>
+              <details>
+                <summary>{count(earlier.length, 'earlier version')}{earlier.some((entry) => entry.reviews.some((review) => review.issue)) ? ', with what reviewers objected to' : ''}</summary>
+                {earlier.map((entry) => (
+                  <div key={entry.id} className="earlier">
+                    <h3>By {entry.proposer}, {timeOfDay(entry.createdAt)}</h3>
+                    {entry.reviews.filter((review) => review.verdict === 'object').map((review) => <div key={review.name}><h4>{review.name} objected</h4><Markdown body={review.issue ?? ''} files={paths} onOpen={onView} /></div>)}
+                    <details><summary className="muted">Read this version</summary><Markdown body={entry.body} files={paths} onOpen={onView} /></details>
+                  </div>
+                ))}
+              </details>
+            </footer>
+          ) : null}
+        </article>
+      ) : <div className="empty">The team did not propose a handoff. The board and the files show how far it got.</div>}
+      <aside>
+        <div className="left-open">
+          <h2>Left open</h2>
+          {open.length ? <ul>{open.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>The team listed nothing.</p>}
+          {run.outcome === 'handoff' ? <p className="small muted">Approval means the reviewers read the files. {looked ? `Agents looked at the pages in a browser ${looked === 1 ? 'once' : `${looked} times`}, but could not run anything else, so try it yourself.` : 'Nobody has tried it out yet.'}</p> : null}
+        </div>
+        <div>
+          <h2>Files</h2>
+          {state.files.length ? (
+            <>
+              <ul className="plain">{state.files.slice(0, MOST_FILES).map((file) => <li key={file.path}><button className="btn link flush" onClick={() => onOpenFile(file.path)}><code>{file.path}</code></button><span className="small muted">{changeKind(file)}</span></li>)}</ul>
+              <button className="btn link small flush" onClick={() => onOpenFile(null)}>{state.files.length > MOST_FILES ? `See all ${state.files.length}, compare or restore` : 'Compare or restore'}</button>
+            </>
+          ) : <p className="muted">The run changed no files.</p>}
+        </div>
+        <Directive run={run} />
+      </aside>
     </div>
   );
 }
 
-/** What each agent told the user about the run, next to what the app recorded about it. */
-function ReportCards({ state, onView }: { state: RunState; onView: (ref: FileRef) => void }) {
+const MOST_FILES = 10;
+
+function HandoffHead({ handoff, state }: { handoff: Handoff; state: RunState }) {
+  const by = state.agents.find((agent) => agent.id === handoff.proposerId);
+  const said = (verdict: string) => handoff.reviews.filter((review) => review.verdict === verdict);
+  const list = (reviews: Handoff['reviews']) => reviews.map((review) => review.name).join(', ').replace(/, ([^,]*)$/, ' and $1');
+  const [approved, objected, silent] = [said('approve'), said('object'), said('abstain')];
+  return (
+    <header>
+      {by ? <AgentIcon agent={by} size={48} /> : null}
+      <div>
+        <h2>Handoff from {by ? <a href={`#/agents/${by.id}`}>{handoff.proposer}</a> : handoff.proposer}</h2>
+        {handoff.status === 'accepted' ? null : <div className="error">{handoff.status === 'objected' ? 'Returned with objections' : 'The run ended before the review was finished'}</div>}
+      </div>
+      <div className="signed small">
+        {approved.map((review) => { const agent = state.agents.find((candidate) => candidate.name === review.name); return agent ? <AgentIcon key={review.name} agent={agent} size={26} /> : null; })}
+        <span>{[...(approved.length ? [`Approved by ${list(approved)}`] : []), ...(objected.length ? [`${list(objected)} objected`] : []), ...(silent.length ? [`${list(silent)} did not review`] : [])].join('. ') || 'Nobody else reviewed it'}</span>
+      </div>
+    </header>
+  );
+}
+
+/** Asking for report cards, and what to know about reading them. */
+function CardsIntro({ state }: { state: RunState }) {
   const action = useAction();
   const { run, cards } = state;
-  const ended = run.status === 'ended';
-  if (!cards.length && !ended) return null;
-  const ask = run.canAskForCards ? (
-    <button className="btn" disabled={action.busy} onClick={() => action.run(() => api('POST', `/runs/${run.id}/cards`))}>{cards.length ? 'Ask again' : 'Ask for report cards'}</button>
-  ) : null;
-  const error = action.error ? <p className="error">{action.error}</p> : null;
-  if (!cards.length) {
-    if (ask) return <div className="bring-back">{ask} <span className="muted">to hear privately from each agent how it went. About one call each.</span>{error}</div>;
-    return run.reportCards && Date.now() - (run.endedAt ?? 0) > 60_000 ? <p className="muted">No report cards were given. The app can no longer ask: it keeps a team's conversations only until it restarts, and only for the last few runs.</p> : null;
-  }
-  const paths = state.files.map((file) => file.path).join('\n');
-  const rounds = [...new Set(cards.map((card) => card.askedAt))];
-  const round = (at: number) => <div className="report-cards">{cards.filter((card) => card.askedAt === at).map((card) => <ReportCard key={card.id} card={card} look={state.agents.find((agent) => agent.id === card.agentId)} paths={paths} onView={onView} />)}</div>;
+  if (!cards.length && run.status !== 'ended') return null;
   return (
-    <div className="card">
-      <div className="row between"><h2>Report Cards</h2>{ask}</div>
-      <p className="muted">Each agent answered on its own, and teammates do not see it. These are opinions: compare them with the record under each name.</p>
-      {error}
-      {round(rounds[0]!)}
-      {rounds.slice(1).map((at) => <details key={at}><summary>Asked earlier, {dateTime(at)}</summary>{round(at)}</details>)}
-    </div>
+    <>
+      <div className="row wrap bring-back">
+        {run.canAskForCards ? <button className="btn" disabled={action.busy} onClick={() => action.run(() => api('POST', `/runs/${run.id}/cards`))}>{cards.length ? 'Ask again' : 'Ask for report cards'}</button> : null}
+        {cards.length ? <span className="muted">Each agent answered on its own, and teammates do not see it. These are opinions: compare them with the record under each name.</span>
+          : run.canAskForCards ? <span className="muted">to hear privately from each agent how it went. About one call each.</span>
+            : run.reportCards && Date.now() - (run.endedAt ?? 0) > 60_000 ? <span className="muted">No report cards were given. The app can no longer ask: it keeps a team's conversations only until it restarts, and only for the last few runs.</span> : null}
+      </div>
+      {action.error ? <p className="error">{action.error}</p> : null}
+    </>
   );
 }
 
-function ReportCard({ card, look, paths, onView }: { card: Card; look: Look | undefined; paths: string; onView: (ref: FileRef) => void }) {
+function ReportCard({ card, paths, onView }: { card: Card; paths: string; onView: (ref: FileRef) => void }) {
   const said = card.answers?.filter((answer) => answer.text !== null) ?? [];
   const nothing = card.answers?.filter((answer) => answer.text === null) ?? [];
   return (
-    <article>
-      <div className="row">
-        {look ? <AgentIcon agent={look} size={40} /> : null}
-        <div><h3>{card.agent}</h3><div className="small muted">{card.record} · {money(card.facts.cost, card.facts.currency)}</div></div>
-      </div>
+    <div className="report-card">
+      <h3>Report card</h3>
+      <div className="small muted">{card.record} · {money(card.facts.cost, card.facts.currency)}</div>
       {card.status === 'asking' ? <p className="muted" role="status">Answering…</p> : null}
       {card.status === 'unable' ? <p className="error">No card. {card.detail}</p> : null}
       {card.status === 'unread' ? <><p className="error">Its answer was not a report card.</p>{card.detail ? <p className="pre">{card.detail}</p> : null}</> : null}
       {said.map((answer) => <div key={answer.key}><h4>{answer.title}</h4><Markdown body={answer.text!} files={paths} onOpen={onView} /></div>)}
       {card.teammates.length ? <><h4>On teammates</h4>{card.teammates.map((entry, index) => <div key={index} className="on-teammate"><strong>{entry.name}</strong><Markdown body={entry.assessment} files={paths} onOpen={onView} /></div>)}</> : null}
       {nothing.length ? <p className="small muted">Nothing to report on: {nothing.map((answer) => answer.title.toLowerCase()).join('; ')}.</p> : null}
-    </article>
+    </div>
   );
 }
 
-function Restore({ state, onOpenFile }: { state: RunState; onOpenFile: (path: string) => void }) {
+/** Putting files back to how they were before the run. */
+function Restore({ state }: { state: RunState }) {
   const action = useAction();
   const [results, setResults] = useState<Array<{ path: string; status: string; detail?: string }> | null>(null);
   const restore = (paths: string[] | null, force = false) => action.run(async () => {
     setResults((await api('POST', `/runs/${state.run.id}/restore`, { paths, force })).results);
   });
-  if (state.files.length === 0) return <p className="muted">The run changed no files.</p>;
   const conflicts = results?.filter((result) => result.status === 'conflict') ?? [];
   return (
-    <>
+    <details className="fold">
+      <summary><strong>Restore files</strong> <span className="muted">to how they were before this run</span></summary>
       <div className="scroll"><table className="table small">
         <thead><tr><th>File</th><th>Change</th><th>On disk now</th><th></th></tr></thead>
         <tbody>
           {state.files.map((file) => (
             <tr key={file.path}>
-              <td><button className="btn link" onClick={() => onOpenFile(file.path)}><code>{file.path}</code></button></td>
+              <td><code>{file.path}</code></td>
               <td>{changeKind(file)} · {file.changes.length} change{file.changes.length === 1 ? '' : 's'} by {[...new Set(file.changes.map((change) => change.agent_name))].join(', ')}</td>
               <td>{DISK[file.disk] ?? file.disk}</td>
               <td>{file.disk !== 'restored' ? <button className="btn" disabled={action.busy} onClick={() => restore([file.path])}>Restore</button> : null}</td>
@@ -336,7 +399,7 @@ function Restore({ state, onOpenFile }: { state: RunState; onOpenFile: (path: st
           <button className="btn danger" onClick={() => { if (window.confirm('Overwrite the outside changes with the pre-run versions?')) void restore(conflicts.map((conflict) => conflict.path), true); }}>Restore anyway</button>
         </div>
       ) : null}
-    </>
+    </details>
   );
 }
 
@@ -366,34 +429,74 @@ const STATES: Record<string, string> = { ready: 'Ready', working: 'Working', wai
 /** Whether the agents know, next to what they can do. */
 const TOLD: Record<CapabilityView, string> = { hidden: ' (not told)', own: ' (told only this agent)', all: ' (told everyone)' };
 
-function Team({ state }: { state: RunState }) {
+const activityOf = (agent: RunState['agents'][number], live: boolean) => (live && agent.inFlight ? 'Model responding' : live && agent.queued ? 'Queued for a call' : STATES[agent.state] ?? agent.state);
+
+/** Who is on the run and what they are doing, beside the board. */
+function TeamStatus({ state }: { state: RunState }) {
   const live = state.run.status !== 'ended';
   return (
-    <div className="team">
-      {state.agents.map((agent) => {
-        const what = live && agent.inFlight ? 'Model responding' : live && agent.queued ? 'Queued for a call' : STATES[agent.state] ?? agent.state;
-        return (
-          <div className="member" key={agent.id}>
-            <AgentIcon agent={agent} size={64} />
+    <div>
+      <h2>Team</h2>
+      <ul className="plain team-status">
+        {state.agents.map((agent) => (
+          <li key={agent.id}>
+            <AgentIcon agent={agent} size={40} />
             <div>
-              <div className="agent-name">{agent.name}</div>
-              <div className={agent.state === 'blocked' ? 'error' : ''}>
-                {what}{live && agent.turnMs !== null && agent.turnMs >= 60_000 ? `, ${clock(agent.turnMs)} into this turn` : ''}{agent.reviewing && live ? ', reviewing' : ''}{agent.unread ? `, ${agent.unread} unread` : ''}, {agent.calls} call{agent.calls === 1 ? '' : 's'}
+              <a href={`#/agents/${agent.id}`}><strong>{agent.name}</strong></a>
+              <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>
+                {live || agent.state === 'blocked' ? `${activityOf(agent, live)}${live && agent.turnMs !== null && agent.turnMs >= 60_000 ? `, ${clock(agent.turnMs)} into this turn` : ''}${agent.reviewing && live ? ', reviewing' : ''} · ` : ''}{count(agent.calls, 'call')}
               </div>
-              <div className="small muted">{agent.connectionName} · {agent.model} · {agent.turns} turn{agent.turns === 1 ? '' : 's'}</div>
-              {agent.capabilities ? <div className="small muted">Can do: <CapabilityList capabilities={agent.capabilities} />{TOLD[state.run.capabilityView]}</div> : null}
-              {agent.detail ? <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>{agent.detail}</div> : null}
-              {agent.instructions ? (
-                <details className="small">
-                  <summary className="muted">Instructions for this run</summary>
-                  <p className="pre">{agent.instructions}</p>
-                </details>
-              ) : null}
+              {agent.detail && (live || agent.state === 'blocked') ? <div className="small muted two-lines">{agent.detail}</div> : null}
             </div>
-          </div>
-        );
-      })}
+          </li>
+        ))}
+      </ul>
     </div>
+  );
+}
+
+function Team({ state, onView }: { state: RunState; onView: (ref: FileRef) => void }) {
+  const live = state.run.status !== 'ended';
+  const paths = state.files.map((file) => file.path).join('\n');
+  const asked = state.cards.length > 0;
+  return (
+    <>
+      <CardsIntro state={state} />
+      <div className={asked ? 'team asked' : 'team'}>
+        {state.agents.map((agent) => {
+          // Newest first; earlier ones come from asking again.
+          const [card, ...older] = state.cards.filter((candidate) => candidate.agentId === agent.id);
+          return (
+            <article className="team-row" key={agent.id}>
+              <div className="member">
+                <AgentIcon agent={agent} size={64} />
+                <div>
+                  <a className="agent-name" href={`#/agents/${agent.id}`}>{agent.name}</a>
+                  <div className={agent.state === 'blocked' ? 'error' : ''}>
+                    {live || agent.state === 'blocked' ? `${activityOf(agent, live)}, ` : ''}{agent.reviewing && live ? 'reviewing, ' : ''}{agent.unread && live ? `${agent.unread} unread, ` : ''}{count(agent.calls, 'call')} in {count(agent.turns, 'turn')}
+                  </div>
+                  <div className="small muted">{agent.connectionName} · {agent.model}</div>
+                  {agent.capabilities ? <div className="small muted">Can do: <CapabilityList capabilities={agent.capabilities} />{TOLD[state.run.capabilityView]}</div> : null}
+                  {agent.detail ? <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>{agent.detail}</div> : null}
+                  {agent.instructions ? (
+                    <details className="small">
+                      <summary className="muted">Instructions for this run</summary>
+                      <p className="pre">{agent.instructions}</p>
+                    </details>
+                  ) : null}
+                </div>
+              </div>
+              {asked ? (
+                <div>
+                  {card ? <ReportCard card={card} paths={paths} onView={onView} /> : <p className="muted">No report card.</p>}
+                  {older.map((entry) => <details key={entry.id}><summary className="muted">Asked earlier, {dateTime(entry.askedAt)}</summary><ReportCard card={entry} paths={paths} onView={onView} /></details>)}
+                </div>
+              ) : null}
+            </article>
+          );
+        })}
+      </div>
+    </>
   );
 }
 
@@ -429,9 +532,8 @@ function FilesPanel({ state, open, onOpen }: { state: RunState; open: string | n
   const looks = new Map(state.agents.map((agent) => [agent.name, agent.look]));
   const opened = state.files.find((file) => file.path === open);
   return (
-    <div>
-      <h2>Files changed</h2>
-      {state.files.length === 0 ? <p className="muted small">No file changes yet.</p> : null}
+    <div className="files-panel">
+      {state.files.length === 0 ? <p className="muted">No file changes yet.</p> : null}
       <div className={state.files.length > 9 ? 'files many' : 'files'}>
         {state.files.map((file) => {
           const names = [...new Set(file.changes.map((change) => change.agent_name))];
@@ -460,13 +562,13 @@ function LooksPanel({ state }: { state: RunState }) {
   if (!state.looks.length) return null;
   const newest = [...state.looks].reverse();
   return (
-    <div>
+    <div className="looks-panel">
       <div className="row between">
         <h2>What agents saw</h2>
-        {newest.length > 6 ? <button className="btn link small" onClick={() => setAll(!all)}>{all ? 'Show recent' : `Show all ${newest.length}`}</button> : null}
+        {newest.length > 12 ? <button className="btn link small" onClick={() => setAll(!all)}>{all ? 'Show recent' : `Show all ${newest.length}`}</button> : null}
       </div>
       <div className="looks">
-        {(all ? newest : newest.slice(0, 6)).map((look) => (
+        {(all ? newest : newest.slice(0, 12)).map((look) => (
           <a key={look.id} href={`/api/runs/${state.run.id}/looks/${look.id}`} target="_blank" rel="noreferrer">
             <img loading="lazy" src={`/api/runs/${state.run.id}/looks/${look.id}`} alt={look.screen === 'print' ? `${look.path} as it prints` : look.screen === 'pdf' ? `Pages of ${look.path}` : `${look.path} on a ${look.screen.replace('_', ' ')} screen`} />
             <strong>{look.agent}</strong> <span className="small muted">{timeOfDay(look.at)} · {look.path}, {look.screen.replace('_', ' ')}{look.steps.length ? `, after ${look.steps.length} step${look.steps.length === 1 ? '' : 's'}` : ''}{look.notes.length ? ` · ${look.notes.length} note${look.notes.length === 1 ? '' : 's'}` : ''}</span>

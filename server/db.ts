@@ -129,7 +129,10 @@ CREATE TABLE IF NOT EXISTS runs (
   diary INTEGER NOT NULL DEFAULT 0,
   global_board_id TEXT,
   -- The newest global post when the run started; its agents see nothing newer from other runs.
-  global_seen INTEGER NOT NULL DEFAULT 0
+  global_seen INTEGER NOT NULL DEFAULT 0,
+  -- Runs are known by number; a title is the user's own and optional.
+  number INTEGER,
+  title TEXT
 );
 
 CREATE TABLE IF NOT EXISTS run_agents (
@@ -381,6 +384,11 @@ export class Db {
     if (!has('runs', 'global_board_id')) this.raw.exec('ALTER TABLE runs ADD COLUMN global_board_id TEXT');
     if (!has('file_changes', 'moved')) this.raw.exec('ALTER TABLE file_changes ADD COLUMN moved TEXT');
     if (!has('runs', 'global_seen')) this.raw.exec('ALTER TABLE runs ADD COLUMN global_seen INTEGER NOT NULL DEFAULT 0');
+    if (!has('runs', 'number')) {
+      this.raw.exec('ALTER TABLE runs ADD COLUMN number INTEGER');
+      this.all<{ id: string }>('SELECT id FROM runs ORDER BY started_at, rowid').forEach((run, index) => this.run('UPDATE runs SET number = ? WHERE id = ?', index + 1, run.id));
+    }
+    if (!has('runs', 'title')) this.raw.exec('ALTER TABLE runs ADD COLUMN title TEXT');
     this.raw.exec('DROP TABLE IF EXISTS usage_refreshes');
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {

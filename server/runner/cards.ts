@@ -139,6 +139,7 @@ export class ReportCards {
     this.held.set(runId, conversations.map((now) => (now.messages.length ? now : before.find((earlier) => earlier.agentId === now.agentId && earlier.messages.length) ?? now)));
     while (this.held.size > RUNS_HELD) this.held.delete(this.held.keys().next().value!);
     this.hub.emit(`run:${runId}`);
+    this.hub.emit('history');
   }
 
   canAsk(runId: string): boolean {
@@ -178,13 +179,16 @@ export class ReportCards {
       }
       this.db.run('UPDATE report_cards SET status = ?, detail = ?, answers = ? WHERE id = ?', result.status, result.detail, result.answers && JSON.stringify(result.answers), id);
       this.hub.emit(`run:${runId}`);
+      this.hub.emit('history');
     })).then(() => undefined).finally(() => {
       this.gate.leave(round);
       this.asking.delete(runId);
       this.hub.emit(`run:${runId}`);
+      this.hub.emit('history');
     });
     this.asking.set(runId, work);
     this.hub.emit(`run:${runId}`);
+    this.hub.emit('history');
   }
 
   private async askOne(runId: string, who: Conversation, ending: string, round: object, waiting: Set<() => void>): Promise<{ status: CardStatus; detail: string | null; answers: Answers | null }> {

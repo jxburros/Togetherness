@@ -30,31 +30,32 @@ function Text({ body, hidden }: { body: string; hidden: boolean }) {
   return hidden ? <details className="small"><summary className="muted">Hidden. Read it</summary><Markdown body={body} /></details> : <Markdown body={body} />;
 }
 
+export function DiaryCard({ entry, link = false }: { entry: DiaryEntry; /** Name the agent and link to its whole diary. */ link?: boolean }) {
+  return (
+    <article className="entry">
+      <div className="post-head">{link ? <strong><a href={`#/agents/${entry.agentId}/diary`}>{entry.agent}</a></strong> : null}<span className="muted small">Turn {entry.turn} · {timeOfDay(entry.at)}</span></div>
+      <Text body={entry.body} hidden={entry.hidden} />
+      <Moderate path={`/diary/${entry.id}`} what={`${entry.agent}'s diary entry from ${timeOfDay(entry.at)}`} hidden={entry.hidden} />
+    </article>
+  );
+}
+
 /** What each agent wrote in its diary on this run, newest first. */
 export function DiaryPanel({ entries }: { entries: DiaryEntry[] }) {
   const [only, setOnly] = useState<string | null>(null);
   const names = [...new Set(entries.map((entry) => entry.agent))];
   const shown = entries.filter((entry) => only === null || entry.agent === only).reverse();
   return (
-    <div>
-      <h2>Diaries</h2>
-      <p className="small muted">Teammates do not see these. An agent is told so when it opens or writes in its diary.</p>
-      {entries.length === 0 ? <p className="muted small">Nobody has written anything.</p> : null}
+    <div className="reading">
+      <p className="muted">Teammates do not see these. Choose an agent's name for its diary from every run.</p>
+      {entries.length === 0 ? <p className="muted">Nobody has written anything.</p> : null}
       {names.length > 1 ? (
         <div className="row wrap" role="group" aria-label="Whose diary">
           <button className={`btn chipbtn ${only === null ? 'on' : ''}`} aria-pressed={only === null} onClick={() => setOnly(null)}>All</button>
           {names.map((name) => <button key={name} className={`btn chipbtn ${only === name ? 'on' : ''}`} aria-pressed={only === name} onClick={() => setOnly(name)}>{name}</button>)}
         </div>
       ) : null}
-      <div className="entries">
-        {shown.map((entry) => (
-          <article key={entry.id} className="entry">
-            <div className="post-head"><strong>{entry.agent}</strong><span className="muted small">Turn {entry.turn} · {timeOfDay(entry.at)}</span></div>
-            <Text body={entry.body} hidden={entry.hidden} />
-            <Moderate path={`/diary/${entry.id}`} what={`${entry.agent}'s diary entry from ${timeOfDay(entry.at)}`} hidden={entry.hidden} />
-          </article>
-        ))}
-      </div>
+      <div className="entries">{shown.map((entry) => <DiaryCard key={entry.id} entry={entry} link />)}</div>
     </div>
   );
 }
@@ -63,9 +64,8 @@ export function DiaryPanel({ entries }: { entries: DiaryEntry[] }) {
 export function GlobalPostsPanel({ board, posts }: { board: { id: string; name: string }; posts: GlobalPost[] }) {
   const kept = posts.filter((post) => !post.deleted);
   return (
-    <div>
-      <h2>Global board</h2>
-      <p className="small">This run uses <a href={`#/global/${board.id}`}>{board.name}</a>.</p>
+    <div className="reading">
+      <p>This run uses <a href={`#/global/${board.id}`}>{board.name}</a>.</p>
       {kept.length === 0 ? <p className="muted small">The team has not posted on it.</p> : null}
       <div className="entries">{kept.map((post) => <GlobalPostCard key={post.id} post={post} />)}</div>
     </div>

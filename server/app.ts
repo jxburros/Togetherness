@@ -8,6 +8,7 @@ import { Db, newId } from './db.js';
 import { deleteDiaryEntry, hideDiaryEntry } from './diary.js';
 import { EventHub } from './events.js';
 import { FolderDialog } from './folder-dialog.js';
+import { agentTotals, deletedAgents } from './history.js';
 import { archiveBoard, boardState, createBoard, deleteGlobalPost, hideGlobalPost, listBoards } from './global-board.js';
 import { nextLook, prunePictures, readPicture, savePicture } from './pictures.js';
 import { ensureDataDir, resolveDataDir } from './paths.js';
@@ -227,7 +228,18 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     if (capabilities === null) throw new InputError('Capabilities must be a yes or no for each.');
     return { name, connectionId, model, instructions: String(body.instructions ?? ''), capabilities: capabilities && JSON.stringify(capabilities) };
   };
-  api.get('/agents', wrap(() => db.all<Parameters<typeof agentView>[0]>('SELECT * FROM agents WHERE deleted_at IS NULL ORDER BY created_at').map(agentView)));
+  api.get('/agents', wrap(() => {
+    const totals = agentTotals(db);
+    return db.all<Parameters<typeof agentView>[0]>('SELECT * FROM agents WHERE deleted_at IS NULL ORDER BY created_at')
+      .map((row) => ({ ...agentView(row), ...(totals.get(row.id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0 }) }));
+  }));
+  api.get('/agents/deleted', wrap(() => deletedAgents(db)));
+  api.get('/agents/:id', wrap((req) => {
+    const id = param(req, 'id');
+    const row = db.get<Parameters<typeof agentView>[0] & { deleted_at: number | null }>('SELECT * FROM agents WHERE id = ?', id);
+    if (!row) throw new InputError('Unknown agent.');
+    return { ...agentView(row), connectionName: providers.row(row.connection_id)?.name ?? null, deletedAt: row.deleted_at, history: runs.agentRuns(id) };
+  }));
   api.post('/agents', wrap((req) => {
     const fields = agentInput(req.body ?? {});
     const id = newId('agent');
@@ -318,6 +330,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     return { id: runs.create(req.body ?? {}) };
   }));
   api.get('/runs/:id', wrap((req) => runs.state(param(req, 'id'))));
+  api.patch('/runs/:id', wrap((req) => runs.rename(param(req, 'id'), req.body?.title)));
   api.get('/runs/:id/files', wrap((req) => runs.files(param(req, 'id'))));
   api.get('/runs/:id/changes/:change', wrap((req) => runs.change(param(req, 'id'), Number(param(req, 'change')))));
   api.get('/runs/:id/file', wrap((req) => runs.file(param(req, 'id'), req.query.path, req.query.revision)));

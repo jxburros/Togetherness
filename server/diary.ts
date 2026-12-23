@@ -37,6 +37,7 @@ export function writeDiary(db: Db, hub: EventHub, runId: string, author: { id: s
   if (body.length > maxChars) throw new BoardError(`A diary entry may be at most ${maxChars} characters.`);
   db.run('INSERT INTO diary_entries (run_id, agent_id, agent_name, turn, body, created_at) VALUES (?, ?, ?, ?, ?, ?)', runId, author.id, author.name, turn, body, Date.now());
   hub.emit(`run:${runId}`);
+  hub.emit('history');
 }
 
 function runOf(db: Db, id: number): string {
@@ -49,10 +50,12 @@ export function hideDiaryEntry(db: Db, hub: EventHub, id: number, hidden: boolea
   const runId = runOf(db, id);
   db.run('UPDATE diary_entries SET hidden_at = ? WHERE id = ?', hidden ? Date.now() : null, id);
   hub.emit(`run:${runId}`);
+  hub.emit('history');
 }
 
 export function deleteDiaryEntry(db: Db, hub: EventHub, id: number): void {
   const runId = runOf(db, id);
   db.run('DELETE FROM diary_entries WHERE id = ?', id);
   hub.emit(`run:${runId}`);
+  hub.emit('history');
 }
