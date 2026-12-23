@@ -1,10 +1,12 @@
 import type { PostView } from '../board.js';
+import { diaryOf } from '../diary.js';
 import { parseJson, type Db } from '../db.js';
 import type { Workspace } from '../workspace.js';
 import { formatPost } from './prompt.js';
 
 const MAX_BOARD_CHARS = 40_000;
 const MAX_OWN_CHARS = 8000;
+const MAX_DIARY_CHARS = 8000;
 
 /** The last entries that fit, oldest first, and how many had to go. */
 function latest(entries: string[], max: number): { kept: string[]; dropped: number } {
@@ -46,6 +48,7 @@ const ON_DISK: Record<string, string> = {
 export function recap(db: Db, runId: string, agentId: string, posts: PostView[], workspace: Workspace, standing: number | null): string {
   const board = latest(posts.map(formatPost), MAX_BOARD_CHARS);
   const own = latest(ownActions(db, runId, agentId), MAX_OWN_CHARS);
+  const diary = latest(diaryOf(db, runId).filter((entry) => entry.agentId === agentId && !entry.hidden).map((entry) => `Turn ${entry.turn}: ${entry.body}`), MAX_DIARY_CHARS);
   const files = workspace.changedFiles().map((file) => `- ${file.path}: ${file.deleted ? 'deleted' : file.created ? 'created' : 'edited'} by ${[...new Set(file.changes.map((change) => change.agent_name))].join(', ')}${ON_DISK[file.disk] ? `; ${ON_DISK[file.disk]}` : ''}`);
   const omitted = (count: number, what: string) => (count ? [`(${count} earlier ${what} left out)`] : []);
   return [
@@ -56,6 +59,7 @@ export function recap(db: Db, runId: string, agentId: string, posts: PostView[],
       : `If every agent is waiting and no file was changed, the run ends again and handoff #${standing} stands. If files were changed, a new handoff is needed for the run to end with one.`,
     '',
     'What you did:', ...omitted(own.dropped, 'actions'), ...(own.kept.length ? own.kept : ['- Nothing on record.']),
+    ...(diary.kept.length || diary.dropped ? ['', 'Your diary entries:', ...omitted(diary.dropped, 'entries'), ...diary.kept] : []),
     '',
     'Files the team changed:', ...(files.length ? files : ['- None.']),
     '',

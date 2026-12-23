@@ -5,8 +5,10 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { cleanCapabilities, storedCapabilities } from './capabilities.js';
 import { Db, newId } from './db.js';
+import { deleteDiaryEntry, hideDiaryEntry } from './diary.js';
 import { EventHub } from './events.js';
 import { FolderDialog } from './folder-dialog.js';
+import { archiveBoard, boardState, createBoard, deleteGlobalPost, hideGlobalPost, listBoards } from './global-board.js';
 import { nextLook, prunePictures, readPicture, savePicture } from './pictures.js';
 import { ensureDataDir, resolveDataDir } from './paths.js';
 import { InputError, presets, Providers } from './providers.js';
@@ -345,6 +347,17 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.post('/runs/:id/posts', wrap((req) => runs.controller(param(req, 'id')).userPost(req.body ?? {})));
   api.post('/runs/:id/posts/:post/respond', wrap((req) => runs.controller(param(req, 'id')).userRespond(param(req, 'post'), req.body ?? {})));
   api.post('/runs/:id/restore', wrap((req) => ({ results: runs.restore(param(req, 'id'), req.body?.paths, req.body?.force) })));
+
+  // ---- diaries and global boards ----
+  // Hiding can be undone. Deleting removes the text here, but not from the transcripts of runs that wrote or read it.
+  api.patch('/diary/:id', wrap((req) => hideDiaryEntry(db, hub, Number(param(req, 'id')), req.body?.hidden === true)));
+  api.delete('/diary/:id', wrap((req) => deleteDiaryEntry(db, hub, Number(param(req, 'id')))));
+  api.get('/global-boards', wrap(() => listBoards(db)));
+  api.post('/global-boards', wrap((req) => ({ id: createBoard(db, hub, req.body?.name) })));
+  api.get('/global-boards/:id', wrap((req) => boardState(db, param(req, 'id'))));
+  api.patch('/global-boards/:id', wrap((req) => archiveBoard(db, hub, param(req, 'id'), req.body?.archived === true)));
+  api.patch('/global-posts/:id', wrap((req) => hideGlobalPost(db, hub, Number(param(req, 'id')), req.body?.hidden === true)));
+  api.delete('/global-posts/:id', wrap((req) => deleteGlobalPost(db, hub, Number(param(req, 'id')))));
 
   app.use('/api', api);
   app.use('/api', (_req, res) => { res.status(404).json({ error: 'Not found.' }); });

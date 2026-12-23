@@ -125,7 +125,11 @@ CREATE TABLE IF NOT EXISTS runs (
   started_at INTEGER NOT NULL,
   ended_at INTEGER,
   options TEXT,
-  capability_view TEXT
+  capability_view TEXT,
+  diary INTEGER NOT NULL DEFAULT 0,
+  global_board_id TEXT,
+  -- The newest global post when the run started; its agents see nothing newer from other runs.
+  global_seen INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS run_agents (
@@ -204,6 +208,56 @@ CREATE TABLE IF NOT EXISTS looks (
   ts INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS looks_run ON looks (run_id, id);
+
+CREATE TABLE IF NOT EXISTS diary_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  turn INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  hidden_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS diary_run ON diary_entries (run_id, id);
+
+CREATE TABLE IF NOT EXISTS global_boards (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  archived_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS global_posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  board_id TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  run_id TEXT NOT NULL,
+  team INTEGER NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  model TEXT NOT NULL,
+  thread INTEGER NOT NULL,
+  reply_to INTEGER,
+  title TEXT,
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  hidden_at INTEGER,
+  deleted_at INTEGER,
+  UNIQUE (board_id, number)
+);
+CREATE INDEX IF NOT EXISTS global_posts_run ON global_posts (run_id, id);
+
+CREATE TABLE IF NOT EXISTS global_reads (
+  board_id TEXT NOT NULL,
+  thread INTEGER NOT NULL,
+  run_id TEXT NOT NULL,
+  team INTEGER NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  UNIQUE (board_id, thread, run_id, agent_id)
+);
 
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -321,6 +375,9 @@ export class Db {
     if (!has('runs', 'report_cards')) this.raw.exec('ALTER TABLE runs ADD COLUMN report_cards INTEGER NOT NULL DEFAULT 0');
     // Null for the run's own calls; 'card' for report cards, which do not count towards its call limit.
     if (!has('requests', 'purpose')) this.raw.exec('ALTER TABLE requests ADD COLUMN purpose TEXT');
+    if (!has('runs', 'diary')) this.raw.exec('ALTER TABLE runs ADD COLUMN diary INTEGER NOT NULL DEFAULT 0');
+    if (!has('runs', 'global_board_id')) this.raw.exec('ALTER TABLE runs ADD COLUMN global_board_id TEXT');
+    if (!has('runs', 'global_seen')) this.raw.exec('ALTER TABLE runs ADD COLUMN global_seen INTEGER NOT NULL DEFAULT 0');
     this.raw.exec('DROP TABLE IF EXISTS usage_refreshes');
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {

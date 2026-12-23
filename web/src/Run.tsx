@@ -4,6 +4,7 @@ import { AgentIcon, FileBlock, Quilt, type Look, type QuiltData } from './Blocks
 import { Board, type Post } from './Board';
 import { CapabilityList, type Capabilities, type CapabilityView } from './Capabilities';
 import { Diff } from './Diff';
+import { DiaryPanel, GlobalPostsPanel, type DiaryEntry, type GlobalPost } from './Entries';
 import { FileViewer } from './FileViewer';
 import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits';
 import { Markdown, type FileRef } from './Markdown';
@@ -22,6 +23,8 @@ interface RunState {
     capabilityView: CapabilityView;
     reportCards: boolean;
     canAskForCards: boolean;
+    diary: boolean;
+    globalBoard: { id: string; name: string } | null;
     callsUsed: number;
     activeMs: number;
     inFlight: number;
@@ -39,6 +42,8 @@ interface RunState {
   connections: Array<{ id: string; name: string; kind: string; currency: string; cap: CapView }>;
   looks: Array<{ id: number; agent: string; path: string; screen: string; steps: Array<{ action: string; selector?: string; text?: string; key?: string }>; notes: string[]; at: number }>;
   cards: Card[];
+  diary: DiaryEntry[];
+  globalPosts: GlobalPost[];
   unresolved: string[];
 }
 
@@ -92,6 +97,8 @@ export function Run({ runId }: { runId: string }) {
         <div className="col side">
           <FilesPanel state={data} open={openFile} onOpen={setOpenFile} />
           <LooksPanel state={data} />
+          {data.run.diary ? <DiaryPanel entries={data.diary} /> : null}
+          {data.run.globalBoard ? <GlobalPostsPanel board={data.run.globalBoard} posts={data.globalPosts} /> : null}
           <UsagePanel state={data} />
           <ActivityPanel state={data} />
         </div>
