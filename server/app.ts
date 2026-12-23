@@ -117,7 +117,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   const viewer = browser ? new PageViewer(browser) : null;
   const runs = new RunManager(db, hub, providers, ledger, dataDir, viewer);
   const recovered = runs.recover();
-  const updater = new Updater(db, hub, () => runs.activeRuns().length > 0, options.updates ?? { installDir: null, restart: () => undefined });
+  const updater = new Updater(db, hub, () => runs.busy(), options.updates ?? { installDir: null, restart: () => undefined });
   if (options.updates) updater.start();
 
   const app = express();
@@ -339,6 +339,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     if (updater.installing) throw new InputError('The app is updating and will restart in a moment. Bring the team back after that.');
     runs.reassemble(param(req, 'id'), req.body ?? {});
   }));
+  api.post('/runs/:id/cards', wrap((req) => runs.askForCards(param(req, 'id'))));
   api.post('/runs/:id/pause', wrap((req) => runs.controller(param(req, 'id')).pause('user')));
   api.post('/runs/:id/resume', wrap((req) => runs.controller(param(req, 'id')).resume()));
   api.post('/runs/:id/stop', wrap((req) => runs.controller(param(req, 'id')).stop()));
@@ -402,7 +403,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     async close() {
       updater.close();
       folderDialog.close();
-      for (const run of runs.activeRuns()) run.stop();
+      await runs.close();
       hub.close();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

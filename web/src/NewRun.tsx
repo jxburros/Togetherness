@@ -33,6 +33,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const [folder, setFolder] = useState<string>(saved.folder ?? '');
   const [ordering, setOrdering] = useState<'random' | 'chosen'>(saved.ordering === 'chosen' ? 'chosen' : 'random');
   const [capabilityView, setCapabilityView] = useState<CapabilityView>(CAPABILITY_VIEWS.some(([id]) => id === saved.capabilityView) ? saved.capabilityView : 'hidden');
+  const [reportCards, setReportCards] = useState<boolean>(saved.reportCards === true);
   const boards = useLive<GlobalBoardSummary[]>('/global-boards', ['global-boards']);
   const [diary, setDiary] = useState<boolean>(saved.diary === true);
   /** A board's id, '' for none, or 'new'. */
@@ -64,8 +65,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   });
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering, capabilityView, diary, board: board === 'new' ? '' : board }));
-  }, [directive, selected, folder, ordering, capabilityView, diary, board]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering, capabilityView, reportCards, diary, board: board === 'new' ? '' : board }));
+  }, [directive, selected, folder, ordering, capabilityView, reportCards, diary, board]);
 
   const known = new Set((agents.data ?? []).map((agent) => agent.id));
   const chosen = selected.filter((id) => known.has(id));
@@ -95,6 +96,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       folder,
       postingOrder: ordering === 'chosen' ? chosen : 'random',
       capabilityView,
+      reportCards,
       diary,
       globalBoardId,
       ...filled(limits),
@@ -178,6 +180,13 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
           </label>
           {chosenBoard === 'new' ? <label>Name of the new board<input value={boardName} maxLength={60} onChange={(event) => setBoardName(event.target.value)} /></label> : null}
           <span className="muted small">{chosenBoard ? 'What this team posts can be read by every later run on this board, and is sent to those agents\' AI providers. Leave it off if this project is confidential.' : 'A board that outlives the run, where agents can read what earlier teams posted and post for later ones.'}</span>
+        </div>
+
+        <div className="run-choice">
+          <label className="check">
+            <input type="checkbox" checked={reportCards} onChange={(event) => setReportCards(event.target.checked)} />
+            <span><strong>Ask for report cards at the end</strong><br /><span className="muted small">When the run finishes, each agent tells you privately where it got stuck and what it thought of its teammates' work. They are not told beforehand. This is about one more call per agent, outside the call limit but inside your spending caps.</span></span>
+          </label>
         </div>
 
         <h3>Working folder</h3>

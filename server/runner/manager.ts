@@ -11,6 +11,7 @@ import { InputError, presets, reachesInternet, type Providers } from '../provide
 import type { Ledger } from '../usage.js';
 import type { PageViewer, Step } from '../viewer.js';
 import { BoundaryError, FileError, Workspace } from '../workspace.js';
+import { ReportCards } from './cards.js';
 import { ProviderGate } from './gate.js';
 import { FACTORY_DEFAULTS, limitsFromDefaults, mergeDefaults, mergeLimits, type Limits, type RunDefaults, type RunOptions } from './limits.js';
 import { RunController, type AgentSeed } from './run.js';
@@ -39,6 +40,8 @@ interface RunRow {
   options: string | null;
   /** Null on runs made before there was a choice. */
   capability_view: CapabilityView | null;
+  /** Ask every agent for a report card when the run ends by itself. */
+  report_cards: number;
   diary: number;
   global_board_id: string | null;
   global_seen: number;
@@ -84,8 +87,12 @@ interface HandoffRow {
 export class RunManager {
   private active = new Map<string, RunController>();
   private gate = new ProviderGate();
+  private cards: ReportCards;
+  private closed = false;
 
-  constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, private dataDir: string, private viewer: PageViewer | null = null) {}
+  constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, private dataDir: string, private viewer: PageViewer | null = null) {
+    this.cards = new ReportCards(db, hub, providers, ledger, this.gate);
+  }
 
   /**
    * Called once at startup. A run that was in progress when the app went away
@@ -113,6 +120,35 @@ export class RunManager {
   /** Runs in progress, paused ones included, oldest first. */
   activeRuns(): RunController[] {
     return [...this.active.values()];
+  }
+
+  /** Runs in progress, or finished runs whose agents are filling in report cards. */
+  busy(): boolean {
+    return this.active.size > 0 || this.cards.busy();
+  }
+
+  private ended(run: RunController): void {
+    this.active.delete(run.id);
+    void run.conversations().then((conversations) => {
+      if (this.closed) return;
+      this.cards.hold(run.id, conversations);
+      // A run the user stopped spends nothing more unless they ask. A team that was brought back is not asked again by itself.
+      const finished = run.outcome === 'handoff' || run.outcome === 'idle';
+      if (finished && this.row(run.id).report_cards && this.cards.count(run.id) === 0) this.askForCards(run.id);
+    }).catch((error) => console.error('[cards] could not ask', error));
+  }
+
+  /** Ask the agents of a finished run how it went. */
+  askForCards(id: string): void {
+    const row = this.row(id);
+    if (this.active.has(id) || row.status !== 'ended') throw new InputError('This run is still going. Ask when it has ended.');
+    this.cards.ask(id, row.reason ?? '');
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    for (const run of this.activeRuns()) run.stop();
+    await this.cards.close();
   }
 
   /** Something about a connection changed that may let it work again. */
@@ -145,7 +181,7 @@ export class RunManager {
     return real;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; postingOrder?: unknown; capabilityView?: unknown; diary?: unknown; globalBoardId?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; globalBoardId?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
@@ -189,8 +225,8 @@ export class RunManager {
     // The run keeps its own copy of the directive, roster and instructions; later edits to agents do not change it.
     this.db.tx(() => {
       this.db.run(
-        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, diary, global_board_id, global_seen, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, diary ? 1 : 0, globalBoardId, globalSeen, Date.now(),
+        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, global_board_id, global_seen, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, globalBoardId, globalSeen, Date.now(),
       );
       for (const seed of seeds) {
         this.db.run(
@@ -203,7 +239,7 @@ export class RunManager {
       diary, globalBoardId ? new GlobalBoard(this.db, this.hub, globalBoardId, id, globalSeen) : null);
     this.hub.emit('global-boards');
     this.active.set(id, controller);
-    controller.start(() => this.active.delete(id));
+    controller.start(() => this.ended(controller));
     this.hub.emit('runs');
     return id;
   }
@@ -262,7 +298,7 @@ export class RunManager {
     this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, max_calls = ?, max_minutes = ? WHERE id = ?", limits.maxCalls, limits.maxMinutes, id);
     for (const seed of seeds) this.db.run('UPDATE run_agents SET state = ?, state_detail = ? WHERE run_id = ? AND agent_id = ?', seed.earlier!.absent ? 'blocked' : 'ready', seed.earlier!.absent, id, seed.id);
     this.active.set(id, controller);
-    controller.start(() => this.active.delete(id));
+    controller.start(() => this.ended(controller));
     this.hub.emit('runs');
     this.hub.emit(`run:${id}`);
   }
@@ -350,6 +386,8 @@ export class RunManager {
         reason: live ? live.reason : row.reason,
         limits,
         capabilityView: row.capability_view ?? 'hidden',
+        reportCards: row.report_cards === 1,
+        canAskForCards: !live && this.cards.canAsk(id),
         diary: row.diary === 1,
         globalBoard: row.global_board_id ? { id: row.global_board_id, name: boardName(this.db, row.global_board_id) } : null,
         callsUsed: counters?.callsUsed ?? row.calls_used,
@@ -389,6 +427,7 @@ export class RunManager {
       usage: this.ledger.runUsage(id),
       connections,
       looks: this.looks(id),
+      cards: this.cards.list(id),
       diary: diaryOf(this.db, id),
       globalPosts: globalPostsOf(this.db, id),
       unresolved,
@@ -404,7 +443,7 @@ export class RunManager {
     const unit = Math.ceil(maxCalls / MAX_PATCHES);
     const patches = this.db.all<{ agent_id: string | null; status: string }>(
       `SELECT agent_id, status FROM (
-         SELECT agent_id, status, ROW_NUMBER() OVER (ORDER BY started_at, rowid) AS n FROM requests WHERE run_id = ?
+         SELECT agent_id, status, ROW_NUMBER() OVER (ORDER BY started_at, rowid) AS n FROM requests WHERE run_id = ? AND purpose IS NULL
        ) WHERE (n - 1) % ? = 0 ORDER BY n LIMIT ?`, id, unit, MAX_PATCHES,
     ).map((call) => ({ agentId: call.agent_id, live: call.status === 'in_flight' }));
     return { unit, size: Math.max(Math.ceil(maxCalls / unit), patches.length), patches };

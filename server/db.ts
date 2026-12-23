@@ -322,6 +322,20 @@ CREATE TABLE IF NOT EXISTS handoffs (
   created_at INTEGER NOT NULL,
   resolved_at INTEGER
 );
+
+-- What agents answered when they were asked, after a run, how it went. Only for the user.
+CREATE TABLE IF NOT EXISTS report_cards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  asked_at INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT,
+  answers TEXT,
+  facts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS report_cards_run ON report_cards (run_id, id);
 `;
 
 export type Row = Record<string, unknown>;
@@ -358,6 +372,9 @@ export class Db {
     if (!has('run_agents', 'picture')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN picture TEXT');
     for (const table of ['models', 'agents', 'run_agents']) if (!has(table, 'capabilities')) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN capabilities TEXT`);
     if (!has('runs', 'capability_view')) this.raw.exec('ALTER TABLE runs ADD COLUMN capability_view TEXT');
+    if (!has('runs', 'report_cards')) this.raw.exec('ALTER TABLE runs ADD COLUMN report_cards INTEGER NOT NULL DEFAULT 0');
+    // Null for the run's own calls; 'card' for report cards, which do not count towards its call limit.
+    if (!has('requests', 'purpose')) this.raw.exec('ALTER TABLE requests ADD COLUMN purpose TEXT');
     if (!has('runs', 'diary')) this.raw.exec('ALTER TABLE runs ADD COLUMN diary INTEGER NOT NULL DEFAULT 0');
     if (!has('runs', 'global_board_id')) this.raw.exec('ALTER TABLE runs ADD COLUMN global_board_id TEXT');
     if (!has('runs', 'global_seen')) this.raw.exec('ALTER TABLE runs ADD COLUMN global_seen INTEGER NOT NULL DEFAULT 0');

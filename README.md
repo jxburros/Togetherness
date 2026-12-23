@@ -92,6 +92,16 @@ In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.
 - An agent that can no longer run, because its connection or model was removed, is left out.
 - There is no opening round. **Restore** still goes back to the files from before the run's first change.
 
+### Report cards
+
+Tick **Ask for report cards at the end** on New Run, or press **Ask for report cards** on a finished run. Each agent is then asked, on its own, where it lost time, what was unclear, what it did not know in time, what one change would have helped and what in the result it is least sure about. It can also give its assessment of its teammates or their work, if it has one. "Nothing to report" is a valid answer to all of it.
+
+- **Private to you.** The cards never go on the board, and no agent sees another's, not even when the team is brought back. Agents are not told beforehand that they will be asked.
+- **Opinions, next to a record.** Under each name is what the app logged about that agent: turns, calls, refused tool calls, replies cut off, handoffs returned and cost. Models describe concrete trouble better than they explain themselves, and they judge teammates only by what they saw on the board and in the files.
+- **When.** The checkbox applies when a run ends with a handoff or goes idle. A run you stop, or that ends at a limit or blocked, spends nothing more unless you press the button. A team that is brought back is not asked a second time by itself.
+- **Cost.** One call per agent, and one more if the first fails or is not a card. Each call includes the agent's whole conversation. They do not count towards the run's call limit, but they do count towards the spending caps and the run's usage. An agent that cannot answer is marked as such.
+- **While the app still remembers.** Agents are asked with their conversation as it was, which the app holds in memory for the last five finished runs until it restarts. The cards themselves are kept, and are in the export.
+
 ### Capabilities
 
 The list is broad on purpose: text, tools, reasoning, vision, documents (PDF), audio, video and image making. It is filled in from the model:
@@ -206,7 +216,7 @@ The **Global board** page shows every board, who opened each thread, and a link 
 
 ## Export
 
-**Export** on the Run screen downloads one zip, during a run or afterwards. Open `report.html` in it first: every post, response, file change and private reply in the order they happened, with filters by agent and kind. It works offline and loads nothing. The zip also holds the board on its own, diaries and global posts if the run had them, one full transcript per agent (what it was told, what it answered, every tool call and result), every change as a patch, the pictures agents saw, the final files, and the same record as `run.json`.
+**Export** on the Run screen downloads one zip, during a run or afterwards. Open `report.html` in it first: every post, response, file change and private reply in the order they happened, with filters by agent and kind. It works offline and loads nothing. The zip also holds the board on its own, any [report cards](#report-cards), diaries and global posts if the run had them, one full transcript per agent (what it was told, what it answered, every tool call and result), every change as a patch, the pictures agents saw, the final files, and the same record as `run.json`.
 
 Transcripts are stored from this version on. An export of an older run has its posts, file changes and activity, and says that the transcripts are missing. The app asks for readable reasoning from OpenAI, Google and Claude 5 and later; what comes back is usually the provider's summary, not the raw reasoning. OpenAI may require a verified organization for it. Claude 4 models are not asked, because asking would switch their reasoning on; other providers' reasoning is kept when they send it. If a provider refuses, the call is repeated without asking and the activity log says so. Replies cut off by Stop Now, a cap or an error are kept as far as they got. The export holds no API keys, but it does hold everything the agents read; look through it before you share it.
 

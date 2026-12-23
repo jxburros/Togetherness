@@ -21,6 +21,8 @@ interface RunState {
     reason: string | null;
     limits: LimitValues;
     capabilityView: CapabilityView;
+    reportCards: boolean;
+    canAskForCards: boolean;
     diary: boolean;
     globalBoard: { id: string; name: string } | null;
     callsUsed: number;
@@ -39,9 +41,23 @@ interface RunState {
   usage: Array<{ connectionId: string; connectionName: string; usage: any; byModel: Array<{ model: string; requests: number; cost: number }> }>;
   connections: Array<{ id: string; name: string; kind: string; currency: string; cap: CapView }>;
   looks: Array<{ id: number; agent: string; path: string; screen: string; steps: Array<{ action: string; selector?: string; text?: string; key?: string }>; notes: string[]; at: number }>;
+  cards: Card[];
   diary: DiaryEntry[];
   globalPosts: GlobalPost[];
   unresolved: string[];
+}
+
+interface Card {
+  id: number;
+  agentId: string;
+  agent: string;
+  askedAt: number;
+  status: 'asking' | 'answered' | 'unread' | 'unable';
+  detail: string | null;
+  answers: Array<{ key: string; title: string; text: string | null }> | null;
+  teammates: Array<{ name: string; assessment: string }>;
+  facts: { cost: number; currency: string };
+  record: string;
 }
 
 const OUTCOMES: Record<string, string> = {
@@ -69,6 +85,7 @@ export function Run({ runId }: { runId: string }) {
       <Team state={data} />
       {ended ? <BringBack state={data} /> : null}
       {ended ? <Summary state={data} onOpenFile={setOpenFile} onView={view} /> : null}
+      <ReportCards state={data} onView={view} />
       <details className="directive" open={!ended && data.posts.length === 0}>
         <summary>Directive · <code>{data.run.folder}</code></summary>
         <div className="panel"><Markdown body={data.run.directive} /></div>
@@ -230,6 +247,53 @@ function Summary({ state, onOpenFile, onView }: { state: RunState; onOpenFile: (
       <h3>Changed files</h3>
       <Restore state={state} onOpenFile={onOpenFile} />
     </div>
+  );
+}
+
+/** What each agent told the user about the run, next to what the app recorded about it. */
+function ReportCards({ state, onView }: { state: RunState; onView: (ref: FileRef) => void }) {
+  const action = useAction();
+  const { run, cards } = state;
+  const ended = run.status === 'ended';
+  if (!cards.length && !ended) return null;
+  const ask = run.canAskForCards ? (
+    <button className="btn" disabled={action.busy} onClick={() => action.run(() => api('POST', `/runs/${run.id}/cards`))}>{cards.length ? 'Ask again' : 'Ask for report cards'}</button>
+  ) : null;
+  const error = action.error ? <p className="error">{action.error}</p> : null;
+  if (!cards.length) {
+    if (ask) return <div className="bring-back">{ask} <span className="muted">to hear privately from each agent how it went. About one call each.</span>{error}</div>;
+    return run.reportCards && Date.now() - (run.endedAt ?? 0) > 60_000 ? <p className="muted">No report cards were given. The app can no longer ask: it keeps a team's conversations only until it restarts, and only for the last few runs.</p> : null;
+  }
+  const paths = state.files.map((file) => file.path).join('\n');
+  const rounds = [...new Set(cards.map((card) => card.askedAt))];
+  const round = (at: number) => <div className="report-cards">{cards.filter((card) => card.askedAt === at).map((card) => <ReportCard key={card.id} card={card} look={state.agents.find((agent) => agent.id === card.agentId)} paths={paths} onView={onView} />)}</div>;
+  return (
+    <div className="card">
+      <div className="row between"><h2>Report Cards</h2>{ask}</div>
+      <p className="muted">Each agent answered on its own, and teammates do not see it. These are opinions: compare them with the record under each name.</p>
+      {error}
+      {round(rounds[0]!)}
+      {rounds.slice(1).map((at) => <details key={at}><summary>Asked earlier, {dateTime(at)}</summary>{round(at)}</details>)}
+    </div>
+  );
+}
+
+function ReportCard({ card, look, paths, onView }: { card: Card; look: Look | undefined; paths: string; onView: (ref: FileRef) => void }) {
+  const said = card.answers?.filter((answer) => answer.text !== null) ?? [];
+  const nothing = card.answers?.filter((answer) => answer.text === null) ?? [];
+  return (
+    <article>
+      <div className="row">
+        {look ? <AgentIcon agent={look} size={40} /> : null}
+        <div><h3>{card.agent}</h3><div className="small muted">{card.record} · {money(card.facts.cost, card.facts.currency)}</div></div>
+      </div>
+      {card.status === 'asking' ? <p className="muted" role="status">Answering…</p> : null}
+      {card.status === 'unable' ? <p className="error">No card. {card.detail}</p> : null}
+      {card.status === 'unread' ? <><p className="error">Its answer was not a report card.</p>{card.detail ? <p className="pre">{card.detail}</p> : null}</> : null}
+      {said.map((answer) => <div key={answer.key}><h4>{answer.title}</h4><Markdown body={answer.text!} files={paths} onOpen={onView} /></div>)}
+      {card.teammates.length ? <><h4>On teammates</h4>{card.teammates.map((entry, index) => <div key={index} className="on-teammate"><strong>{entry.name}</strong><Markdown body={entry.assessment} files={paths} onOpen={onView} /></div>)}</> : null}
+      {nothing.length ? <p className="small muted">Nothing to report on: {nothing.map((answer) => answer.title.toLowerCase()).join('; ')}.</p> : null}
+    </article>
   );
 }
 

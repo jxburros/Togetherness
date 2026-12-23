@@ -369,3 +369,9 @@ summary { cursor: pointer; }
 .going a { display: flex; flex-direction: column; max-width: 20rem; padding: .4rem .8rem; border: 1px solid var(--rule); color: var(--text); text-decoration: none; }
 .going a.on { border-color: var(--text); box-shadow: inset 0 -3px var(--accent); }
 .going-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+
+.report-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: 1.6rem 2.5rem; margin: 1rem 0; }
+.report-cards h3 { margin: 0; }
+.report-cards h4 { margin: 1rem 0 .2rem; font-size: 1rem; }
+.report-cards article > .row { align-items: flex-start; }
+.on-teammate { border-left: 4px solid var(--rule); padding-left: .9rem; margin: .5rem 0; }
