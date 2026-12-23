@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { Board } from '../board.js';
 import { isCapabilityView, storedCapabilities, type CapabilityView } from '../capabilities.js';
 import { diaryOf } from '../diary.js';
@@ -8,6 +7,7 @@ import { agentRuns } from '../history.js';
 import { boardForRun, boardName, GlobalBoard, globalPostsOf, newestGlobalPost } from '../global-board.js';
 import { newId, parseJson, type Db } from '../db.js';
 import type { EventHub } from '../events.js';
+import { Folders } from '../folders.js';
 import { isInside } from '../paths.js';
 import { InputError, presets, reachesInternet, type Providers } from '../providers.js';
 import type { Ledger } from '../usage.js';
@@ -21,7 +21,7 @@ import { RunController, type AgentSeed } from './run.js';
 const MAX_TITLE_CHARS = 80;
 
 /** Most patches a run's quilt is drawn with. */
-const MAX_PATCHES = 480;
+const MAX_PATCHES = 528;
 
 export { FACTORY_DEFAULTS };
 export type { RunDefaults };
@@ -52,11 +52,13 @@ interface RunRow {
   global_seen: number;
   number: number;
   title: string | null;
+  own_folder: number;
+  cleared_at: number | null;
 }
 
 /** The limits a stored run had, for runs that are no longer live. */
 function storedLimits(row: RunRow): Limits {
-  const { callsPerAgent: _calls, minutes: _minutes, turnSteps: _steps, ...options } = FACTORY_DEFAULTS;
+  const { calls: _calls, minutes: _minutes, turnSteps: _steps, ...options } = FACTORY_DEFAULTS;
   return { ...options, ...parseJson<Partial<RunOptions>>(row.options, {}), maxCalls: row.max_calls, maxMinutes: row.max_minutes, turnSteps: row.turn_steps };
 }
 
@@ -97,8 +99,10 @@ export class RunManager {
   private gate = new ProviderGate();
   private cards: ReportCards;
   private closed = false;
+  readonly folders: Folders;
 
-  constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, private dataDir: string, private viewer: PageViewer | null = null) {
+  constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, dataDir: string, private viewer: PageViewer | null = null) {
+    this.folders = new Folders(db, hub, dataDir);
     this.cards = new ReportCards(db, hub, providers, ledger, this.gate);
   }
 
@@ -170,32 +174,15 @@ export class RunManager {
     return run;
   }
 
-  /** Check the folder and return its real path. App state must never sit inside a working folder, or the other way round. */
-  checkFolder(input: unknown): string {
-    const raw = typeof input === 'string' ? input.trim() : '';
-    if (!raw) throw new InputError('Choose a working folder.');
-    if (!path.isAbsolute(raw)) throw new InputError('The working folder must be an absolute path.');
-    let real: string;
-    try {
-      real = fs.realpathSync.native(raw);
-    } catch {
-      throw new InputError('That folder does not exist.');
-    }
-    if (!fs.statSync(real).isDirectory()) throw new InputError('That path is not a folder.');
-    if (path.parse(real).root === real) throw new InputError('Choose a folder, not a whole drive.');
-    if (isInside(real, this.dataDir) || isInside(this.dataDir, real)) {
-      throw new InputError('The working folder may not contain, or be inside, the app\'s own data folder.');
-    }
-    return real;
-  }
-
-  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; globalBoardId?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; globalBoardId?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
     if (ids.length === 0) throw new InputError('Select at least one agent.');
-    const folder = this.checkFolder(input.folder);
-    this.checkFree(folder);
+    // A new folder is only made once nothing else can refuse the run.
+    const ownFolder = input.newFolder === true;
+    const place = ownFolder ? this.folders.forNewRun() : this.folders.check(input.folderId ? this.folders.pathOf(input.folderId) : input.folder);
+    this.checkFree(place, ownFolder);
     const capabilityView = input.capabilityView ?? 'hidden';
     if (!isCapabilityView(capabilityView)) throw new InputError('Choose who knows what the agents can do: hidden, own or all.');
     const diary = input.diary === true;
@@ -226,16 +213,18 @@ export class RunManager {
       postingOrder = order;
     }
 
-    // Anything not given falls back to the saved defaults; calls scale with the team size.
-    const limits = mergeLimits(limitsFromDefaults(this.defaults(), seeds.length), input);
+    // Anything not given falls back to the saved defaults.
+    const limits = mergeLimits(limitsFromDefaults(this.defaults()), input);
     const { maxCalls, maxMinutes, turnSteps, ...options } = limits;
 
     const id = newId('run');
+    const number = this.db.get<{ next: number }>('SELECT COALESCE(MAX(number), 0) + 1 AS next FROM runs')!.next;
+    const folder = ownFolder ? this.folders.makeForRun(number) : place;
     // The run keeps its own copy of the directive, roster and instructions; later edits to agents do not change it.
     this.db.tx(() => {
       this.db.run(
-        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, shared_space, global_board_id, global_seen, started_at, number) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM runs))`,
-        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, sharedSpace ? 1 : 0, globalBoardId, globalSeen, Date.now(),
+        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, shared_space, global_board_id, global_seen, started_at, number, own_folder) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, sharedSpace ? 1 : 0, globalBoardId, globalSeen, Date.now(), number, ownFolder ? 1 : 0,
       );
       for (const seed of seeds) {
         this.db.run(
@@ -254,8 +243,8 @@ export class RunManager {
   }
 
   /** Two teams in one folder would undo each other's work without being able to talk about it. */
-  private checkFree(folder: string): void {
-    if (this.activeRuns().some((run) => isInside(run.folder, folder) || isInside(folder, run.folder))) {
+  private checkFree(folder: string, onlyAround = false): void {
+    if (this.activeRuns().some((run) => isInside(run.folder, folder) || (!onlyAround && isInside(folder, run.folder)))) {
       throw new InputError('Another run is working in that folder, or in one inside or around it. Choose a different folder, or stop that run first.');
     }
   }
@@ -281,8 +270,9 @@ export class RunManager {
   reassemble(id: string, input: { body?: unknown; mentions?: unknown; maxCalls?: unknown; maxMinutes?: unknown }): void {
     const row = this.row(id);
     if (this.active.has(id) || row.status !== 'ended') throw new InputError('This run is still going. Post on its board instead.');
-    const folder = this.checkFolder(row.folder);
-    this.checkFree(folder);
+    const cleared = row.cleared_at !== null;
+    const place = cleared ? this.folders.forNewRun() : this.folders.check(row.folder);
+    this.checkFree(place, cleared);
     const agents = this.db.all<RunAgentRow>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', id);
     const seeds: AgentSeed[] = agents.map((agent) => ({
       id: agent.agent_id, position: agent.position, name: agent.name, connectionId: agent.connection_id, connectionName: agent.connection_name, model: agent.model, instructions: agent.instructions,
@@ -294,17 +284,24 @@ export class RunManager {
     const gone = seeds.find((seed) => seed.earlier!.absent && asked.includes(seed.name));
     if (gone) throw new InputError(gone.earlier!.absent!);
 
-    const more = mergeLimits(limitsFromDefaults(this.defaults(), seeds.length), { maxCalls: input.maxCalls, maxMinutes: input.maxMinutes });
+    const more = mergeLimits(limitsFromDefaults(this.defaults()), { maxCalls: input.maxCalls, maxMinutes: input.maxMinutes });
     const limits = { ...storedLimits(row), maxCalls: row.calls_used + more.maxCalls, maxMinutes: Math.ceil(row.active_ms / 60_000) + more.maxMinutes };
     const handoff = row.outcome === 'handoff' ? this.db.get<{ id: number }>("SELECT id FROM handoffs WHERE run_id = ? AND status = 'accepted' ORDER BY id DESC LIMIT 1", id) : undefined;
+    // A cleared folder is made again from the run's records, under a new name if its old one is taken.
+    const folder = cleared ? this.folders.makeForRun(row.number) : place;
+    const giveUp = (error: unknown): never => {
+      if (cleared) fs.rmSync(folder, { recursive: true, force: true });
+      throw error;
+    };
+    if (cleared) try { new Workspace(this.db, id, folder).rebuild(); } catch (error) { giveUp(error); }
     // Undelivered messages are in the recap.
     this.db.run('UPDATE notifications SET delivered_at = ? WHERE run_id = ? AND delivered_at IS NULL', Date.now(), id);
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
       { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.id ?? null },
       row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1);
     // A message the board refuses leaves the run as it was.
-    controller.userPost({ body: input.body, mentions: asked });
-    this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, max_calls = ?, max_minutes = ? WHERE id = ?", limits.maxCalls, limits.maxMinutes, id);
+    try { controller.userPost({ body: input.body, mentions: asked }); } catch (error) { giveUp(error); }
+    this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, folder = ?, cleared_at = NULL, max_calls = ?, max_minutes = ? WHERE id = ?", folder, limits.maxCalls, limits.maxMinutes, id);
     for (const seed of seeds) this.db.run('UPDATE run_agents SET state = ?, state_detail = ? WHERE run_id = ? AND agent_id = ?', seed.earlier!.absent ? 'blocked' : 'ready', seed.earlier!.absent, id, seed.id);
     this.active.set(id, controller);
     controller.start(() => this.ended(controller));
@@ -312,8 +309,13 @@ export class RunManager {
     this.hub.emit(`run:${id}`);
   }
 
-  list() {
-    return this.db.all<RunRow>('SELECT * FROM runs ORDER BY started_at DESC LIMIT 100').map((row) => ({
+  count(): number {
+    return this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runs')!.n;
+  }
+
+  /** The newest runs, and any older one whose team is back at work. */
+  list(limit = 100) {
+    return this.db.all<RunRow>("SELECT * FROM runs WHERE status != 'ended' OR id IN (SELECT id FROM runs ORDER BY started_at DESC LIMIT ?) ORDER BY started_at DESC", limit).map((row) => ({
       id: row.id,
       directive: row.directive,
       folder: row.folder,
@@ -372,7 +374,7 @@ export class RunManager {
       createdAt: handoff.created_at,
       resolvedAt: handoff.resolved_at,
     }));
-    const files = this.workspace(id).changedFiles().map((file) => ({ path: file.path, created: file.created, deleted: file.deleted, disk: file.disk, changes: file.changes }));
+    const files = this.files(id).map((file) => ({ path: file.path, created: file.created, deleted: file.deleted, disk: file.disk, changes: file.changes }));
     const connectionIds = [...new Set(agentRows.map((agent) => agent.connection_id))];
     const connections = connectionIds.map((connectionId) => {
       const conn = this.providers.row(connectionId);
@@ -410,6 +412,7 @@ export class RunManager {
         title: row.title,
         directive: row.directive,
         folder: row.folder,
+        place: this.place(row),
         status: live ? live.status : row.status,
         pauseReason: live ? live.pauseReason : row.pause_reason,
         outcome: live ? live.outcome : row.outcome,
@@ -494,7 +497,101 @@ export class RunManager {
   }
 
   files(id: string) {
-    return this.workspace(id).changedFiles();
+    const files = this.workspace(id).changedFiles();
+    // Whatever is at a cleared folder's path now has nothing to do with the run.
+    return this.row(id).cleared_at === null ? files : files.map((file) => ({ ...file, disk: 'cleared' as const }));
+  }
+
+  /** What the run's folder is, and what can be done with it now. */
+  private place(row: RunRow) {
+    const designated = row.cleared_at === null ? this.folders.at(row.folder) : null;
+    const own = row.own_folder === 1;
+    const ended = row.status === 'ended' && !this.active.has(row.id);
+    return {
+      designated: designated?.name ?? null,
+      own,
+      clearedAt: row.cleared_at,
+      canDesignate: ended && !designated && row.cleared_at === null,
+      canClear: ended && row.cleared_at === null && !this.folders.whyNotClear({ id: row.id, folder: row.folder, own }),
+    };
+  }
+
+  private settledFolder(id: string): RunRow {
+    const row = this.row(id);
+    if (this.active.has(id) || row.status !== 'ended') throw new InputError('This run is still going. Decide about its folder when it has ended.');
+    if (row.cleared_at !== null) throw new InputError('This run\'s folder has already been cleared.');
+    if (this.activeRuns().some((run) => isInside(row.folder, run.folder) || isInside(run.folder, row.folder))) throw new InputError('Another run is working in this folder. Wait until it has ended.');
+    return row;
+  }
+
+  /** Where the run's folder is now, to open it. */
+  folderOf(id: string): string {
+    const row = this.row(id);
+    if (row.cleared_at !== null) throw new InputError('This run\'s folder was cleared.');
+    return row.folder;
+  }
+
+  /** Folders made for runs that have ended, which nobody has decided on yet, oldest first. */
+  private leftoverRows(): RunRow[] {
+    return this.db.all<RunRow>("SELECT * FROM runs WHERE own_folder = 1 AND cleared_at IS NULL AND status = 'ended' ORDER BY started_at")
+      .filter((row) => this.place(row).canClear && this.folders.isThere(row.folder));
+  }
+
+  leftoverCount(): number {
+    return this.leftoverRows().length;
+  }
+
+  /** The same folders with what is in them. This reads every file, so it is only done when asked for. */
+  leftovers() {
+    return this.leftoverRows().map((row) => {
+      const about = { id: row.id, number: row.number, title: row.title, folder: row.folder, endedAt: row.ended_at };
+      try {
+        return { ...about, plan: this.clearPlan(row.id), problem: null };
+      } catch (error) {
+        if (!(error instanceof InputError)) throw error;
+        return { ...about, plan: null, problem: error.message };
+      }
+    });
+  }
+
+  /** Clear several folders. One that cannot be cleared does not stop the rest. */
+  clearMany(input: unknown): Array<{ id: string; error: string | null }> {
+    const wanted = Array.isArray(input) ? input as Array<{ id?: unknown; token?: unknown } | null> : [];
+    return wanted.map((entry) => {
+      const id = String(entry?.id);
+      try {
+        this.clear(id, entry?.token);
+        return { id, error: null };
+      } catch (error) {
+        if (!(error instanceof InputError)) throw error;
+        return { id, error: error.message };
+      }
+    });
+  }
+
+  designate(id: string, input: { name?: unknown; note?: unknown }): void {
+    const row = this.settledFolder(id);
+    this.folders.designate({ folder: row.folder, own: row.own_folder === 1 }, input);
+    this.hub.emit(`run:${id}`);
+  }
+
+  /** What clearing the run's folder would lose. */
+  clearPlan(id: string) {
+    const row = this.settledFolder(id);
+    const reason = this.folders.whyNotClear({ id, folder: row.folder, own: row.own_folder === 1 });
+    if (reason) throw new InputError(`This folder cannot be cleared. ${reason}`);
+    return this.folders.plan(id, row.folder);
+  }
+
+  /** Delete the run's folder. Its records stay, and with them its page and its export. */
+  clear(id: string, token: unknown): void {
+    if (this.clearPlan(id).token !== token) throw new InputError('The files in the folder changed since you were asked. Look at the list again.');
+    const row = this.row(id);
+    this.folders.delete(row.folder);
+    this.db.run('UPDATE runs SET cleared_at = ? WHERE id = ?', Date.now(), id);
+    this.hub.emit('runs');
+    this.hub.emit('folders');
+    this.hub.emit(`run:${id}`);
   }
 
   /**
@@ -503,11 +600,14 @@ export class RunManager {
    */
   file(id: string, filePath: unknown, revision: unknown) {
     const workspace = this.workspace(id);
-    const wanted = typeof revision === 'string' && revision ? revision : null;
+    const cleared = this.row(id).cleared_at !== null;
+    const wanted = typeof revision === 'string' && revision ? revision
+      : cleared ? this.db.get<{ last_hash: string | null }>('SELECT last_hash FROM file_originals WHERE run_id = ? AND path = ?', id, String(filePath))?.last_hash ?? null : null;
     let latest: { path: string; content: string; revision: string } | null = null;
     let problem = 'That file cannot be shown.';
     try {
-      latest = workspace.read(filePath);
+      if (cleared) problem = 'This run\'s folder was cleared, and the file is not in its records.';
+      else latest = workspace.read(filePath);
     } catch (error) {
       if (!(error instanceof FileError || error instanceof BoundaryError)) throw error;
       problem = error.message;
@@ -533,6 +633,7 @@ export class RunManager {
   restore(id: string, paths: unknown, force: unknown) {
     const row = this.row(id);
     if (row.status !== 'ended') throw new InputError('Stop the run before restoring files.');
+    if (row.cleared_at !== null) throw new InputError('This run\'s folder was cleared, so there is nothing to restore.');
     const list = Array.isArray(paths) ? paths.map(String) : null;
     const results = this.workspace(id).restore(list, force === true);
     this.hub.emit(`run:${id}`);

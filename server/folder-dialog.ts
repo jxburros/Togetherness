@@ -8,7 +8,7 @@ import path from 'node:path';
  * itself.
  */
 
-const TITLE = 'Choose the folder the agents will work in';
+const TITLE = 'Choose a folder';
 
 /** `cancelled`: closed without choosing. `unavailable`: this computer cannot show one, so the page needs its own list. */
 export type Picked = { path: string } | { cancelled: true } | { unavailable: true };
@@ -120,7 +120,7 @@ const MAC_SCRIPT = `on run argv
   end try
 end run`;
 
-function onPath(name: string, env: NodeJS.ProcessEnv): string | null {
+export function onPath(name: string, env: NodeJS.ProcessEnv): string | null {
   for (const dir of (env.PATH ?? '').split(':')) if (path.isAbsolute(dir) && fs.existsSync(path.join(dir, name))) return path.join(dir, name);
   return null;
 }

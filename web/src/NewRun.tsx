@@ -1,24 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AgentPicker } from './AgentPicker';
 import type { AgentView } from './Agents';
 import { CAPABILITY_VIEWS, type CapabilityView } from './Capabilities';
 import { api, count, money, useAction, useLive } from './api';
 import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
 import type { GlobalBoardSummary } from './GlobalBoard';
+import { Place, placeReady, type FoldersState } from './Folders';
 import type { ConnectionView } from './Providers';
 
 interface Meta {
   defaults: DefaultValues;
   browser: string | null;
-}
-
-interface Listing {
-  path: string;
-  parent: string | null;
-  dirs: string[];
-  files: number;
-  drives: string[];
-  home: string;
 }
 
 const MAIN_LIMITS = ['maxCalls', 'maxMinutes'] as const;
@@ -33,7 +25,12 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const saved = (() => { try { return JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '{}'); } catch { return {}; } })();
   const [directive, setDirective] = useState<string>(saved.directive ?? '');
   const [selected, setSelected] = useState<string[]>(saved.selected ?? []);
+  const folders = useLive<FoldersState>('/folders', ['folders', 'runs']);
+  /** 'new' for a new folder in the home folder, 'other' for the path in `folder`, or a designated folder's id. */
+  const [wantedPlace, setPlace] = useState<string>(typeof saved.place === 'string' ? saved.place : 'new');
   const [folder, setFolder] = useState<string>(saved.folder ?? '');
+  // A remembered designated folder may have been taken off the list since.
+  const place = ['new', 'other'].includes(wantedPlace) || !folders.data || folders.data.folders.some((candidate) => candidate.id === wantedPlace) ? wantedPlace : 'new';
   const [ordering, setOrdering] = useState<'random' | 'chosen'>(saved.ordering === 'chosen' ? 'chosen' : 'random');
   const [capabilityView, setCapabilityView] = useState<CapabilityView>(CAPABILITY_VIEWS.some(([id]) => id === saved.capabilityView) ? saved.capabilityView : 'hidden');
   const [reportCards, setReportCards] = useState<boolean>(saved.reportCards === true);
@@ -46,31 +43,14 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const openBoards = (boards.data ?? []).filter((candidate) => !candidate.archived);
   // A remembered board may have been archived since.
   const chosenBoard = board === 'new' || openBoards.some((candidate) => candidate.id === board) ? board : '';
-  const [browsing, setBrowsing] = useState(false);
   const [limits, setLimits] = useState<Record<string, string>>({});
   const [editDefaults, setEditDefaults] = useState<Record<string, string>>({});
   const action = useAction();
   const defaultsAction = useAction();
-  const picking = useAction();
-  /** Counts the folder windows opened, so that one replaced by a second press of Browse is ignored. */
-  const asked = useRef(0);
-  const [asking, setAsking] = useState(false);
-  const browse = () => picking.run(async () => {
-    const mine = asked.current += 1;
-    setAsking(true);
-    try {
-      const picked = await api<{ path?: string; unavailable?: true }>('POST', '/fs/pick', { start: folder });
-      if (mine !== asked.current) return;
-      if (picked.path) setFolder(picked.path);
-      setBrowsing(!!picked.unavailable);
-    } finally {
-      if (mine === asked.current) setAsking(false);
-    }
-  });
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering, capabilityView, reportCards, diary, sharedSpace, board: board === 'new' ? '' : board }));
-  }, [directive, selected, folder, ordering, capabilityView, reportCards, diary, sharedSpace, board]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, place: wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, board: board === 'new' ? '' : board }));
+  }, [directive, selected, wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, board]);
 
   const known = new Set((agents.data ?? []).map((agent) => agent.id));
   const chosen = selected.filter((id) => known.has(id));
@@ -81,7 +61,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     setSelected(next);
   };
   const defaults = meta.data?.defaults;
-  const defaultCalls = defaults ? defaults.callsPerAgent * Math.max(1, chosen.length) : 0;
+  const defaultCalls = defaults?.calls ?? 0;
   const byId = new Map((connections.data ?? []).map((connection) => [connection.id, connection]));
   const usedConnections = [...new Set((agents.data ?? []).filter((agent) => chosen.includes(agent.id)).map((agent) => agent.connectionId))]
     .map((id) => byId.get(id)).filter((connection): connection is ConnectionView => !!connection);
@@ -97,7 +77,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   ].join(', ');
   const changed = Object.keys(filled(limits)).filter((key) => (OTHER_LIMITS as readonly string[]).includes(key)).length;
   const tuned = `${ordering === 'chosen' ? 'First posts in your order' : 'First posts in random order'}, ${changed ? `${count(changed, 'limit')} changed` : 'other limits at their defaults'}`;
-  const needs = [...(directive.trim() ? [] : ['a directive']), ...(folder.trim() ? [] : ['a folder']), ...(chosen.length ? [] : ['at least one agent'])];
+  const needs = [...(directive.trim() ? [] : ['a directive']), ...(placeReady(place, folder, folders.data) ? [] : ['a folder']), ...(chosen.length ? [] : ['at least one agent'])];
   const missing = needs.length ? `Still needs ${needs.length > 1 ? `${needs.slice(0, -1).join(', ')} and ${needs.at(-1)}` : needs[0]}.` : '';
 
   const start = () => action.run(async () => {
@@ -111,7 +91,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     const result = await api<{ id: string }>('POST', '/runs', {
       directive,
       agentIds: chosen,
-      folder,
+      ...(place === 'new' ? { newFolder: true } : place === 'other' ? { folder } : { folderId: place }),
       postingOrder: ordering === 'chosen' ? chosen : 'random',
       capabilityView,
       reportCards,
@@ -132,13 +112,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
         </label>
 
         <h3 id="folder-label">Working folder</h3>
-        <div className="row">
-          <input className="grow" aria-labelledby="folder-label" value={folder} placeholder="Absolute path to the folder the agents will work in" onChange={(event) => setFolder(event.target.value)} />
-          <button className="btn" onClick={browse}>Browse…</button>
-        </div>
-        {asking ? <p className="small" role="status">Choose a folder in the window that opened. If you do not see it, look behind this one or press Browse again.</p> : null}
-        {picking.error ? <p className="error">{picking.error}</p> : null}
-        {browsing ? <FolderBrowser start={folder} onPick={(path) => { setFolder(path); setBrowsing(false); }} onClose={() => setBrowsing(false)} /> : null}
+        <Place place={place} onPlace={setPlace} folder={folder} onFolder={setFolder} folders={folders.data} />
         <p className="small muted">Agents can only list, read and write text files inside this folder. Links that lead out of it, <code>.git</code> and <code>.env</code> files are off limits to them.</p>
 
         {meta.data ? <p className="small muted">{meta.data.browser ? `Agents can also look at web pages in the folder. ${meta.data.browser} shows them, hidden and without internet.` : 'Agents cannot see web pages they make, because no Edge or Chrome was found on this computer.'}</p> : null}
@@ -250,51 +224,5 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
         </div>
         {action.error ? <p className="error">{action.error}</p> : null}
     </section>
-  );
-}
-
-/** Stands in for the system's folder window on a computer that cannot show one. */
-function FolderBrowser({ start, onPick, onClose }: { start: string; onPick: (path: string) => void; onClose: () => void }) {
-  const [listing, setListing] = useState<Listing | null>(null);
-  const [name, setName] = useState('');
-  const action = useAction();
-  const open = (path?: string) => action.run(async () => setListing(await api<Listing>('GET', `/fs${path ? `?path=${encodeURIComponent(path)}` : ''}`)));
-  useEffect(() => {
-    void (async () => {
-      const ok = start.trim() ? await open(start.trim()) : false;
-      if (!ok) await open();
-    })();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  if (!listing) return <div className="browser">{action.error ? <span className="error">{action.error}</span> : 'Loading…'}</div>;
-  const separator = listing.path.includes('\\') ? '\\' : '/';
-  const join = (dir: string) => (listing.path.endsWith(separator) ? `${listing.path}${dir}` : `${listing.path}${separator}${dir}`);
-  return (
-    <div className="browser">
-      <div className="row between">
-        <code>{listing.path}</code>
-        <div className="row">
-          <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={() => onPick(listing.path)}>Use this folder</button>
-        </div>
-      </div>
-      {listing.drives.length > 1 ? (
-        <label className="row">Drive
-          <select value={listing.drives.find((drive) => listing.path.toLowerCase().startsWith(drive.toLowerCase())) ?? ''} onChange={(event) => void open(event.target.value)}>
-            {listing.drives.map((drive) => <option key={drive} value={drive}>{drive}</option>)}
-          </select>
-        </label>
-      ) : null}
-      {action.error ? <p className="error">{action.error}</p> : null}
-      <ul className="dirs">
-        {listing.parent ? <li><button onClick={() => open(listing.parent!)}>↑ Up one folder</button></li> : null}
-        {listing.dirs.map((dir) => <li key={dir}><button onClick={() => open(join(dir))}>{dir}</button></li>)}
-        {listing.dirs.length === 0 ? <li className="muted">No folders in here.</li> : null}
-      </ul>
-      <div className="row">
-        <input value={name} placeholder="New folder name" onChange={(event) => setName(event.target.value)} />
-        <button className="btn" disabled={!name.trim()} onClick={() => action.run(async () => { const made = await api<{ path: string }>('POST', '/fs/mkdir', { path: listing.path, name }); setName(''); await open(made.path); })}>Create folder</button>
-      </div>
-    </div>
   );
 }

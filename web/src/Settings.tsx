@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api, useAction, useConnected, useLive } from './api';
+import { FolderSettings } from './Folders';
 import { Updates, type UpdateStatus } from './Updates';
 
 interface AppInfo {
@@ -15,6 +16,7 @@ export function Settings({ updates, activeRuns }: { updates: UpdateStatus | null
   return (
     <>
       <h1>Settings</h1>
+      <FolderSettings />
       {info ? <Running info={info} activeRuns={activeRuns} /> : null}
       <Updates status={updates} runActive={activeRuns > 0} />
     </>

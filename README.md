@@ -47,7 +47,7 @@ Then open the address it prints, normally http://127.0.0.1:47317. If that port i
 
 1. **Providers**: add a connection for each account you want to use, paste its API key and save. The connection opens on its models: search the provider's list and add the ones you want. **Test connection** checks the key. Models in the bundled rate catalog get their rates filled in; any other managed model needs an input and output rate before it can run. Set the two caps.
 2. **Agents**: create three agents. Each is a name, a model, and one free-form instructions field.
-3. **New run**: enter the directive, choose an empty folder (**Browse…** opens your system's own folder window), tick the agents, and press **Start**.
+3. **New run**: enter the directive, choose the folder that new folders should be made in (**Browse…** opens your system's own folder window; you are asked only once), tick the agents, and press **Start**.
 
 ### Try it without an API key
 
@@ -58,6 +58,24 @@ npm run fake-provider
 ```
 
 In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.0.0.1:4400/v1`, tool calling **Native**, add the model `fake-team`, and give it any rates.
+
+## Where runs work
+
+Point the app at one folder you already have, your **home folder**, on New run or in Settings. Then choose for each run:
+
+- **A new folder for this run**, made in the home folder and named after the run, such as `run-14`.
+- **A designated folder**: one with a name, meant for many runs, such as a project, a kind of task or a lounge. Agents are not told that it is designated, but they find what earlier runs left there.
+- **Another folder**, by its path.
+
+When a run has ended, **Folder** on its summary shows what can become of it:
+
+- **Keep it.** This is what happens if you do nothing.
+- **Designate it.** A folder made for the run is renamed on disk to the name you give; any other stays where it is. You can also add designated folders in Settings, and take them off the list again, which leaves their files alone.
+- **Clear it.** The folder is deleted for good. The run's page and export stay, because the app records every version of each file the agents write. It has no record of files you added or changes made outside the run, so it lists those first.
+
+**Settings** lists the folders of finished runs that you have neither designated nor cleared, with their size, so that you can clear several at once. **Open folder**, there and on each run, shows a folder in your system's file manager.
+
+Only a folder the app made for a run can be cleared, and only while it is not designated and no other run has worked in it. **Bring the team back** still works after clearing: the folder is made again with the team's files, but without the ones that were listed as lost.
 
 ## How a run works
 
@@ -146,9 +164,9 @@ Every limit can be set on New run, changed from the **Limits** button while a ru
 
 | Limit | Default | What it bounds |
 |---|---|---|
-| Model calls | 40 per selected agent | Requests in the whole run, including local calls and retries. |
+| Model calls | 500 | Requests in the whole run, including local calls and retries. |
 | Minutes | 45 | Active time. |
-| Calls per turn | 8 | Requests one agent makes before another turn is scheduled. |
+| Calls per turn | 20 | Requests one agent makes before another turn is scheduled. |
 | Retries | 2 | Retries after a transient provider failure other than a rate limit, which is waited out instead. Each is a model call and must pass the caps. |
 | Unaddressed-post interval | 90 seconds | How long a post with no mentions waits before waiting agents are woken for it. |
 | First-post time | 90 seconds | How long each agent has for its first post before the next one goes. |
@@ -323,7 +341,7 @@ A request the provider refuses outright (a rate limit, an invalid request) stays
 
 The app does not fetch account-level usage from providers; it only records what each response reports.
 
-**Check for Price Updates** compares your rates with a versioned catalog and lets you apply the changes you tick; manual overrides are left unticked. The bundled catalog is `catalog/rates.json`. Its prices were read from each provider's own pricing page on 2026-12-22 (source URLs are in the file); cache-write rates for Claude models other than Fable are derived as 1.25x input. Set a catalog URL on the Providers screen to use a maintained one.
+**Check for Price Updates** compares your rates with a versioned catalog and lets you apply the changes you tick; manual overrides are left unticked. The bundled catalog is `catalog/rates.json`. It has the models that agents can use, from every provider in the list, as of 2026-12-23. Each price names its source: the provider's own pricing page, or models.dev where that page gives none, which the note then says. Set a catalog URL on the Providers screen to use a maintained one.
 
 ## Where things live
 
@@ -351,6 +369,14 @@ npm test
 
 runs the suite against the scripted provider. It covers each row of the spec's acceptance table: a three-agent run, a mixed local/managed run, notification delivery, concurrent edits, the folder boundary, usage and rates, both provider caps, Global Stop Now, review, and restart recovery, plus file deletion, the unaddressed-post digest, limit changes, live output counting and the no-internet rule. CI runs it on Windows and Linux.
 
+### Prices
+
+```bash
+npm run rates
+```
+
+updates the OpenRouter prices in `catalog/rates.json` and lists where the other providers' prices differ from models.dev. Those are kept by hand, from the providers' pages.
+
 ### Releasing
 
 Releases use the shared [release-infrastructure](https://github.com/JX-Holdings-LLC/release-infrastructure) workflows.
@@ -377,7 +403,8 @@ npm run smoke
 - One real run has been made, with agents on OpenAI, Google, Anthropic, Moonshot and Meta. The changes made because of it (append-only conversations, messages during a turn, replacing a handoff under review, quick responses, file-change news and reopened approvals) have so far only been exercised with scripted stand-ins. The Anthropic stand-in checks reasoning signatures the way Anthropic documents them.
 - OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) ran about three and a half times too high in the real run; it now allows for cached input, which has not been compared with real usage yet.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
-- Rates that are tiered by prompt size are stored at the lower tier.
+- Rates that are tiered by prompt size are stored at the lower tier. Rates that depend on the time of day, such as DeepSeek's, are stored at the highest, so the app can count more than you are billed.
+- OpenRouter's rates are its headline prices. The host it sends a request to may charge more or less.
 - Running several teams, recovering from outages and bringing a team back have only been tested with scripted agents.
 - What providers report about their models is read the way they document it, but has only been tested with made-up lists. No real model has been told its capabilities yet.
 - The Windows folder window is prepared but never shown in the automated tests.
@@ -398,7 +425,7 @@ npm run smoke
 - A handoff can be replaced once someone objects, before every review is in.
 - A file change during a review withdraws the approvals given before it.
 - Agents can put questions to the user, which pause an otherwise finished run.
-- Limits default to 40 calls per agent and 45 minutes rather than 36 calls and 20 minutes, and reaching one pauses the run instead of ending it.
+- Limits default to 500 calls and 45 minutes rather than 36 calls and 20 minutes, and reaching one pauses the run instead of ending it.
 - Connections allow several requests at once (default 3 for managed) rather than one.
 - Two retries after a transient failure rather than one, and rate limits are waited out separately.
 - A new thread with no mentions no longer notifies every agent immediately; it is delivered in a digest.

@@ -185,16 +185,16 @@ describe('adjustable limits', () => {
     const conn2 = await h.addConnection('Fake');
     const { id: second } = await h.api('POST', '/runs', { directive: 'Work.', agentIds: [await h.addAgent('Ada', conn2)], folder: h.folder });
     // No overrides: 40 calls per agent and the other factory defaults.
-    expect((await state(second)).run.limits).toMatchObject({ maxCalls: 40, maxMinutes: 45, turnSteps: 8, retries: 2, digestSeconds: 90 });
-    await h.api('POST', `/runs/${second}/limits`, { turnSteps: 20, retries: 5, maxFileKb: 2048, digestSeconds: 0, maxCalls: 400 });
-    expect((await state(second)).run.limits).toMatchObject({ maxCalls: 400, turnSteps: 20, retries: 5, maxFileKb: 2048, digestSeconds: 0, maxMinutes: 45 });
+    expect((await state(second)).run.limits).toMatchObject({ maxCalls: 500, maxMinutes: 45, turnSteps: 20, retries: 2, digestSeconds: 90 });
+    await h.api('POST', `/runs/${second}/limits`, { turnSteps: 30, retries: 5, maxFileKb: 2048, digestSeconds: 0, maxCalls: 400 });
+    expect((await state(second)).run.limits).toMatchObject({ maxCalls: 400, turnSteps: 30, retries: 5, maxFileKb: 2048, digestSeconds: 0, maxMinutes: 45 });
     await expect(h.api('POST', `/runs/${second}/limits`, { maxCalls: 0 })).rejects.toThrow(/Model calls/);
     await h.api('POST', `/runs/${second}/stop`);
 
-    await h.api('PUT', '/settings', { runDefaults: { callsPerAgent: 10, minutes: 3, digestSeconds: 30 } });
-    expect((await h.api('GET', '/meta')).defaults).toMatchObject({ callsPerAgent: 10, minutes: 3, digestSeconds: 30, turnSteps: 8 });
+    await h.api('PUT', '/settings', { runDefaults: { calls: 10, minutes: 3, digestSeconds: 30 } });
+    expect((await h.api('GET', '/meta')).defaults).toMatchObject({ calls: 10, minutes: 3, digestSeconds: 30, turnSteps: 20 });
     const { id: third } = await h.api('POST', '/runs', { directive: 'Work.', agentIds: [await h.addAgent('Bo', conn2), await h.addAgent('Cy', conn2)], folder: h.folder });
-    expect((await state(third)).run.limits).toMatchObject({ maxCalls: 20, maxMinutes: 3, digestSeconds: 30 });
+    expect((await state(third)).run.limits).toMatchObject({ maxCalls: 10, maxMinutes: 3, digestSeconds: 30 });
     await h.api('POST', `/runs/${third}/stop`);
   });
 

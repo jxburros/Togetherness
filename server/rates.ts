@@ -55,15 +55,11 @@ export async function loadCatalog(db: Db): Promise<RateCatalog> {
   return validate(await response.json(), url);
 }
 
-/** Exact model id first, then the longest catalog id that the model id extends with a dated or versioned suffix. */
+/** The model itself, or the one it is a dated or "latest" version of. Any other suffix may be a different model at a different price. */
 export function findRate(catalog: RateCatalog, provider: string, model: string): CatalogEntry | null {
   const candidates = catalog.entries.filter((entry) => entry.provider === provider);
-  const exact = candidates.find((entry) => entry.model === model);
-  if (exact) return exact;
-  const prefixed = candidates
-    .filter((entry) => model.startsWith(`${entry.model}-`) || model.startsWith(`${entry.model}@`))
-    .sort((a, b) => b.model.length - a.model.length);
-  return prefixed[0] ?? null;
+  const undated = model.replace(/[-@](?:\d{4}-?\d{2}-?\d{2}|\d{4}|latest)$/, '');
+  return candidates.find((entry) => entry.model === model) ?? candidates.find((entry) => entry.model === undated) ?? null;
 }
 
 export interface PriceCandidate {
