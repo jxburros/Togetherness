@@ -133,7 +133,20 @@ CREATE TABLE IF NOT EXISTS runs (
   shared_space INTEGER NOT NULL DEFAULT 0,
   -- Runs are known by number; a title is the user's own and optional.
   number INTEGER,
-  title TEXT
+  title TEXT,
+  -- 1 when the app made the folder for this run, which is what allows clearing it.
+  own_folder INTEGER NOT NULL DEFAULT 0,
+  -- When the folder was deleted from the app. The run's records stay.
+  cleared_at INTEGER
+);
+
+-- Folders with a name, meant for many runs.
+CREATE TABLE IF NOT EXISTS folders (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  path TEXT NOT NULL,
+  created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS run_agents (
@@ -408,6 +421,8 @@ export class Db {
       this.all<{ id: string }>('SELECT id FROM runs ORDER BY started_at, rowid').forEach((run, index) => this.run('UPDATE runs SET number = ? WHERE id = ?', index + 1, run.id));
     }
     if (!has('runs', 'title')) this.raw.exec('ALTER TABLE runs ADD COLUMN title TEXT');
+    if (!has('runs', 'own_folder')) this.raw.exec('ALTER TABLE runs ADD COLUMN own_folder INTEGER NOT NULL DEFAULT 0');
+    if (!has('runs', 'cleared_at')) this.raw.exec('ALTER TABLE runs ADD COLUMN cleared_at INTEGER');
     this.raw.exec('DROP TABLE IF EXISTS usage_refreshes');
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {

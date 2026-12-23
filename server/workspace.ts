@@ -627,6 +627,22 @@ export class Workspace {
   }
 
   /**
+   * Write the run's files into a new, empty folder, as the run left them or, where
+   * it was undone, as they were before. For a team that returns to a cleared folder.
+   */
+  rebuild(): void {
+    const originals = this.db.all<OriginalRow>('SELECT * FROM file_originals WHERE run_id = ? ORDER BY path', this.runId);
+    for (const original of originals) {
+      const content = original.restored_at ? (original.existed ? original.content : null)
+        : original.last_hash === null ? null : this.contentAt(original.path, original.last_hash);
+      if (content === null) continue;
+      const { abs } = resolveInside(this.root, original.path);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content, 'utf8');
+    }
+  }
+
+  /**
    * Put files back to how they were before the run. A file that no longer
    * matches the run's last write was changed by something else afterwards;
    * that is reported as a conflict unless `force` is set.

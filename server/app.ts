@@ -323,6 +323,13 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     return { path: target };
   }));
 
+  // ---- where runs work ----
+  api.get('/folders', wrap(() => runs.folders.state()));
+  api.put('/folders/home', wrap((req) => runs.folders.setHome(req.body?.path)));
+  api.post('/folders', wrap((req) => ({ id: runs.folders.add(req.body ?? {}) })));
+  api.patch('/folders/:id', wrap((req) => runs.folders.change(param(req, 'id'), req.body ?? {})));
+  api.delete('/folders/:id', wrap((req) => runs.folders.remove(param(req, 'id'))));
+
   // ---- runs ----
   api.get('/runs', wrap(() => ({ runs: runs.list(), activeRunIds: runs.activeRuns().map((run) => run.id) })));
   api.post('/runs', wrap((req) => {
@@ -360,6 +367,10 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.post('/runs/:id/posts', wrap((req) => runs.controller(param(req, 'id')).userPost(req.body ?? {})));
   api.post('/runs/:id/posts/:post/respond', wrap((req) => runs.controller(param(req, 'id')).userRespond(param(req, 'post'), req.body ?? {})));
   api.post('/runs/:id/restore', wrap((req) => ({ results: runs.restore(param(req, 'id'), req.body?.paths, req.body?.force) })));
+
+  api.post('/runs/:id/designate', wrap((req) => runs.designate(param(req, 'id'), req.body ?? {})));
+  api.get('/runs/:id/clear', wrap((req) => runs.clearPlan(param(req, 'id'))));
+  api.post('/runs/:id/clear', wrap((req) => runs.clear(param(req, 'id'), req.body?.token)));
 
   // ---- diaries and global boards ----
   // Hiding can be undone. Deleting removes the text here, but not from the transcripts of runs that wrote or read it.

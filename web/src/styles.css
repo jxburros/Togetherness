@@ -453,6 +453,17 @@ a.btn.chipbtn.on { color: var(--accent-text); }
   .md .scroll > .table { min-width: 0; }
 }
 
+.place { max-width: 26rem; width: 100%; margin-bottom: .5rem; }
+.home-form { margin: .6rem 0 1rem; }
+.folder-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+.folder-row > .folder-words { grid-column: 1 / -1; }
+.folder-words { margin-top: .4rem; }
+.run-folder code, .folder-row code, .lost code { overflow-wrap: anywhere; }
+.run-folder .fields { grid-template-columns: 1fr; }
+.run-folder .fields .wide { grid-column: auto; }
+.home-form .row + .row, .folder-words .row + .row, .lost + .row { margin-top: .9rem; }
+.lost { max-height: 14rem; overflow-y: auto; }
+@media (max-width: 700px) { .folder-row { grid-template-columns: 1fr; } }
 .run-choice { margin-top: 1rem; }
 .run-choice ol { max-width: 24rem; padding-left: 1.5rem; }
 .run-choice li { margin: .35rem 0; }

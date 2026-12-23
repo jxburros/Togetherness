@@ -47,7 +47,7 @@ Then open the address it prints, normally http://127.0.0.1:47317. If that port i
 
 1. **Providers**: add a connection for each account you want to use, paste its API key and save. The connection opens on its models: search the provider's list and add the ones you want. **Test connection** checks the key. Models in the bundled rate catalog get their rates filled in; any other managed model needs an input and output rate before it can run. Set the two caps.
 2. **Agents**: create three agents. Each is a name, a model, and one free-form instructions field.
-3. **New run**: enter the directive, choose an empty folder (**Browse…** opens your system's own folder window), tick the agents, and press **Start**.
+3. **New run**: enter the directive, choose the folder that new folders should be made in (**Browse…** opens your system's own folder window; you are asked only once), tick the agents, and press **Start**.
 
 ### Try it without an API key
 
@@ -58,6 +58,22 @@ npm run fake-provider
 ```
 
 In Providers add **Other OpenAI-compatible endpoint** with base URL `http://127.0.0.1:4400/v1`, tool calling **Native**, add the model `fake-team`, and give it any rates.
+
+## Where runs work
+
+Point the app at one folder you already have, your **home folder**, on New run or in Settings. Then choose for each run:
+
+- **A new folder for this run**, made in the home folder and named after the run, such as `run-14`.
+- **A designated folder**: one with a name, meant for many runs, such as a project, a kind of task or a lounge. Agents are not told that it is designated, but they find what earlier runs left there.
+- **Another folder**, by its path.
+
+When a run has ended, **Folder** on its summary shows what can become of it:
+
+- **Keep it.** This is what happens if you do nothing.
+- **Designate it.** A folder made for the run is renamed on disk to the name you give; any other stays where it is. You can also add designated folders in Settings, and take them off the list again, which leaves their files alone.
+- **Clear it.** The folder is deleted for good. The run's page and export stay, because the app records every version of each file the agents write. It has no record of files you added or changes made outside the run, so it lists those first.
+
+Only a folder the app made for a run can be cleared, and only while it is not designated and no other run has worked in it. **Bring the team back** still works after clearing: the folder is made again with the team's files, but without the ones that were listed as lost.
 
 ## How a run works
 
