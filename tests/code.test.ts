@@ -307,11 +307,14 @@ describe('running code', () => {
     expect(ran.notes.join()).toContain('no internet here: https://example.com/');
   });
 
-  inBrowser('reports exit codes, keeps the ends of a long output and survives running out of memory', async () => {
+  inBrowser('reports exit codes and keeps the ends of a long output', async () => {
     expect(await run({}, { code: 'console.log("a"); process.exit(3); console.log("b")' })).toMatchObject({ output: 'a\n', error: 'It ended with exit code 3.' });
     const long = await run({}, { code: 'for (let i = 0; i < 5000; i += 1) console.log("line " + i)' });
     expect(long.output).toMatch(/^line 0\n[\s\S]*characters left out[\s\S]*line 4999\n$/);
     expect(long.output.length).toBeLessThan(13_000);
+  });
+
+  inBrowser('survives a program that runs out of memory', async () => {
     expect((await run({}, { code: 'const all = []; for (;;) all.push(new Array(1e6).fill(Math.random()))' })).error).toContain('memory');
   });
 });

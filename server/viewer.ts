@@ -145,6 +145,7 @@ const RUN_MS = Number(process.env.TOGETHERNESS_RUN_CODE_MS ?? 60_000);
 const OUTPUT_CHARS = { first: 8000, last: 4000 };
 /** What a program may use. Without this, it could take all of the computer's memory. */
 const RUN_MEMORY_MB = 1024;
+const CLOSE_MS = 3000;
 const STEP_MS = 3000;
 /** Lets scripts and transitions finish after loading and after each step. */
 const SETTLE_MS = 350;
@@ -264,6 +265,8 @@ class Output {
 
 /** The time was up. */
 class LateError extends FileError {}
+/** The page went away by itself. */
+class CrashError extends FileError {}
 
 function pageFile(root: string, input: string): string {
   const page = resolveInside(root, input);
@@ -333,14 +336,16 @@ export class PageViewer {
           // The browser's own remarks; blocked addresses are in the notes.
           if (!/^Failed to load resource/.test(message.text())) output.add(message.text());
         });
-        const result = await page.evaluate<{ error: string | null; written?: string[] }>(runner);
+        // Told directly: the call into the page may not notice that the page is gone.
+        const crashed = new Promise<never>((_resolve, reject) => { page.on('crash', () => reject(new CrashError('The program crashed.'))); });
+        const result = await Promise.race([page.evaluate<{ error: string | null; written?: string[] }>(runner), crashed]);
         // What was printed last may still be on its way.
         await pause(50);
         return done(result.error, result.written);
       }, RUN_MS, [`--js-flags=--max-old-space-size=${RUN_MEMORY_MB} --wasm-max-mem-pages=${RUN_MEMORY_MB * 16}`]);
     } catch (error) {
       if (error instanceof LateError) return done(`Stopped after ${Math.round(RUN_MS / 1000)} seconds: it was still running.`);
-      if (!signal.aborted && error instanceof FileError && /crashed/i.test(error.message)) return done(`It ended abruptly. The usual reason is running out of memory: about ${RUN_MEMORY_MB / 1024} GB is available.`);
+      if (!signal.aborted && (error instanceof CrashError || (error instanceof FileError && /Target crashed/.test(error.message)))) return done(`It ended abruptly. The usual reason is running out of memory: about ${RUN_MEMORY_MB / 1024} GB is available.`);
       throw error;
     }
   }
@@ -412,7 +417,8 @@ export class PageViewer {
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', close);
-      await browser.close().catch(() => undefined);
+      // After a crash the browser can take long to go. It is made to, but nobody has to wait for that.
+      await Promise.race([browser.close().catch(() => undefined), pause(CLOSE_MS)]);
     }
   }
 
