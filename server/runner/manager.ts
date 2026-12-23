@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Board } from '../board.js';
 import { isCapabilityView, storedCapabilities, type CapabilityView } from '../capabilities.js';
+import { diaryOf } from '../diary.js';
+import { boardForRun, boardName, GlobalBoard, globalPostsOf, newestGlobalPost } from '../global-board.js';
 import { newId, parseJson, type Db } from '../db.js';
 import type { EventHub } from '../events.js';
 import { isInside } from '../paths.js';
@@ -37,6 +39,9 @@ interface RunRow {
   options: string | null;
   /** Null on runs made before there was a choice. */
   capability_view: CapabilityView | null;
+  diary: number;
+  global_board_id: string | null;
+  global_seen: number;
 }
 
 /** The limits a stored run had, for runs that are no longer live. */
@@ -140,7 +145,7 @@ export class RunManager {
     return real;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; postingOrder?: unknown; capabilityView?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; postingOrder?: unknown; capabilityView?: unknown; diary?: unknown; globalBoardId?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
@@ -149,6 +154,9 @@ export class RunManager {
     this.checkFree(folder);
     const capabilityView = input.capabilityView ?? 'hidden';
     if (!isCapabilityView(capabilityView)) throw new InputError('Choose who knows what the agents can do: hidden, own or all.');
+    const diary = input.diary === true;
+    const globalBoardId = boardForRun(this.db, input.globalBoardId);
+    const globalSeen = newestGlobalPost(this.db);
 
     const seeds: Array<AgentSeed & { look: number; picture: string | null }> = [];
     for (const [position, id] of ids.entries()) {
@@ -181,8 +189,8 @@ export class RunManager {
     // The run keeps its own copy of the directive, roster and instructions; later edits to agents do not change it.
     this.db.tx(() => {
       this.db.run(
-        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`,
-        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, Date.now(),
+        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, diary, global_board_id, global_seen, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, diary ? 1 : 0, globalBoardId, globalSeen, Date.now(),
       );
       for (const seed of seeds) {
         this.db.run(
@@ -191,7 +199,9 @@ export class RunManager {
         );
       }
     });
-    const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, directive, folder, limits, seeds, postingOrder, this.viewer, capabilityView, this.gate);
+    const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, directive, folder, limits, seeds, postingOrder, this.viewer, capabilityView, this.gate, null,
+      diary, globalBoardId ? new GlobalBoard(this.db, this.hub, globalBoardId, id, globalSeen) : null);
+    this.hub.emit('global-boards');
     this.active.set(id, controller);
     controller.start(() => this.active.delete(id));
     this.hub.emit('runs');
@@ -245,7 +255,8 @@ export class RunManager {
     // Undelivered messages are in the recap.
     this.db.run('UPDATE notifications SET delivered_at = ? WHERE run_id = ? AND delivered_at IS NULL', Date.now(), id);
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
-      { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.id ?? null });
+      { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.id ?? null },
+      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null);
     // A message the board refuses leaves the run as it was.
     controller.userPost({ body: input.body, mentions: asked });
     this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, max_calls = ?, max_minutes = ? WHERE id = ?", limits.maxCalls, limits.maxMinutes, id);
@@ -339,6 +350,8 @@ export class RunManager {
         reason: live ? live.reason : row.reason,
         limits,
         capabilityView: row.capability_view ?? 'hidden',
+        diary: row.diary === 1,
+        globalBoard: row.global_board_id ? { id: row.global_board_id, name: boardName(this.db, row.global_board_id) } : null,
         callsUsed: counters?.callsUsed ?? row.calls_used,
         activeMs: counters?.activeMs ?? row.active_ms,
         inFlight: counters?.inFlight ?? 0,
@@ -376,6 +389,8 @@ export class RunManager {
       usage: this.ledger.runUsage(id),
       connections,
       looks: this.looks(id),
+      diary: diaryOf(this.db, id),
+      globalPosts: globalPostsOf(this.db, id),
       unresolved,
     };
   }

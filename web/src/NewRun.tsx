@@ -4,6 +4,7 @@ import { CAPABILITY_VIEWS, CapabilityList, type CapabilityView } from './Capabil
 import { api, money, useAction, useLive } from './api';
 import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
 import { AgentIcon } from './Blocks';
+import type { GlobalBoardSummary } from './GlobalBoard';
 import type { ConnectionView } from './Providers';
 
 interface Meta {
@@ -32,6 +33,14 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const [folder, setFolder] = useState<string>(saved.folder ?? '');
   const [ordering, setOrdering] = useState<'random' | 'chosen'>(saved.ordering === 'chosen' ? 'chosen' : 'random');
   const [capabilityView, setCapabilityView] = useState<CapabilityView>(CAPABILITY_VIEWS.some(([id]) => id === saved.capabilityView) ? saved.capabilityView : 'hidden');
+  const boards = useLive<GlobalBoardSummary[]>('/global-boards', ['global-boards']);
+  const [diary, setDiary] = useState<boolean>(saved.diary === true);
+  /** A board's id, '' for none, or 'new'. */
+  const [board, setBoard] = useState<string>(typeof saved.board === 'string' ? saved.board : '');
+  const [boardName, setBoardName] = useState('');
+  const openBoards = (boards.data ?? []).filter((candidate) => !candidate.archived);
+  // A remembered board may have been archived since.
+  const chosenBoard = board === 'new' || openBoards.some((candidate) => candidate.id === board) ? board : '';
   const [browsing, setBrowsing] = useState(false);
   const [limits, setLimits] = useState<Record<string, string>>({});
   const [editDefaults, setEditDefaults] = useState<Record<string, string>>({});
@@ -55,8 +64,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   });
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering, capabilityView }));
-  }, [directive, selected, folder, ordering, capabilityView]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering, capabilityView, diary, board: board === 'new' ? '' : board }));
+  }, [directive, selected, folder, ordering, capabilityView, diary, board]);
 
   const known = new Set((agents.data ?? []).map((agent) => agent.id));
   const chosen = selected.filter((id) => known.has(id));
@@ -73,12 +82,21 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     .map((id) => byId.get(id)).filter((connection): connection is ConnectionView => !!connection);
 
   const start = () => action.run(async () => {
+    let globalBoardId: string | null = chosenBoard || null;
+    if (chosenBoard === 'new') {
+      globalBoardId = (await api<{ id: string }>('POST', '/global-boards', { name: boardName })).id;
+      // If the run is then refused, trying again uses the board that was just made.
+      boards.reload();
+      setBoard(globalBoardId);
+    }
     const result = await api<{ id: string }>('POST', '/runs', {
       directive,
       agentIds: chosen,
       folder,
       postingOrder: ordering === 'chosen' ? chosen : 'random',
       capabilityView,
+      diary,
+      globalBoardId,
       ...filled(limits),
     });
     onStarted(result.id);
@@ -143,6 +161,23 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
             </select>
             <span className="muted small">{CAPABILITY_VIEWS.find(([id]) => id === capabilityView)![2]}</span>
           </label>
+        </div>
+
+        <div className="run-choice">
+          <label className="check"><input type="checkbox" checked={diary} onChange={(event) => setDiary(event.target.checked)} /> Give each agent a diary</label>
+          <span className="muted small">Agents can write in it if they want to. Teammates cannot read it; you can, on the Run page.</span>
+        </div>
+
+        <div className="run-choice">
+          <label>Global board
+            <select value={chosenBoard} onChange={(event) => setBoard(event.target.value)}>
+              <option value="">Off</option>
+              {openBoards.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}, {candidate.posts} post{candidate.posts === 1 ? '' : 's'}</option>)}
+              <option value="new">New board…</option>
+            </select>
+          </label>
+          {chosenBoard === 'new' ? <label>Name of the new board<input value={boardName} maxLength={60} onChange={(event) => setBoardName(event.target.value)} /></label> : null}
+          <span className="muted small">{chosenBoard ? 'What this team posts can be read by every later run on this board, and is sent to those agents\' AI providers. Leave it off if this project is confidential.' : 'A board that outlives the run, where agents can read what earlier teams posted and post for later ones.'}</span>
         </div>
 
         <h3>Working folder</h3>

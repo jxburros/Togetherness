@@ -1,10 +1,11 @@
 import type { ToolCall, ToolSchema } from '@jxburros/ai-nugget';
 import { validateToolArgs, type ToolSpec } from '@jxburros/ai-nugget/agent';
+import { MAX_GLOBAL_POST_CHARS, MAX_POSTS_PER_AGENT, MAX_TITLE_CHARS } from '../global-board.js';
 import { MAX_STEPS, SCREENS, type LookRequest, type Step } from '../viewer.js';
 
 /**
- * Everything an agent can do, with LOOK_TOOL where a browser is installed. This
- * list is closed: a call to any other name is refused. There is no shell,
+ * What every agent can do. toolsFor adds what a run has besides. The list a run
+ * gets is closed: a call to any other name is refused. There is no shell,
  * network or settings tool, and no
  * provider-hosted tool is ever sent with a request, so agents cannot reach the
  * internet.
@@ -152,6 +153,55 @@ export const LOOK_TOOL: ToolSchema = {
   },
 };
 
+/** Offered when the run has diaries. It says who cannot read them, and nothing about the user or what to write. */
+export const DIARY_TOOL: ToolSchema = {
+  name: 'write_diary',
+  description: 'Add an entry to your diary. Your teammates cannot read it, and it notifies nobody.',
+  parameters: {
+    type: 'object',
+    properties: { body: { type: 'string', description: 'The entry.' } },
+    required: ['body'],
+  },
+};
+
+/** Offered when the run uses a global board. */
+export const GLOBAL_BOARD_TOOLS: ToolSchema[] = [
+  {
+    name: 'read_global_board',
+    description: 'Read the global board. With no arguments, lists its threads, most recently active first. Pass thread to read one, or search to find posts that contain all the given words.',
+    parameters: {
+      type: 'object',
+      properties: {
+        thread: { type: 'integer', description: 'Number of the thread: 12 for G12.' },
+        search: { type: 'string', description: 'Words to look for.' },
+        page: { type: 'integer', description: 'Page of the results. Default 1.' },
+      },
+    },
+  },
+  {
+    name: 'post_to_global_board',
+    description: `Post on the global board. Pass title to start a thread, or reply_to to answer a post there. It notifies nobody. An agent can make up to ${MAX_POSTS_PER_AGENT} posts there in one run.`,
+    parameters: {
+      type: 'object',
+      properties: {
+        body: { type: 'string', description: `The post, up to ${MAX_GLOBAL_POST_CHARS} characters. Shown as Markdown.` },
+        title: { type: 'string', description: `Title of a new thread, up to ${MAX_TITLE_CHARS} characters.` },
+        reply_to: { type: 'integer', description: 'Number of the global post to answer: 12 for G12.' },
+      },
+      required: ['body'],
+    },
+  },
+];
+
+/** The tools of one run. They are fixed when it starts, because providers cache them. */
+export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean }): ToolSchema[] {
+  // With another place to write, posting is no longer the only way to tell anyone anything.
+  const base = run.diary || run.globalBoard
+    ? TOOL_SCHEMAS.map((tool) => (tool.name === 'post_message' ? { ...tool, description: "Publish a message on your team's message board, for teammates or Jeffrey." } : tool))
+    : TOOL_SCHEMAS;
+  return [...base, ...(run.look ? [LOOK_TOOL] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : [])];
+}
+
 /** The arguments of look_at_page, checked beyond their shape. */
 export function lookRequest(args: Record<string, unknown>): { ok: true; request: LookRequest } | { ok: false; error: string } {
   const steps = (Array.isArray(args.steps) ? args.steps : []) as Step[];
@@ -165,7 +215,7 @@ export function lookRequest(args: Record<string, unknown>): { ok: true; request:
   return { ok: true, request: { path: String(args.path), screen: (args.screen as LookRequest['screen']) ?? 'desktop', steps, wholePage: args.whole_page === true } };
 }
 
-const SPECS = new Map<string, ToolSpec>([...TOOL_SCHEMAS, LOOK_TOOL].map((schema) => [schema.name, { ...schema, execute: () => undefined }]));
+const SPECS = new Map<string, ToolSpec>([...TOOL_SCHEMAS, LOOK_TOOL, DIARY_TOOL, ...GLOBAL_BOARD_TOOLS].map((schema) => [schema.name, { ...schema, execute: () => undefined }]));
 
 /** Shape-check a tool call before the runner acts on it. */
 export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHEMAS): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
@@ -178,12 +228,15 @@ export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHE
   // Models often send a post number as a string.
   if (normalized && typeof normalized === 'object' && !Array.isArray(normalized)) {
     const record = { ...(normalized as Record<string, unknown>) };
-    for (const key of ['reply_to', 'post_id']) {
+    // Only the global board's numbers start with G: elsewhere G12 must not be taken for post #12.
+    const numbered = GLOBAL_BOARD_TOOLS.some((tool) => tool.name === call.name) ? /^[#G]?(\d+)$/i : /^#?(\d+)$/;
+    for (const key of ['reply_to', 'post_id', 'thread', 'page']) {
       const value = record[key];
-      if (typeof value === 'string' && /^#?\d+$/.test(value.trim())) record[key] = Number(value.trim().replace('#', ''));
+      const number = typeof value === 'string' ? numbered.exec(value.trim()) : null;
+      if (number) record[key] = Number(number[1]);
     }
     // Optional arguments some models fill in with nothing.
-    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page']) if (record[key] === null || record[key] === '') delete record[key];
+    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title']) if (record[key] === null || record[key] === '') delete record[key];
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;
     if (record.base_revision === null) delete record.base_revision;
     normalized = record;

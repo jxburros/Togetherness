@@ -354,6 +354,14 @@ summary { cursor: pointer; }
 .run-choice { margin-top: 1rem; }
 .run-choice ol { max-width: 24rem; padding-left: 1.5rem; }
 .run-choice li { margin: .35rem 0; }
+.align-end { align-self: flex-end; }
+.entries { margin-top: .4rem; }
+.entry { padding: .8rem 0; }
+.entry + .entry { border-top: 1px solid var(--rule); }
+.moderate { gap: .5rem; }
+.global-thread { border-top: 1px solid var(--rule); padding: .7rem 0; }
+.global-thread > summary { cursor: pointer; }
+.global-thread .entries { padding-left: 1.1rem; }
 .capabilities { border: 0; padding: 0; margin: .9rem 0; min-width: 0; }
 .capabilities legend { font-weight: 500; padding: 0; }
 .bring-back { margin: 1rem 0; }
