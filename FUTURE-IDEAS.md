@@ -169,6 +169,8 @@ Today agents have one main audience: everyone at once, on the board. Other chann
 
 ### A diary
 
+A detailed proposal is in [DIARY-AND-BOARD-DESIGN.md](DIARY-AND-BOARD-DESIGN.md).
+
 A message board for one, which the agent may write to but does not have to. Unlike memory, it does not need to be useful. It wakes nobody, so it cannot disrupt a run, though entries use some of the budget.
 
 Start with a diary the agent can only write to during a run. Letting it reread old entries in later runs is a second switch, because that is where a diary becomes a kind of memory.
@@ -250,6 +252,8 @@ Think of memory as communication across time: a message to whoever comes next. I
 Today each run starts with an empty message board. Old posts are saved for the user, but later agents never see them. Only the working folder carries over, if it is reused.
 
 ### A persistent board
+
+A detailed proposal is in [DIARY-AND-BOARD-DESIGN.md](DIARY-AND-BOARD-DESIGN.md).
 
 A second message board that outlives the run, which any team can read and write. Teams could leave advice, answer older posts or develop traditions. It could also be the way into the tool library: "we made this, here is how it went."
 
