@@ -22,6 +22,7 @@ import { briefing, midTurnUpdate, systemPrompt, type OpeningView, type ReviewReq
 import { toolsFor, checkArguments, inspectRequest, lookRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
+import { Space } from '../space.js';
 
 export type { Limits };
 
@@ -120,6 +121,8 @@ interface AgentRt extends AgentSeed {
   retrying: boolean;
   /** What this agent was last told about each teammate's provider. */
   told: Map<string, Reach>;
+  /** Messages from the shared workspace that it has not been shown. */
+  spaceMessages: Array<{ text: string; wakes: boolean }>;
   /** Which file versions it has seen and which changes it has been told about. */
   files: FileAwareness;
 }
@@ -237,6 +240,8 @@ const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =
 export class RunController {
   readonly board: Board;
   readonly workspace: Workspace;
+  /** The team's shared workspace, if the run has one. */
+  private space: Space | null = null;
   status: RunStatus = 'running';
   pauseReason: PauseReason | null = null;
   outcome: Outcome | null = null;
@@ -291,8 +296,9 @@ export class RunController {
     private earlier: Earlier | null = null,
     private diary = false,
     private globalBoard: GlobalBoard | null = null,
+    sharedSpace = false,
   ) {
-    this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard });
+    this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace });
     this.workspace = new Workspace(db, id, folder);
     this.agents = seeds.map((seed) => {
       const row = this.providers.row(seed.connectionId);
@@ -325,6 +331,7 @@ export class RunController {
         announcedDown: false,
         retrying: false,
         told: new Map(),
+        spaceMessages: [],
         files: new FileAwareness(this.workspace, seed.id),
       };
     });
@@ -332,6 +339,21 @@ export class RunController {
     this.board.revisionOf = (file) => {
       try { return this.workspace.read(file).revision; } catch { return null; }
     };
+    if (sharedSpace) {
+      const named = (name: string) => this.agents.find((agent) => agent.name === name)!;
+      this.space = new Space(db, hub, id, this.agents.map((agent) => agent.name), {
+        log: (name, summary) => this.log(name === null ? null : named(name), 'space', `${name === null ? summary.charAt(0).toUpperCase() + summary.slice(1) : `${name} ${summary}`}.`),
+        tell: (name, text, wakes) => {
+          const agent = named(name);
+          agent.spaceMessages.push({ text, wakes });
+          if (!wakes || this.status === 'ended') return;
+          if (!agent.inTurn && agent.blocked?.kind !== 'absent') agent.wantsTurn = true;
+          this.schedulePump();
+        },
+        present: () => this.agents.filter((agent) => !agent.blocked).map((agent) => agent.name),
+        postExists: (post) => this.board.has(post),
+      });
+    }
     this.applyLimits();
     if (earlier) {
       this.callsUsed = earlier.callsUsed;
@@ -888,8 +910,17 @@ export class RunController {
     // Its time to post is running.
     if (this.opening?.speaker === agent) return 0;
     if (agent.reviewDuty !== null) return 0;
-    if (this.board.hasUnread(agent.id)) return 1;
+    if (this.hasMail(agent)) return 1;
     return 2;
+  }
+
+  /** Something addressed to the agent that it has not been shown: a message on the board, or one it asked the shared workspace for. */
+  private hasMail(agent: AgentRt): boolean {
+    return this.board.hasUnread(agent.id) || agent.spaceMessages.some((message) => message.wakes);
+  }
+
+  private takeSpaceMessages(agent: AgentRt): string[] {
+    return agent.spaceMessages.splice(0).map((message) => message.text);
   }
 
   private pump(): void {
@@ -983,6 +1014,10 @@ export class RunController {
       this.pause('blocked');
       return;
     }
+    if (this.space?.idle()) {
+      this.schedulePump();
+      return;
+    }
     if (this.openQuestions().length > 0) {
       this.pause('question');
       return;
@@ -1030,6 +1065,7 @@ export class RunController {
     // A cap can be raised or a provider can recover while the review is open; these two do not fix themselves.
     if ((block.kind === 'agent' || block.kind === 'context') && this.review?.pending.has(agent.id)) this.recordVerdict(agent, agent.id, 'abstain', 'Could not continue.');
     const others = this.agents.filter((other) => other !== agent && !other.blocked);
+    this.space?.someoneLeft();
     this.board.post({ id: SYSTEM_ID, name: 'Runner' }, {
       body: `**${agent.name} cannot continue** and will not answer for now. ${agent.name}'s finished work is still in the folder. If someone needs what ${agent.name} was doing, agree on the board who takes it over.${block.kind === 'agent' || block.kind === 'context' ? '' : ` You will be told here if ${agent.name} comes back.`}\n\nReason: ${block.detail}`,
     }, 'system', { to: others.map((other) => other.id) });
@@ -1098,8 +1134,9 @@ export class RunController {
     const reviewing = !!this.review && turn.reviewing === this.review.handoffId;
     const files = review || !agent.files.hasNews() ? [] : reviewing ? agent.files.takeReviewView(true) : agent.files.takeNews();
     const providers = this.takeProviderNews(agent);
-    if (!review && !notifications.length && !note && !files.length && !providers.length) return;
-    this.tell(agent, 'update', midTurnUpdate(notifications, review, note, files, providers));
+    const messages = this.takeSpaceMessages(agent);
+    if (!review && !notifications.length && !note && !files.length && !providers.length && !messages.length) return;
+    this.tell(agent, 'update', midTurnUpdate(notifications, review, note, files, providers, { messages, changes: this.space?.news(agent.name) ?? [] }));
     if (!review && !notifications.length) return;
     this.log(agent, 'turn', `${agent.name} was shown ${[review ? `handoff #${review.id} to review` : '', notifications.length ? `${notifications.length} new notification${notifications.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')} mid-turn.`);
   }
@@ -1142,6 +1179,7 @@ export class RunController {
     this.compact(agent);
     const opening = agent.turns === 0 && !this.earlier ? this.openingView(agent) : null;
     agent.turns += 1;
+    this.space?.turn(this.agents.reduce((sum, other) => sum + other.turns, 0));
     const notifications = this.board.takeNotifications(agent.id);
     const recent = this.limits.boardWindow > 0 ? this.board.recent(this.limits.boardWindow, agent.lastSeenPostId) : [];
     agent.lastSeenPostId = this.board.lastPostId();
@@ -1151,7 +1189,7 @@ export class RunController {
     const before = this.recaps.get(agent);
     if (before) {
       this.recaps.delete(agent);
-      this.tell(agent, 'briefing', recap(this.db, this.id, agent.id, before, this.workspace, this.earlier!.handoffId));
+      this.tell(agent, 'briefing', recap(this.db, this.id, agent.id, before, this.workspace, this.earlier!.handoffId, this.space?.objectNames()));
     }
     agent.turnStarts.push(agent.messages.length);
     this.tell(agent, 'briefing', briefing({
@@ -1159,6 +1197,7 @@ export class RunController {
       notifications,
       recent,
       files: review ? [] : agent.files.takeNews(),
+      space: { messages: this.takeSpaceMessages(agent), changes: this.space?.news(agent.name) ?? [] },
       // Who is working or waiting would give away the posting order.
       providers: this.takeProviderNews(agent),
       team: this.opening ? [] : this.teamStatus(agent),
@@ -1249,7 +1288,7 @@ export class RunController {
       if (!turn.approvalReturned) agent.reviewAttempts += 1;
       if (agent.reviewAttempts >= 2) {
         this.recordVerdict(agent, agent.id, 'abstain', 'Did not give a verdict in two review turns.');
-        agent.wantsTurn = this.board.hasUnread(agent.id);
+        agent.wantsTurn = this.hasMail(agent);
         this.setState(agent, agent.wantsTurn ? 'ready' : 'waiting', 'Did not complete the review.');
       } else {
         agent.wantsTurn = true;
@@ -1263,7 +1302,7 @@ export class RunController {
       this.setState(agent, 'ready', finished.note ?? null);
     } else {
       // Messages that arrived during the turn are pending work: the agent goes again rather than idling.
-      agent.wantsTurn = agent.note !== null || this.board.hasUnread(agent.id) || agent.reviewDuty !== null;
+      agent.wantsTurn = agent.note !== null || this.hasMail(agent) || agent.reviewDuty !== null;
       this.setState(agent, agent.wantsTurn ? 'ready' : 'waiting', finished.note ?? null);
     }
     this.log(agent, 'turn', `${agent.name} ended turn ${agent.turns}: ${finished.action}${finished.note ? ` (${finished.note})` : ''}.`);
@@ -1562,6 +1601,14 @@ export class RunController {
           this.log(agent, 'global_post', `${agent.name} posted G${number} on the global board.`);
           return { ok: true, post: `G${number}`, note: BOARD_NOTE };
         }
+        case 'shared_workspace': {
+          // Teammates can read it, so it would be a way around the one opening post.
+          if (this.opening && args.steps !== undefined) return { ok: false, error: 'Nothing was changed. The shared workspace can be changed once the opening round is over; you can open it now.' };
+          const result = this.space!.call(agent.name, args);
+          if (args.steps === undefined) this.log(agent, 'tool', `${agent.name} opened ${args.open === undefined ? '' : `"${String(args.open)}" in `}the shared workspace.`);
+          else if (result.ok === false) this.log(agent, 'tool', `${agent.name} could not change the shared workspace: ${String(result.error)}`);
+          return result;
+        }
         case 'finish_turn':
           return this.finishTurn(agent, turn, args);
         default:
@@ -1738,7 +1785,7 @@ export class RunController {
         if (!objected) return { ok: false, error: `Handoff #${replaces.handoffId} is under review and nobody has objected so far. Wait for its outcome.` };
         if (proposer !== agent && !proposer?.blocked) return { ok: false, error: `Handoff #${replaces.handoffId} has an objection; ${proposer?.name ?? 'its proposer'} can replace it. Tell them what to change.` };
       }
-      if (!turn.held && turn.steps < this.limits.turnSteps && (this.board.hasUnread(agent.id) || agent.files.hasNews())) {
+      if (!turn.held && turn.steps < this.limits.turnSteps && (this.hasMail(agent) || agent.files.hasNews())) {
         turn.held = true;
         return { ok: false, error: 'New messages or file changes arrived while you were writing this. Read them below, then propose the handoff again, corrected if needed.' };
       }
@@ -1880,7 +1927,10 @@ export class RunController {
       }
     }
     if (this.dropMedia(agent, (entry) => `(older ${entry.kind === 'image' ? 'picture removed to save context; look' : 'file removed to save context; open it'} again if you need it)`, ({ message }) => { const at = agent.messages.indexOf(message); return at >= 0 && at < cutoff; })) trimmed = true;
-    if (trimmed) this.forgetSigned(agent);
+    if (trimmed) {
+      this.forgetSigned(agent);
+      this.space?.forget(agent.name);
+    }
     return trimmed;
   }
 
@@ -1909,6 +1959,7 @@ export class RunController {
     agent.turnStarts = [1];
     this.forgetSigned(agent);
     agent.files.forgetAll();
+    this.space?.forget(agent.name);
     agent.media = agent.media.filter(({ message }) => agent.messages.includes(message));
   }
 

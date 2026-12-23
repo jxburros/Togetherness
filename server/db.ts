@@ -130,6 +130,7 @@ CREATE TABLE IF NOT EXISTS runs (
   global_board_id TEXT,
   -- The newest global post when the run started; its agents see nothing newer from other runs.
   global_seen INTEGER NOT NULL DEFAULT 0,
+  shared_space INTEGER NOT NULL DEFAULT 0,
   -- Runs are known by number; a title is the user's own and optional.
   number INTEGER,
   title TEXT
@@ -223,6 +224,23 @@ CREATE TABLE IF NOT EXISTS diary_entries (
   hidden_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS diary_run ON diary_entries (run_id, id);
+
+-- The team's shared workspace as it is now, and everything that happened in it.
+CREATE TABLE IF NOT EXISTS spaces (run_id TEXT PRIMARY KEY, state TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS space_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  -- Null for what happened by itself, such as a timer running out.
+  agent_name TEXT,
+  verb TEXT NOT NULL,
+  blocks TEXT NOT NULL,
+  object TEXT NOT NULL,
+  entry INTEGER,
+  text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS space_events_run ON space_events (run_id, id);
 
 CREATE TABLE IF NOT EXISTS global_boards (
   id TEXT PRIMARY KEY,
@@ -384,6 +402,7 @@ export class Db {
     if (!has('runs', 'global_board_id')) this.raw.exec('ALTER TABLE runs ADD COLUMN global_board_id TEXT');
     if (!has('file_changes', 'moved')) this.raw.exec('ALTER TABLE file_changes ADD COLUMN moved TEXT');
     if (!has('runs', 'global_seen')) this.raw.exec('ALTER TABLE runs ADD COLUMN global_seen INTEGER NOT NULL DEFAULT 0');
+    if (!has('runs', 'shared_space')) this.raw.exec('ALTER TABLE runs ADD COLUMN shared_space INTEGER NOT NULL DEFAULT 0');
     if (!has('runs', 'number')) {
       this.raw.exec('ALTER TABLE runs ADD COLUMN number INTEGER');
       this.all<{ id: string }>('SELECT id FROM runs ORDER BY started_at, rowid').forEach((run, index) => this.run('UPDATE runs SET number = ? WHERE id = ?', index + 1, run.id));

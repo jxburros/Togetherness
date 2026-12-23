@@ -10,6 +10,7 @@ import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits'
 import { Markdown, type FileRef } from './Markdown';
 import { CapBar, type CapView } from './Providers';
 import { RunStatus, duration, runName } from './Runs';
+import { SpacePanel, type SpaceState } from './Space';
 
 interface RunState {
   run: {
@@ -46,6 +47,8 @@ interface RunState {
   looks: Array<{ id: number; agent: string; path: string; screen: string; steps: Array<{ action: string; selector?: string; text?: string; key?: string }>; notes: string[]; at: number }>;
   cards: Card[];
   diary: DiaryEntry[];
+  /** Null when the run has no shared workspace. */
+  space: SpaceState | null;
   globalPosts: GlobalPost[];
   unresolved: string[];
 }
@@ -78,6 +81,7 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
   const tabs: Array<[key: string, label: string, amount?: number]> = [
     ...(ended ? [['summary', 'Summary'] as [string, string]] : []),
     ['board', 'Board', data.posts.length],
+    ...(data.space ? [['workspace', 'Shared workspace', data.space.objects.length] as [string, string, number]] : []),
     ['files', 'Files', data.files.length],
     ['team', data.cards.length ? 'Team and report cards' : 'Team', data.agents.length],
     ...(run.diary ? [['diaries', 'Diaries', data.diary.length] as [string, string, number]] : []),
@@ -112,6 +116,7 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
           {ended ? null : <Directive run={run} />}
         </aside>
       </div>
+      {shown === 'workspace' && data.space ? <SpacePanel space={data.space} agents={data.agents} live={!ended} onView={view} /> : null}
       {shown === 'files' ? <><FilesPanel state={data} open={openFile} onOpen={setOpenFile} />{ended && data.files.length ? <Restore state={data} /> : null}<LooksPanel state={data} /></> : null}
       {shown === 'team' ? <Team state={data} onView={view} /> : null}
       {shown === 'diaries' ? <DiaryPanel entries={data.diary} /> : null}

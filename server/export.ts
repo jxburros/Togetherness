@@ -8,6 +8,7 @@ import remarkGfm from 'remark-gfm';
 import { formatFileRef, type PostView } from './board.js';
 import { describeCapabilities } from './capabilities.js';
 import { parseJson, type Db } from './db.js';
+import { spaceMarkdown } from './space.js';
 import type { RunManager } from './runner/manager.js';
 import { zip, type ZipEntry } from './zip.js';
 
@@ -159,7 +160,7 @@ function transcriptMarkdown(name: string, model: string, rows: TranscriptRow[]):
   return parts.join('\n\n') + '\n';
 }
 
-interface Item { at: number; order: number; who: string; kind: 'post' | 'diary' | 'global' | 'file' | 'look' | 'thought' | 'event'; html: string }
+interface Item { at: number; order: number; who: string; kind: 'post' | 'diary' | 'global' | 'space' | 'file' | 'look' | 'thought' | 'event'; html: string }
 
 interface Picture { id: number; name: string; data: Buffer }
 
@@ -202,7 +203,7 @@ function timeline(state: State, pictures: Picture[], changes: ChangeRow[], trans
   // Posts and writes are above in full; everything else the log noted goes in as one line.
   for (const entry of activity) {
     if (['post', 'look', 'diary', 'global_post'].includes(entry.kind) || (entry.kind === 'file' && !entry.summary.includes('(no change)'))) continue;
-    add(entry.ts, entry.agent_name ?? 'Runner', 'event', `<span class="${['error', 'conflict', 'boundary'].includes(entry.kind) ? 'bad' : ''}">${escape(entry.summary)}</span>`);
+    add(entry.ts, entry.agent_name ?? 'Runner', entry.kind === 'space' ? 'space' : 'event', `<span class="${['error', 'conflict', 'boundary'].includes(entry.kind) ? 'bad' : ''}">${escape(entry.summary)}</span>`);
   }
   return items.sort((a, b) => a.at - b.at || a.order - b.order);
 }
@@ -234,7 +235,7 @@ function page(state: State, items: Item[], hasTranscript: boolean): string {
   const { run } = state;
   const hash = crypto.createHash('sha256').update(SCRIPT).digest('base64');
   const people = [...new Set(items.map((item) => item.who))];
-  const kinds: Array<[Item['kind'], string, boolean]> = [['post', 'Posts', true], ...(run.diary ? [['diary', 'Diaries', true] as [Item['kind'], string, boolean]] : []), ...(run.globalBoard ? [['global', 'Global board posts', true] as [Item['kind'], string, boolean]] : []), ['file', 'File changes', true], ['look', 'What agents saw', true], ['thought', 'Private reasoning', true], ['event', 'Everything else', false]];
+  const kinds: Array<[Item['kind'], string, boolean]> = [['post', 'Posts', true], ...(run.diary ? [['diary', 'Diaries', true] as [Item['kind'], string, boolean]] : []), ...(run.globalBoard ? [['global', 'Global board posts', true] as [Item['kind'], string, boolean]] : []), ...(run.sharedSpace ? [['space', 'Shared workspace', true] as [Item['kind'], string, boolean]] : []), ['file', 'File changes', true], ['look', 'What agents saw', true], ['thought', 'Private reasoning', true], ['event', 'Everything else', false]];
   const total = state.usage.reduce((sum, entry) => sum + entry.usage.capTally, 0);
   const reviews = (handoff: State['handoffs'][number]) => handoff.reviews.map((review) => `${review.name}: ${review.verdict}${review.issue ? ` (${review.issue})` : ''}`);
   const latest = state.handoffs[0];
@@ -248,7 +249,7 @@ ${run.reason ? `<p>${escape(run.reason)}</p>` : ''}
 <h2>Directive</h2><div class="quote md">${markdown(run.directive)}</div>
 <h2>Team</h2><div class="scroll"><table><tr><th>Agent</th><th>Model</th><th>Can do</th><th>Turns</th><th>Calls</th><th>Ended</th></tr>
 ${state.agents.map((agent) => `<tr><td>${escape(agent.name)}</td><td>${escape(agent.connectionName)} · ${escape(agent.model)}</td><td>${agent.capabilities ? escape(describeCapabilities(agent.capabilities)) : 'not recorded'}</td><td>${agent.turns}</td><td>${agent.calls}</td><td class="${agent.state === 'blocked' ? 'bad' : ''}">${escape(agent.state)}${agent.detail ? `: ${escape(agent.detail)}` : ''}</td></tr>`).join('\n')}</table></div>
-<p class="muted">${TOLD_CAPABILITIES[run.capabilityView]}${run.diary ? ' Every agent had a diary.' : ''}${run.globalBoard ? ` The team could use the global board "${escape(run.globalBoard.name)}".` : ''}</p>
+<p class="muted">${TOLD_CAPABILITIES[run.capabilityView]}${run.diary ? ' Every agent had a diary.' : ''}${run.globalBoard ? ` The team could use the global board "${escape(run.globalBoard.name)}".` : ''}${run.sharedSpace ? ' The team had a shared workspace.' : ''}</p>
 <h2>Handoff</h2>${latest ? `<p class="muted">#${latest.id} by ${escape(latest.proposer)} · ${escape(latest.status)}</p><ul>${reviews(latest).map((line) => `<li>${escape(line)}</li>`).join('')}</ul><div class="quote md">${markdown(latest.body)}</div>` : '<p>None was proposed.</p>'}
 ${state.handoffs.slice(1).map((handoff) => block(`Earlier proposal #${handoff.id} by ${handoff.proposer} (${handoff.status})`, `<ul>${reviews(handoff).map((line) => `<li>${escape(line)}</li>`).join('')}</ul><div class="quote md">${markdown(handoff.body)}</div>`)).join('')}
 <h2>Unresolved</h2>${state.unresolved.length ? `<ul>${state.unresolved.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : '<p>Nothing was left open.</p>'}
@@ -271,6 +272,7 @@ board.md        The message board on its own.
 report-cards.md What each agent said about the run afterwards, if they were asked.
 diary.md        What agents wrote in their diaries, if the run had them.
 global-board.md What this run posted on its global board, if it used one.
+workspace.md    What was in the team's shared workspace at the end, if it had one.
 transcripts/    One file per agent: what it was told, what it replied, every tool call and its result.
 changes/        Every file change as a patch, numbered in the order they were made.
 files/          The files as the run left them.
@@ -302,6 +304,7 @@ export function buildExport(db: Db, runs: RunManager, id: string): { name: strin
     ...(state.cards.length ? [{ name: 'report-cards.md', data: cardsMarkdown(state) }] : []),
     ...(state.run.diary ? [{ name: 'diary.md', data: diaryMarkdown(state) }] : []),
     ...(state.run.globalBoard ? [{ name: 'global-board.md', data: globalMarkdown(state) }] : []),
+    ...(state.space ? [{ name: 'workspace.md', data: spaceMarkdown(state.space) }] : []),
     {
       name: 'run.json',
       data: JSON.stringify({

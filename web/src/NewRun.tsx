@@ -39,6 +39,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const [reportCards, setReportCards] = useState<boolean>(saved.reportCards === true);
   const boards = useLive<GlobalBoardSummary[]>('/global-boards', ['global-boards']);
   const [diary, setDiary] = useState<boolean>(saved.diary === true);
+  const [sharedSpace, setSharedSpace] = useState<boolean>(saved.sharedSpace === true);
   /** A board's id, '' for none, or 'new'. */
   const [board, setBoard] = useState<string>(typeof saved.board === 'string' ? saved.board : '');
   const [boardName, setBoardName] = useState('');
@@ -68,8 +69,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   });
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering, capabilityView, reportCards, diary, board: board === 'new' ? '' : board }));
-  }, [directive, selected, folder, ordering, capabilityView, reportCards, diary, board]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, folder, ordering, capabilityView, reportCards, diary, sharedSpace, board: board === 'new' ? '' : board }));
+  }, [directive, selected, folder, ordering, capabilityView, reportCards, diary, sharedSpace, board]);
 
   const known = new Set((agents.data ?? []).map((agent) => agent.id));
   const chosen = selected.filter((id) => known.has(id));
@@ -88,7 +89,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const placeholders = defaults ? { ...defaults, maxCalls: defaultCalls, maxMinutes: defaults.minutes } : {};
   // What the folded parts are set to, so that they need not be opened to check.
   const gets = [
-    diary ? 'A diary' : 'No diary',
+    sharedSpace ? 'A shared workspace' : 'No shared workspace',
+    diary ? 'a diary' : 'no diary',
     chosenBoard ? `global board: ${chosenBoard === 'new' ? 'a new one' : openBoards.find((candidate) => candidate.id === chosenBoard)?.name}` : 'no global board',
     reportCards ? 'report cards at the end' : 'no report cards',
     { hidden: 'not told what they can do', own: 'each told what it can do', all: 'all told what everyone can do' }[capabilityView],
@@ -114,6 +116,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       capabilityView,
       reportCards,
       diary,
+      sharedSpace,
       globalBoardId,
       ...filled(limits),
     });
@@ -157,6 +160,11 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
             </select>
             <span className="muted small">{CAPABILITY_VIEWS.find(([id]) => id === capabilityView)![2]}</span>
           </label>
+        </div>
+
+        <div className="run-choice">
+          <label className="check"><input type="checkbox" checked={sharedSpace} onChange={(event) => setSharedSpace(event.target.checked)} /> Give the team a shared workspace</label>
+          <span className="muted small">A place where agents can make their own tools from simple building blocks. They find it among their tools and are not told what it is for. You can watch what they make on the run.</span>
         </div>
 
         <div className="run-choice">

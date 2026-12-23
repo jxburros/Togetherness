@@ -31,15 +31,17 @@ export interface PromptRun {
  */
 export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
   const has = (name: string) => run.tools.some((tool) => tool.name === name);
+  const space = has('shared_workspace');
   const lines = [
     `You are ${agent.name}, an AI agent${run.teamSize > 1 ? ' on a team' : ''}. Jeffrey started the run and can read the board and post to it, but may not be watching.`,
     '',
     '## Directive (shared by the whole team)',
     run.directive.trim(),
     '',
-    '## How the workspace works',
-    // Diaries and global boards are never mentioned here: agents find them among their tools. The line only has to stay true.
-    `- ${has('read_global_board') ? 'You share the message board and the working folder with your teammates.' : 'The message board and the working folder are the only things you share with your teammates.'} Nobody on the team sees your plain-text replies or your reasoning.`,
+    // With a tool called shared_workspace, the old heading would seem to be about that.
+    space ? '## How the run works' : '## How the workspace works',
+    // Diaries, global boards and the shared workspace are never mentioned here: agents find them among their tools. The line only has to stay true.
+    `- ${has('read_global_board') || space ? 'You share the message board and the working folder with your teammates.' : 'The message board and the working folder are the only things you share with your teammates.'} Nobody on the team sees your plain-text replies or your reasoning.`,
     "- You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.",
     has('look_at_page')
       ? '- You cannot run code or reach the internet. You can look at web pages in the working folder with look_at_page.'
@@ -154,6 +156,16 @@ function newsSection(files: FileNews[]): string[] {
   return files.length ? ['', 'Files your teammates changed since you were last told:', ...fileLines(files)] : [];
 }
 
+/** From the shared workspace: what an agent asked to be told, and which parts teammates changed. */
+export interface SpaceNews { messages: string[]; changes: string[] }
+
+function spaceSection(space: SpaceNews): string[] {
+  return [
+    ...(space.messages.length ? ['', 'From the shared workspace:', ...space.messages.map((message) => `- ${message}`)] : []),
+    ...(space.changes.length ? ['', 'In the shared workspace since you were last told:', ...space.changes] : []),
+  ];
+}
+
 function reviewSection(review: ReviewRequest): string[] {
   const lines = [
     '',
@@ -169,12 +181,12 @@ function reviewSection(review: ReviewRequest): string[] {
 }
 
 /** What reached an agent in the middle of its turn. Follows the results of its latest tool calls. */
-export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null, files: FileNews[] = [], providers: string[] = []): string {
+export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null, files: FileNews[] = [], providers: string[] = [], space: SpaceNews = { messages: [], changes: [] }): string {
   const lines = ['This arrived while you were working. Take it into account before you continue.'];
   if (note) lines.push('', note);
   if (review) lines.push(...reviewSection(review));
   if (providers.length) lines.push('', ...providers);
-  lines.push(...newsSection(files));
+  lines.push(...newsSection(files), ...spaceSection(space));
   for (const notification of notifications) lines.push(...formatNotification(notification));
   return lines.join('\n');
 }
@@ -187,6 +199,7 @@ export interface Briefing {
   files: FileNews[];
   /** Changes in whether teammates' providers let them work, since this agent was last told. */
   providers: string[];
+  space: SpaceNews;
   /** One line per teammate: working, waiting, or unable to continue. */
   team: string[];
   /** Posts that still wait for a response from this agent and are not among the notifications. */
@@ -239,7 +252,7 @@ export function briefing(input: Briefing): string {
     lines.push('', 'No new notifications.');
   }
   if (input.providers.length) lines.push('', ...input.providers);
-  lines.push(...newsSection(input.files));
+  lines.push(...newsSection(input.files), ...spaceSection(input.space));
   if (input.owed.length) {
     lines.push('', 'Still waiting for your response:');
     for (const post of input.owed) lines.push('', formatPost(post));

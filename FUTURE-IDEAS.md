@@ -191,6 +191,8 @@ These would be new channels alongside the board and working folder, so the promp
 
 ## Agents making their own coordination tools
 
+**Steps 1 and 2 were built together in 0.11.0**, as the [shared workspace](README.md#shared-workspace). Tools with code were not.
+
 Give agents a space where they can make things that help them work together. They might make a task list where each agent takes ownership of a task, but nobody tells them to.
 
 Today the closest they can get is a file such as `TASKS.md` in the working folder. It mixes with the deliverables, changing it wakes nobody, and simultaneous updates conflict.
