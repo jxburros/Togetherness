@@ -1,7 +1,7 @@
 import type { ToolCall, ToolSchema } from '@jxburros/ai-nugget';
 import { validateToolArgs, type ToolSpec } from '@jxburros/ai-nugget/agent';
 import { MAX_GLOBAL_POST_CHARS, MAX_TITLE_CHARS } from '../global-board.js';
-import { MAX_STEPS, SCREENS, type LookRequest, type Step } from '../viewer.js';
+import { MAX_STEPS, SCREENS, SHEETS_AT_ONCE, type InspectRequest, type LookRequest, type Region, type Step, type Visit } from '../viewer.js';
 
 /**
  * What every agent can do. toolsFor adds what a run has besides. The list a run
@@ -79,6 +79,58 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
     },
   },
   {
+    name: 'move_file',
+    description: 'Move or rename a text file. Nothing may exist at the new path. Mentions of the old path in other files are not changed.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path relative to the working folder.' },
+        to: { type: 'string', description: 'New path, relative to the working folder.' },
+        base_revision: { type: 'string', description: 'Revision from read_file or list_files. A stale revision moves nothing.' },
+      },
+      required: ['path', 'to', 'base_revision'],
+    },
+  },
+  {
+    name: 'search_files',
+    description: 'Find text in the files of the working folder. Returns the matching lines with their line numbers.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'What to look for within a line.' },
+        regex: { type: 'boolean', description: 'Read query as a JavaScript regular expression.' },
+        match_case: { type: 'boolean', description: 'Tell capitals from small letters. Off by default.' },
+        path: { type: 'string', description: 'Only this folder or file.' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'compare_versions',
+    description: 'See how a file changed. With only path, lists its versions in this run, with who made each. With from, shows the difference from that revision to the current one, or to the one in to.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path relative to the working folder.' },
+        from: { type: 'string', description: 'The older revision.' },
+        to: { type: 'string', description: 'The newer revision. Default: the current one.' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'read_media',
+    description: 'Open a PDF, picture, sound or video from the working folder. Pictures, sound and video need a model that takes them. A long PDF, or one your model does not take, is given as text and pictures of a few pages at a time.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path relative to the working folder.' },
+        from_page: { type: 'integer', description: `For a PDF: give up to ${SHEETS_AT_ONCE} pages, starting with this one, as text and pictures.` },
+      },
+      required: ['path'],
+    },
+  },
+  {
     name: 'post_message',
     description: 'Publish a message on the team board. This is the only way to tell teammates or Jeffrey anything.',
     parameters: {
@@ -124,6 +176,22 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
 ];
 
+const SCREEN = { type: 'string', enum: Object.keys(SCREENS), description: `Screen size. ${Object.entries(SCREENS).map(([name, size]) => `${name}: ${size.width}x${size.height}`).join(', ')}. Default desktop.` };
+const STEPS = {
+  type: 'array',
+  description: `Up to ${MAX_STEPS} things to do on the page first, in order.`,
+  items: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['click', 'type', 'press', 'scroll'], description: '"click" or "scroll" to an element, "type" into a field, or "press" a key.' },
+      selector: { type: 'string', description: 'CSS selector of the element. Required for "type".' },
+      text: { type: 'string', description: 'For "click" and "scroll" without a selector: the visible text of the element. For "type": what to type.' },
+      key: { type: 'string', description: 'For "press": a key such as "Tab", "Enter" or "Escape".' },
+    },
+    required: ['action'],
+  },
+};
+
 /** Offered only when this computer has a browser to show pages with; see viewer.ts. */
 export const LOOK_TOOL: ToolSchema = {
   name: 'look_at_page',
@@ -132,22 +200,36 @@ export const LOOK_TOOL: ToolSchema = {
     type: 'object',
     properties: {
       path: { type: 'string', description: 'The .html file, relative to the working folder.' },
-      screen: { type: 'string', enum: Object.keys(SCREENS), description: `Screen size. ${Object.entries(SCREENS).map(([name, size]) => `${name}: ${size.width}x${size.height}`).join(', ')}. Default desktop.` },
-      steps: {
-        type: 'array',
-        description: `Up to ${MAX_STEPS} things to do on the page first, in order.`,
-        items: {
-          type: 'object',
-          properties: {
-            action: { type: 'string', enum: ['click', 'type', 'press', 'scroll'], description: '"click" or "scroll" to an element, "type" into a field, or "press" a key.' },
-            selector: { type: 'string', description: 'CSS selector of the element. Required for "type".' },
-            text: { type: 'string', description: 'For "click" and "scroll" without a selector: the visible text of the element. For "type": what to type.' },
-            key: { type: 'string', description: 'For "press": a key such as "Tab", "Enter" or "Escape".' },
-          },
-          required: ['action'],
-        },
+      screen: SCREEN,
+      steps: STEPS,
+      whole_page: { type: 'boolean', description: 'Show the page from top to bottom instead of one screen. A very long page is cut off; scroll or use region for the rest.' },
+      element: { type: 'string', description: 'CSS selector: show only this element.' },
+      region: {
+        type: 'object',
+        description: 'Show only this part of the page, in pixels from its top left corner.',
+        properties: { x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' } },
+        required: ['x', 'y', 'width', 'height'],
       },
-      whole_page: { type: 'boolean', description: 'Show the page from top to bottom instead of one screen.' },
+      print: { type: 'boolean', description: `Show the page as it prints, up to ${SHEETS_AT_ONCE} sheets of paper, and say how many sheets it takes.` },
+      print_from: { type: 'integer', description: 'With print: the first sheet to show. Default 1.' },
+    },
+    required: ['path'],
+  },
+};
+
+/** Offered together with look_at_page. */
+export const INSPECT_TOOL: ToolSchema = {
+  name: 'inspect_dom',
+  description: 'Open a web page from the working folder like look_at_page, but get words instead of a picture: everything it wrote to the console, and its visible text or, with selector, the text, attributes, position and styles of the matching elements.',
+  parameters: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'The .html file, relative to the working folder.' },
+      screen: SCREEN,
+      steps: STEPS,
+      selector: { type: 'string', description: 'CSS selector of the elements to describe. Leave out for the text of the page.' },
+      styles: { type: 'array', items: { type: 'string' }, description: 'With selector: CSS properties to report as the browser computed them, such as "color" or "font-size".' },
+      text_from: { type: 'integer', description: 'Without selector: where in the text to begin, for a page too long to give at once. Default 0.' },
     },
     required: ['path'],
   },
@@ -202,11 +284,13 @@ export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: bool
   const base = run.diary || run.globalBoard
     ? TOOL_SCHEMAS.map((tool) => (tool.name === 'post_message' ? { ...tool, description: "Publish a message on your team's message board, for teammates or Jeffrey." } : tool))
     : TOOL_SCHEMAS;
-  return [...base, ...(run.look ? [LOOK_TOOL] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : [])];
+  return [...base, ...(run.look ? [LOOK_TOOL, INSPECT_TOOL] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : [])];
 }
 
-/** The arguments of look_at_page, checked beyond their shape. */
-export function lookRequest(args: Record<string, unknown>): { ok: true; request: LookRequest } | { ok: false; error: string } {
+type Checked<T> = { ok: true; request: T } | { ok: false; error: string };
+
+/** What look_at_page and inspect_dom have in common, checked beyond its shape. */
+function visit(args: Record<string, unknown>): Checked<Visit> {
   const steps = (Array.isArray(args.steps) ? args.steps : []) as Step[];
   if (steps.length > MAX_STEPS) return { ok: false, error: `At most ${MAX_STEPS} steps.` };
   for (const [index, step] of steps.entries()) {
@@ -215,10 +299,32 @@ export function lookRequest(args: Record<string, unknown>): { ok: true; request:
         : step.selector || step.text ? null : 'a selector or text';
     if (missing) return { ok: false, error: `Step ${index + 1} (${step.action}) needs ${missing}.` };
   }
-  return { ok: true, request: { path: String(args.path), screen: (args.screen as LookRequest['screen']) ?? 'desktop', steps, wholePage: args.whole_page === true } };
+  return { ok: true, request: { path: String(args.path), screen: (args.screen as Visit['screen']) ?? 'desktop', steps } };
 }
 
-const SPECS = new Map<string, ToolSpec>([...TOOL_SCHEMAS, LOOK_TOOL, DIARY_TOOL, ...GLOBAL_BOARD_TOOLS].map((schema) => [schema.name, { ...schema, execute: () => undefined }]));
+export function lookRequest(args: Record<string, unknown>): Checked<LookRequest> {
+  const checked = visit(args);
+  if (!checked.ok) return checked;
+  const print = args.print === true || args.print_from !== undefined;
+  const ways = [args.whole_page === true && 'whole_page', args.element !== undefined && 'element', args.region !== undefined && 'region', print && 'print'].filter(Boolean);
+  if (ways.length > 1) return { ok: false, error: `Use one of ${ways.join(' and ')}, not both.` };
+  const region = args.region as Region | undefined;
+  if (region && !(region.x >= 0 && region.y >= 0 && region.width >= 1 && region.height >= 1)) return { ok: false, error: 'A region needs x and y of 0 or more, and a width and height of 1 or more.' };
+  const printFrom = args.print_from === undefined ? 1 : Number(args.print_from);
+  if (print && !(printFrom >= 1)) return { ok: false, error: 'print_from starts at 1.' };
+  return { ok: true, request: { ...checked.request, wholePage: args.whole_page === true, ...(args.element !== undefined ? { element: String(args.element) } : {}), ...(region ? { region } : {}), ...(print ? { printFrom } : {}) } };
+}
+
+export function inspectRequest(args: Record<string, unknown>): Checked<InspectRequest> {
+  const checked = visit(args);
+  if (!checked.ok) return checked;
+  const styles = (Array.isArray(args.styles) ? args.styles : []).map(String);
+  if (styles.length > 20) return { ok: false, error: 'At most 20 styles.' };
+  if (styles.length && args.selector === undefined) return { ok: false, error: 'styles needs a selector.' };
+  return { ok: true, request: { ...checked.request, styles, textFrom: Math.max(0, Number(args.text_from ?? 0)), ...(args.selector !== undefined ? { selector: String(args.selector) } : {}) } };
+}
+
+const SPECS = new Map<string, ToolSpec>([...TOOL_SCHEMAS, LOOK_TOOL, INSPECT_TOOL, DIARY_TOOL, ...GLOBAL_BOARD_TOOLS].map((schema) => [schema.name, { ...schema, execute: () => undefined }]));
 
 /** Shape-check a tool call before the runner acts on it. */
 export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHEMAS): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
@@ -238,8 +344,9 @@ export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHE
       const number = typeof value === 'string' ? numbered.exec(value.trim()) : null;
       if (number) record[key] = Number(number[1]);
     }
-    // Optional arguments some models fill in with nothing.
-    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry']) if (record[key] === null || record[key] === '') delete record[key];
+    // Optional arguments some models fill in with nothing. (move_file's required `to` is then reported as missing.)
+    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to']) if (record[key] === null || record[key] === '') delete record[key];
+    if (call.name === 'search_files' && !record.path) delete record.path;
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;
     if (record.base_revision === null) delete record.base_revision;
     normalized = record;

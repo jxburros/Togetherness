@@ -125,6 +125,7 @@ function Controls({ state }: { state: RunState }) {
   const elapsed = run.status === 'running' ? anchor.ms + Math.max(0, now - anchor.at) : run.activeMs;
   const post = (path: string, body?: unknown) => action.run(() => api('POST', `/runs/${run.id}/${path}`, body));
   const atLimit = run.pauseReason === 'limit_calls' || run.pauseReason === 'limit_time';
+  const pageLooks = state.looks.filter((look) => look.screen !== 'pdf').length;
   const sewn = `${run.callsUsed} of ${run.limits.maxCalls} calls sewn in`;
   const title = run.status === 'ended' ? OUTCOMES[run.outcome ?? ''] ?? run.outcome : run.status === 'paused' ? `Paused with ${sewn}` : sewn;
 
@@ -149,7 +150,7 @@ function Controls({ state }: { state: RunState }) {
         </div>
       </div>
       {run.reason ? <p className="reason">{run.reason}</p> : null}
-      {run.outcome === 'handoff' ? <p className="notice">The approval means the reviewers read the files. {state.looks.length ? `Agents looked at the pages in a browser ${state.looks.length === 1 ? 'once' : `${state.looks.length} times`}, but could not run anything else, so try it yourself.` : 'Nobody has tried it out yet.'}</p> : null}
+      {run.outcome === 'handoff' ? <p className="notice">The approval means the reviewers read the files. {pageLooks ? `Agents looked at the pages in a browser ${pageLooks === 1 ? 'once' : `${pageLooks} times`}, but could not run anything else, so try it yourself.` : 'Nobody has tried it out yet.'}</p> : null}
       {run.status !== 'ended' && (editing || (run.status === 'paused' && atLimit)) ? (
         <div className="limits-editor">
           <div className="small muted">Any limit can be changed while the run is going; empty fields stay as they are. Changes apply from the next model call.</div>
@@ -453,7 +454,7 @@ function FilesPanel({ state, open, onOpen }: { state: RunState; open: string | n
   );
 }
 
-/** The pictures agents were shown of the pages they are building, newest first. */
+/** The pictures agents were shown of the pages they are building and the PDFs they opened, newest first. */
 function LooksPanel({ state }: { state: RunState }) {
   const [all, setAll] = useState(false);
   if (!state.looks.length) return null;
@@ -467,7 +468,7 @@ function LooksPanel({ state }: { state: RunState }) {
       <div className="looks">
         {(all ? newest : newest.slice(0, 6)).map((look) => (
           <a key={look.id} href={`/api/runs/${state.run.id}/looks/${look.id}`} target="_blank" rel="noreferrer">
-            <img loading="lazy" src={`/api/runs/${state.run.id}/looks/${look.id}`} alt={`${look.path} on a ${look.screen.replace('_', ' ')} screen`} />
+            <img loading="lazy" src={`/api/runs/${state.run.id}/looks/${look.id}`} alt={look.screen === 'print' ? `${look.path} as it prints` : look.screen === 'pdf' ? `Pages of ${look.path}` : `${look.path} on a ${look.screen.replace('_', ' ')} screen`} />
             <strong>{look.agent}</strong> <span className="small muted">{timeOfDay(look.at)} · {look.path}, {look.screen.replace('_', ' ')}{look.steps.length ? `, after ${look.steps.length} step${look.steps.length === 1 ? '' : 's'}` : ''}{look.notes.length ? ` · ${look.notes.length} note${look.notes.length === 1 ? '' : 's'}` : ''}</span>
           </a>
         ))}

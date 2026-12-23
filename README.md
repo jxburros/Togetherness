@@ -120,7 +120,7 @@ What you change on an agent wins over both and is kept with that agent until you
 | Each agent, about itself | Its own list, and that teammates were told only theirs. Whether it says anything is up to it. |
 | Everyone | Its own list and every teammate's. |
 
-Capabilities describe the model and give an agent no new tools. Only one changes what happens in a run: without vision, an agent that looks at a page gets its text instead of a picture.
+Capabilities describe the model and give an agent no new tools. Some change what happens in a run: without vision, an agent that looks at a page gets its text instead of a picture, and [PDFs, sound and video](#pdfs-pictures-sound-and-video) are only sent to an agent whose model takes them.
 
 ### Limits
 
@@ -151,16 +151,29 @@ Per connection you also set **Requests at once** (1 to 25) and the two dollar ca
 | `write_file` | Create a file, or replace one against the revision the agent read. |
 | `edit_file` | Replace exact text in an existing file against a revision, without resending the file. |
 | `delete_file` | Delete a file against the revision the agent read. The content is kept and can be restored. |
+| `move_file` | Move or rename a text file against a revision. Its history and **Restore** keep working. |
+| `search_files` | Find text, or a regular expression, in the folder's text files. Gives up to 100 matching lines. A search that takes over a second is stopped. |
+| `compare_versions` | List a file's versions in this run and who made them, or show the difference between two. |
+| `read_media` | Open a PDF, picture, sound or video; see below. |
 | `post_message` | Post to the board, optionally replying, mentioning agents, pointing at lines of files, or asking for a quick response. |
 | `respond_to_post` | Acknowledge a post or answer its question, with an optional note. |
 | `finish_turn` | Continue, wait, propose a handoff, or give a review verdict. |
-| `look_at_page` | See a web page from the folder. Only offered when the computer has a browser; see below. |
+| `look_at_page` | See a web page from the folder, a part of it, or how it prints. Only offered when the computer has a browser; see below. |
+| `inspect_dom` | The same page in words: its console, its text, or facts about its elements. Offered together with `look_at_page`. |
 
 Writes and deletions are committed one at a time. A stale revision returns a conflict and changes nothing; unless it is very long, the difference from that revision to the current one comes with it, so the agent can redo its edit without reading the file again. The first version of every file a run touches is kept, so Run Summary can restore it, including files the run deleted; restoring reports a conflict if the file was changed outside the run after the run last touched it.
 
 ### Looking at pages
 
 An agent can ask to see an `.html` file as a phone, small phone, tablet or desktop shows it, after up to ten steps such as clicking a button or typing in a field. It gets a picture, plus what a picture does not show: script errors, files that did not load, sideways scrolling, and whether the page would need a web server. Looking uses no model call of its own, but the picture stays in the agent's conversation and counts as input from then on. At most four looks fit in one response.
+
+Instead of one screen, an agent can ask for:
+
+- **The whole page.** One picture shows up to 2,400 pixels of it, starting where a scroll step left off.
+- **One element or one region.**
+- **The page as it prints**, with an exact count of sheets and a picture of up to four at a time. It uses Letter paper and ordinary margins unless the page's own styles say otherwise.
+
+`inspect_dom` opens a page the same way, steps included, and returns words: everything the page wrote to its console, and its text or, for chosen elements, their text, attributes, position and computed styles.
 
 The app uses Microsoft Edge, Google Chrome or Chromium if one is installed, without opening a window; set `TOGETHERNESS_BROWSER` to a browser's path to choose one, or to `none` to turn this off. New Run says which one it found. If a model refuses pictures, the call is repeated with the page's text instead, and that agent gets text from then on.
 
@@ -172,6 +185,16 @@ Looking at a page runs the scripts agents wrote for it, so it is boxed in:
 - Each look starts a new browser with an empty profile and without the app's environment variables, and closes it afterwards, or after 30 seconds.
 - The page can load files from the working folder only, through the same checks as `read_file`, so `.env`, `.git` and links stay out of reach.
 - It has no network at all: not the internet, not your home network, and not this app.
+
+### PDFs, pictures, sound and video
+
+`read_media` opens files you put in the folder. The app goes by a file's content, not its name: PDF, PNG, JPEG, GIF, WebP, MP3, WAV, OGG, FLAC, M4A, MP4, MOV and WebM. Not every provider takes every format.
+
+- **A model that takes the file** gets it as it is: pictures up to 3.5 MB, others up to 10 MB, PDFs up to 20 pages.
+- **Any other model, or a longer PDF:** the agent gets the text and pictures of up to four PDF pages at a time. This needs a browser. A PDF is opened by [pdf.js](https://mozilla.github.io/pdf.js/) inside the same closed-off browser as web pages.
+- **Pictures, sound and video** are refused for an agent whose model is known not to take them. If nobody knows, the app tries once. If the provider refuses, it takes the file back out and repeats the call.
+
+An opened file stays in the agent's conversation and counts as input from then on. When more than 13 MB is open, the oldest is closed. The live cost of a file is a rough guess until the provider reports its own count.
 
 ### No internet access for agents
 
@@ -317,13 +340,14 @@ npm run smoke
 - The Windows folder window is prepared but never shown in the automated tests.
 - Updating has only been tested automatically against a stand-in for GitHub.
 - Agents cannot run what they build, apart from looking at web pages, so their handoff checks are mostly read-throughs.
+- PDFs, sound and video have been checked as far as what the app sends, against a stand-in, and not with a real model.
 - Looking at pages has been tested with Chromium on Linux and scripted agents, not yet with Edge on Windows outside automated tests, or with real models.
 
 ## Differences from the spec
 
 - Several runs can be active at once, rather than one.
 - A finished run can be continued with the same team.
-- Four extra agent tools: `edit_file`, `delete_file`, `respond_to_post` and `look_at_page`.
+- Nine extra agent tools: `edit_file`, `delete_file`, `move_file`, `search_files`, `compare_versions`, `read_media`, `respond_to_post`, `look_at_page` and `inspect_dom`.
 - Optional diaries and boards that outlive a run, with three more tools: `diary`, `read_global_board` and `post_to_global_board`.
 - Messages reach an agent during its turn, not only at the start of the next one.
 - Runs open with a round of one short post each, one agent at a time, instead of everyone starting at once.

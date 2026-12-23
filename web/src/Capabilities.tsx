@@ -52,7 +52,7 @@ export function CapabilityFields({ detected, byHand, onChange }: { detected: Cap
       </div>
       <p className="hint">
         {unknown ? 'The app does not know everything about this model. Tick what it can do. ' : 'Filled in from the model. Change anything that is wrong. '}
-        This describes the model and gives it no new tools. Without vision, an agent that looks at a page gets its text.
+        This describes the model and gives it no new tools. Without vision, an agent that looks at a page gets its text. A PDF, sound or video in the folder is only sent to an agent that can take it; for a PDF, others get its text.
       </p>
       {changed ? <button type="button" className="btn link small" onClick={() => onChange({})}>Undo my changes</button> : null}
     </fieldset>

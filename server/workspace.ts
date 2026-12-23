@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import type { Db } from './db.js';
+import { MAX_MEDIA_BYTES, mediaType, type MediaType } from './media.js';
 import { samePath } from './paths.js';
 
 export const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
@@ -209,9 +211,111 @@ export function readText(root: string, input: unknown, maxBytes = DEFAULT_MAX_FI
   if (!resolved.exists) throw new FileError(`No file at ${resolved.rel}.`);
   if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder; use list_files.`);
   const size = fs.statSync(resolved.abs).size;
-  if (size > maxBytes) throw new FileError(`${resolved.rel} is ${size} bytes; files over ${maxBytes} bytes cannot be read.`);
+  const hint = () => (mediaType(head(resolved.abs)) ? ' Use read_media to open it.' : '');
+  if (size > maxBytes) throw new FileError(`${resolved.rel} is ${size} bytes; files over ${maxBytes} bytes cannot be read.${hint()}`);
   const bytes = fs.readFileSync(resolved.abs);
+  if (!isText(bytes)) throw new FileError(`${resolved.rel} is not a text file.${hint()}`);
   return { path: resolved.rel, content: decodeText(bytes, resolved.rel), revision: revisionOf(bytes), bytes: bytes.length };
+}
+
+/** The first bytes of a file, enough to tell its kind. */
+function head(file: string): Buffer {
+  const start = Buffer.alloc(64);
+  const handle = fs.openSync(file, 'r');
+  try { return start.subarray(0, fs.readSync(handle, start, 0, start.length, 0)); } finally { fs.closeSync(handle); }
+}
+
+function isText(bytes: Buffer): boolean {
+  try {
+    decodeText(bytes, '');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A picture, PDF, sound or video from the folder, as it is. */
+export function readMedia(root: string, input: unknown): { path: string; type: MediaType; data: Buffer } {
+  const resolved = resolveInside(root, input);
+  if (!resolved.exists) throw new FileError(`No file at ${resolved.rel}.`);
+  if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder; use list_files.`);
+  const type = mediaType(head(resolved.abs));
+  if (!type) throw new FileError(`${resolved.rel} is not a PDF, picture, sound or video of a kind that can be opened: PDF, PNG, JPEG, GIF, WebP, MP3, WAV, OGG, FLAC, M4A, MP4, MOV or WebM. Use read_file for text.`);
+  const size = fs.statSync(resolved.abs).size;
+  const most = MAX_MEDIA_BYTES[type.kind];
+  if (size > most) throw new FileError(`${resolved.rel} is ${(size / 1024 / 1024).toFixed(1)} MB; the most that can be opened is ${most / 1024 / 1024} MB.`);
+  return { path: resolved.rel, type, data: fs.readFileSync(resolved.abs) };
+}
+
+const MAX_MATCHES = 100;
+const MAX_MATCH_CHARS = 240;
+/** For a whole search. A pattern can be written so that it takes forever on the wrong line. */
+const SEARCH_MS = 1000;
+
+export interface SearchRequest { query: string; regex: boolean; matchCase: boolean; path?: string }
+export interface SearchResult { matches: Array<{ path: string; line: number; text: string }>; files: number; more: boolean; notSearched: string[] }
+
+/** Runs where it can be stopped: the pattern comes from an agent, and this is the thread the whole app runs on. */
+const MATCHER = new vm.Script(`(() => {
+  const pattern = new RegExp(source, flags);
+  const found = [];
+  const lines = content.split(/\\r?\\n/);
+  for (let i = 0; i < lines.length && found.length < most; i += 1) {
+    const at = lines[i].search(pattern);
+    if (at >= 0) found.push([i + 1, at]);
+  }
+  return JSON.stringify(found);
+})()`);
+
+/** Search the text files in the folder, or in one folder or file of it, line by line. */
+export function searchFiles(root: string, request: SearchRequest, limits: WorkspaceLimits): SearchResult {
+  const source = request.regex ? request.query : request.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const flags = request.matchCase ? '' : 'i';
+  try {
+    new RegExp(source, flags);
+  } catch (error) {
+    throw new FileError(`That is not a valid regular expression: ${error instanceof Error ? error.message : 'unknown error'}`);
+  }
+  const listing = listFiles(root, limits);
+  let within: string | null = null;
+  if (request.path !== undefined && !/^\.?[\\/]?$/.test(request.path.trim())) {
+    const target = resolveInside(root, request.path);
+    if (!target.exists) throw new FileError(`Nothing at ${target.rel}.`);
+    within = target.rel;
+  }
+  const result: SearchResult = { matches: [], files: 0, more: false, notSearched: [] };
+  if (listing.truncated) result.notSearched.push('files past the most that list_files shows');
+  const deadline = Date.now() + SEARCH_MS;
+  for (const file of listing.files) {
+    if (within !== null && file.path !== within && !file.path.startsWith(`${within}/`)) continue;
+    if (file.bytes > limits.maxFileBytes) {
+      result.notSearched.push(`${file.path} (too large)`);
+      continue;
+    }
+    let content: string;
+    try { content = readText(root, file.path, limits.maxFileBytes).content; } catch { continue; }
+    let found: Array<[number, number]>;
+    try {
+      const left = deadline - Date.now();
+      if (left < 1) throw new Error('late');
+      found = JSON.parse(MATCHER.runInNewContext({ source, flags, content, most: MAX_MATCHES + 1 - result.matches.length }, { timeout: left })) as Array<[number, number]>;
+    } catch {
+      throw new FileError(`The search took too long and was stopped at ${file.path}. Use a simpler expression, or name a path.`);
+    }
+    result.files += 1;
+    const lines = content.split(/\r?\n/);
+    for (const [line, at] of found) {
+      const text = lines[line - 1]!;
+      const from = text.length > MAX_MATCH_CHARS ? Math.max(0, at - 60) : 0;
+      result.matches.push({ path: file.path, line, text: `${from ? '…' : ''}${text.slice(from, from + MAX_MATCH_CHARS)}${from + MAX_MATCH_CHARS < text.length ? '…' : ''}` });
+    }
+    if (result.matches.length > MAX_MATCHES) {
+      result.matches.length = MAX_MATCHES;
+      result.more = true;
+      break;
+    }
+  }
+  return result;
 }
 
 export interface Author {
@@ -247,7 +351,12 @@ export interface FileChange {
   agent_name: string;
   op: 'create' | 'write' | 'edit' | 'delete';
   rev_after: string;
+  /** For a move, which is recorded as a deletion and a creation: the path at the other end. */
+  moved: string | null;
 }
+
+/** One version of a file, for compare_versions. */
+export interface FileVersion { revision: string | null; by: string | null; what: string; at: number | null }
 
 interface OriginalRow {
   path: string;
@@ -310,6 +419,77 @@ export class Workspace {
       );
     });
     return { path: resolved.rel, deleted: true };
+  }
+
+  search(request: SearchRequest): SearchResult {
+    return searchFiles(this.root, request, this.limits);
+  }
+
+  media(input: unknown) {
+    return readMedia(this.root, input);
+  }
+
+  /**
+   * Move or rename a file. Recorded as a deletion and a creation that name each
+   * other, so that history, restoring and exports need nothing new. Only text
+   * files, because those records hold text.
+   */
+  move(author: Author, input: unknown, destination: unknown, baseRevision: unknown): { from: string; to: string; revision: string } {
+    const base = typeof baseRevision === 'string' && baseRevision.trim() ? baseRevision.trim() : null;
+    if (!base) throw new FileError('base_revision is required: pass the revision from read_file or list_files.');
+    const source = resolveInside(this.root, input);
+    if (!source.exists) throw new ConflictError(`${source.rel} no longer exists.`, null);
+    if (source.isDirectory) throw new FileError(`${source.rel} is a folder; only files can be moved.`);
+    const target = resolveInside(this.root, destination);
+    if (target.exists) throw new FileError(`${target.rel} already exists. Nothing was moved.`);
+    const bytes = fs.readFileSync(source.abs);
+    if (bytes.length > this.limits.maxFileBytes) throw new FileError(`${source.rel} is too large to move from here.`);
+    const content = decodeText(bytes, source.rel);
+    const revision = revisionOf(bytes);
+    if (base !== revision) throw new ConflictError(`${source.rel} changed since revision ${base}. Read it again and decide how to proceed.`, revision);
+    fs.mkdirSync(path.dirname(target.abs), { recursive: true });
+    fs.renameSync(source.abs, target.abs);
+    const known = (rel: string) => !!this.db.get('SELECT 1 FROM file_originals WHERE run_id = ? AND path = ?', this.runId, rel);
+    this.db.tx(() => {
+      if (known(source.rel)) this.db.run('UPDATE file_originals SET last_hash = NULL, restored_at = NULL WHERE run_id = ? AND path = ?', this.runId, source.rel);
+      else this.db.run('INSERT INTO file_originals (run_id, path, existed, content, hash, last_hash) VALUES (?, ?, 1, ?, ?, NULL)', this.runId, source.rel, content, revision);
+      if (known(target.rel)) this.db.run('UPDATE file_originals SET last_hash = ?, restored_at = NULL WHERE run_id = ? AND path = ?', revision, this.runId, target.rel);
+      else this.db.run('INSERT INTO file_originals (run_id, path, existed, content, hash, last_hash) VALUES (?, ?, 0, NULL, NULL, ?)', this.runId, target.rel, revision);
+      const now = Date.now();
+      this.db.run("INSERT INTO file_changes (run_id, path, agent_id, agent_name, op, rev_before, rev_after, before, after, ts, moved) VALUES (?, ?, ?, ?, 'delete', ?, '', ?, '', ?, ?)",
+        this.runId, source.rel, author.id, author.name, revision, content, now, target.rel);
+      this.db.run("INSERT INTO file_changes (run_id, path, agent_id, agent_name, op, rev_before, rev_after, before, after, ts, moved) VALUES (?, ?, ?, ?, 'create', NULL, ?, NULL, ?, ?, ?)",
+        this.runId, target.rel, author.id, author.name, revision, content, now, source.rel);
+    });
+    return { from: source.rel, to: target.rel, revision };
+  }
+
+  /** Every version of a file this run has on record, oldest first. The file need not exist any more. */
+  versions(input: unknown): { path: string; versions: FileVersion[] } {
+    const { rel } = resolveInside(this.root, input);
+    const original = this.db.get<OriginalRow>('SELECT * FROM file_originals WHERE run_id = ? AND path = ?', this.runId, rel);
+    const changes = this.db.all<FileChange & { ts: number }>('SELECT id, path, agent_id, agent_name, op, rev_after, moved, ts FROM file_changes WHERE run_id = ? AND path = ? ORDER BY id', this.runId, rel);
+    const verbs = { create: 'created', write: 'rewrote', edit: 'edited', delete: 'deleted' };
+    const versions: FileVersion[] = original?.existed ? [{ revision: original.hash, by: null, what: 'before the run', at: null }] : [];
+    for (const change of changes) {
+      versions.push({ revision: change.rev_after || null, by: change.agent_name, what: change.moved ? (change.op === 'delete' ? `moved to ${change.moved}` : `moved from ${change.moved}`) : verbs[change.op], at: change.ts });
+    }
+    const state = this.currentState(rel);
+    if (state.ok && state.exists && state.hash !== (versions.at(-1)?.revision ?? null)) versions.push({ revision: state.hash, by: null, what: changes.length ? 'changed outside the run' : 'as it is; not changed in this run', at: null });
+    return { path: rel, versions };
+  }
+
+  /** A file at a revision, from the disk or the run's records. */
+  textAt(rel: string, revision: string): string {
+    try {
+      const current = this.read(rel);
+      if (current.revision === revision) return current.content;
+    } catch (error) {
+      if (!(error instanceof FileError)) throw error;
+    }
+    const recorded = this.contentAt(rel, revision);
+    if (recorded === null) throw new FileError(`There is no revision ${revision} of ${rel} on record. Leave out from and to for a list.`);
+    return recorded;
   }
 
   write(author: Author, input: unknown, content: unknown, baseRevision: unknown): WriteResult {
@@ -398,7 +578,7 @@ export class Workspace {
 
   /** Changes made in this run after the given one, oldest first. */
   changesAfter(id: number): FileChange[] {
-    return this.db.all<FileChange>('SELECT id, path, agent_id, agent_name, op, rev_after FROM file_changes WHERE run_id = ? AND id > ? ORDER BY id', this.runId, id);
+    return this.db.all<FileChange>('SELECT id, path, agent_id, agent_name, op, rev_after, moved FROM file_changes WHERE run_id = ? AND id > ? ORDER BY id', this.runId, id);
   }
 
   lastChangeId(): number {
@@ -408,6 +588,8 @@ export class Workspace {
   /** A file as it was at a revision this run has on record. */
   contentAt(path: string, revision: string): string | null {
     return this.db.get<{ content: string }>('SELECT after AS content FROM file_changes WHERE run_id = ? AND path = ? AND rev_after = ? LIMIT 1', this.runId, path, revision)?.content
+      // What was changed outside the run is on record only as what the next change replaced.
+      ?? this.db.get<{ content: string }>('SELECT before AS content FROM file_changes WHERE run_id = ? AND path = ? AND rev_before = ? AND before IS NOT NULL LIMIT 1', this.runId, path, revision)?.content
       ?? this.db.get<{ content: string }>('SELECT content FROM file_originals WHERE run_id = ? AND path = ? AND hash = ? AND content IS NOT NULL', this.runId, path, revision)?.content
       ?? null;
   }

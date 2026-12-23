@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { Browser, BrowserContext, Page, Route } from 'playwright-core';
 import { BoundaryError, FileError, resolveInside } from './workspace.js';
@@ -16,6 +17,9 @@ import { BoundaryError, FileError, resolveInside } from './workspace.js';
  * the browser has no way out: its proxy and every host name fail to resolve,
  * which also covers what request interception does not see (web sockets,
  * WebRTC, preconnects) and this app's own port.
+ *
+ * PDFs are opened in the same kind of browser, with pdf.js, because reading an
+ * untrusted PDF is no safer than running an untrusted page.
  */
 
 const ORIGIN = 'https://workspace.invalid';
@@ -36,11 +40,67 @@ export interface Step {
 }
 export const MAX_STEPS = 10;
 
-export interface LookRequest {
+/** A page of the working folder, and what to do on it first. */
+export interface Visit {
   path: string;
   screen: Screen;
   steps: Step[];
+}
+
+/** In CSS pixels from the top left corner of the page. */
+export interface Region { x: number; y: number; width: number; height: number }
+
+export interface LookRequest extends Visit {
   wholePage: boolean;
+  /** Show only this element. */
+  element?: string;
+  /** Show only this part of the page. */
+  region?: Region;
+  /** Show the page as it prints, from this sheet on. */
+  printFrom?: number;
+}
+
+export interface InspectRequest extends Visit {
+  /** Describe the elements that match, instead of giving the page's text. */
+  selector?: string;
+  /** CSS properties to read from those elements. */
+  styles: string[];
+  /** Where in the page's text to begin. */
+  textFrom: number;
+}
+
+export interface ElementFacts {
+  tag: string;
+  text: string;
+  attributes: Record<string, string>;
+  /** What a field holds now. */
+  value?: string;
+  visible: boolean;
+  box: Region;
+  styles?: Record<string, string>;
+}
+
+export interface Inspection {
+  path: string;
+  title: string;
+  notes: string[];
+  console: string[];
+  /** Null when elements were asked for. */
+  text: { from: number; length: number; content: string } | null;
+  elements: { matched: number; shown: ElementFacts[] } | null;
+}
+
+/** Some pages of a PDF. */
+export interface PdfView {
+  pages: number;
+  /** The first and last page in the picture and the text. */
+  from: number;
+  to: number;
+  text: string;
+  /** JPEG. */
+  image: Buffer;
+  width: number;
+  height: number;
 }
 
 export interface Look {
@@ -65,6 +125,14 @@ const SETTLE_MS = 350;
 const MAX_PICTURE_HEIGHT = 2400;
 const MAX_RESOURCE_BYTES = 10 * 1024 * 1024;
 const MAX_TEXT_CHARS = 3000;
+/** Of a page's text, for one inspection. */
+const MAX_INSPECT_CHARS = 12_000;
+const MAX_ELEMENTS = 20;
+const MAX_ELEMENT_CHARS = 500;
+const MAX_CONSOLE_LINES = 60;
+/** Pages of a PDF or a printout in one picture, two by two. More would be too small to read. */
+export const SHEETS_AT_ONCE = 4;
+const MAX_PDF_TEXT_CHARS = 20_000;
 const MAX_NOTES_PER_KIND = 6;
 const AT_ONCE = 2;
 
@@ -122,6 +190,31 @@ class Notes {
   }
 }
 
+/** What the page wrote to its console, in order. */
+class ConsoleLines {
+  private lines: string[] = [];
+  private left = 0;
+
+  add(type: string, text: string): void {
+    if (this.lines.length < MAX_CONSOLE_LINES) this.lines.push(`${type}: ${text.slice(0, 1000)}`);
+    else this.left += 1;
+  }
+
+  all(): string[] {
+    return this.left ? [...this.lines, `(${this.left} more lines were left out)`] : this.lines;
+  }
+}
+
+function pageFile(root: string, input: string): string {
+  const page = resolveInside(root, input);
+  if (!page.exists) throw new FileError(`No file at ${page.rel}.`);
+  if (page.isDirectory || !/\.(html?|svg)$/i.test(page.rel)) throw new FileError(`${page.rel} is not a web page. Name an .html file.`);
+  return page.rel;
+}
+
+const clipText = (text: string) => (text.length > MAX_TEXT_CHARS ? `${text.slice(0, MAX_TEXT_CHARS)}\n(This is the first ${MAX_TEXT_CHARS} of ${text.length} characters. inspect_dom gives the rest.)` : text);
+const sheets = (from: number, to: number) => (from === to ? `sheet ${from}` : `sheets ${from} to ${to}`);
+
 export class PageViewer {
   private busy = 0;
   private queue: Array<() => void> = [];
@@ -134,14 +227,27 @@ export class PageViewer {
 
   /** Throws a BoundaryError or FileError, with a message for the agent, when there is nothing to show. */
   async look(root: string, request: LookRequest, signal: AbortSignal): Promise<Look> {
-    const page = resolveInside(root, request.path);
-    if (!page.exists) throw new FileError(`No file at ${page.rel}.`);
-    if (page.isDirectory || !/\.(html?|svg)$/i.test(page.rel)) throw new FileError(`${page.rel} is not a web page. Name an .html file.`);
+    const rel = pageFile(root, request.path);
+    return this.withBrowser(signal, (browser) => this.show(browser, root, rel, request));
+  }
+
+  /** What a picture cannot tell: the page's text, its console and facts about its elements. */
+  async inspect(root: string, request: InspectRequest, signal: AbortSignal): Promise<Inspection> {
+    const rel = pageFile(root, request.path);
+    return this.withBrowser(signal, (browser) => this.describe(browser, root, rel, request));
+  }
+
+  /** A picture and the text of up to SHEETS_AT_ONCE pages. */
+  async pdf(data: Buffer, from: number, signal: AbortSignal): Promise<PdfView> {
+    return this.withBrowser(signal, (browser) => readPdf(browser, data, from));
+  }
+
+  private async withBrowser<T>(signal: AbortSignal, work: (browser: Browser) => Promise<T>): Promise<T> {
     if (this.busy >= AT_ONCE) await new Promise<void>((resolve) => { this.queue.push(resolve); });
     else this.busy += 1;
     try {
       if (signal.aborted) throw new FileError('The run was stopped.');
-      return await this.capture(root, page.rel, request, signal);
+      return await this.launch(signal, work);
     } finally {
       const next = this.queue.shift();
       if (next) next();
@@ -149,7 +255,7 @@ export class PageViewer {
     }
   }
 
-  private async capture(root: string, rel: string, request: LookRequest, signal: AbortSignal): Promise<Look> {
+  private async launch<T>(signal: AbortSignal, use: (browser: Browser) => Promise<T>): Promise<T> {
     const { chromium } = await import('playwright-core');
     let browser: Browser;
     try {
@@ -172,13 +278,12 @@ export class PageViewer {
     }
     const close = () => { void browser.close().catch(() => undefined); };
     signal.addEventListener('abort', close, { once: true });
-    const notes = new Notes();
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new FileError(`The page did not finish within ${Math.round(LOOK_MS / 1000)} seconds, so there is no picture. A script on it may be running without end.`)), LOOK_MS);
+      timer = setTimeout(() => reject(new FileError(`The page did not finish within ${Math.round(LOOK_MS / 1000)} seconds, so there is nothing to show. A script on it may be running without end.`)), LOOK_MS);
     });
     try {
-      const work = this.show(browser, root, rel, request, notes);
+      const work = use(browser);
       // Closing the browser at the deadline makes the abandoned work fail; nobody is waiting for it.
       work.catch(() => undefined);
       return await Promise.race([work, deadline]);
@@ -193,7 +298,8 @@ export class PageViewer {
     }
   }
 
-  private async show(browser: Browser, root: string, rel: string, request: LookRequest, notes: Notes): Promise<Look> {
+  /** Opens the page and carries out the steps. */
+  private async open(browser: Browser, root: string, rel: string, request: Visit, notes: Notes, heard?: ConsoleLines): Promise<Page> {
     const screen = SCREENS[request.screen];
     const context = await browser.newContext({
       viewport: { width: screen.width, height: screen.height },
@@ -209,7 +315,7 @@ export class PageViewer {
       void socket.close();
     });
     const page = await context.newPage();
-    this.listen(context, page, notes);
+    this.listen(context, page, notes, heard);
 
     const address = `${ORIGIN}/${rel.split('/').map(encodeURIComponent).join('/')}`;
     await page.goto(address, { waitUntil: 'load', timeout: LOOK_MS });
@@ -223,20 +329,76 @@ export class PageViewer {
       }
       await pause(SETTLE_MS);
     }
+    return page;
+  }
 
+  private async show(browser: Browser, root: string, rel: string, request: LookRequest): Promise<Look> {
+    const notes = new Notes();
+    const screen = SCREENS[request.screen];
+    const page = await this.open(browser, root, rel, request, notes);
     const facts = await page.evaluate<Facts>(MEASURE(screen.width));
+    const about = { path: rel, title: oneLine(facts.title, 200), text: clipText(facts.text) };
+    if (request.printFrom !== undefined) {
+      const printed = await printout(browser, page, request.printFrom);
+      notes.add('print', `Printed, this page takes ${printed.pages} ${printed.pages === 1 ? 'sheet' : 'sheets'} of ${printed.paper}. The picture shows ${sheets(printed.from, printed.to)}, left to right and then down. Background colours are left out, as browsers do unless told otherwise.${printed.to < printed.pages ? ' Set print_from to see later sheets.' : ''}`);
+      return { ...about, notes: notes.all(), image: printed.image, width: printed.width, height: printed.height };
+    }
     if (facts.width > screen.width) notes.add('layout', `The page is ${facts.width} pixels wide on a screen of ${screen.width}, so it scrolls sideways.${facts.wide.length ? ` Reaching past the edge: ${facts.wide.join(', ')}.` : ''}`);
-    const cut = request.wholePage && facts.height > MAX_PICTURE_HEIGHT;
-    if (cut) notes.add('layout', `The page is ${facts.height} pixels tall; the picture shows the first ${MAX_PICTURE_HEIGHT}. Use a scroll step to see further down.`);
-    else if (!request.wholePage && facts.height > screen.height) notes.add('layout', `The page is ${facts.height} pixels tall; the picture shows one screen of ${screen.height}, starting at ${facts.top}.`);
     if (facts.modules) notes.add('disk', 'The page loads JavaScript modules. They work here, but browsers refuse them when the file is opened straight from disk without a web server.');
 
-    const height = request.wholePage ? Math.min(MAX_PICTURE_HEIGHT, Math.max(screen.height, facts.height)) : screen.height;
-    const image = await page.screenshot({
-      type: 'jpeg', quality: 85, timeout: LOOK_MS,
-      ...(request.wholePage ? { fullPage: true, clip: { x: 0, y: 0, width: screen.width, height } } : {}),
-    });
-    return { path: rel, title: oneLine(facts.title, 200), notes: notes.all(), text: facts.text.slice(0, MAX_TEXT_CHARS), image, width: screen.width, height };
+    let shot: { fullPage?: boolean; clip?: Region } = {};
+    if (request.element !== undefined || request.region) {
+      shot = request.region ? { fullPage: true, clip: regionClip(request.region, facts) } : await elementShot(page, request.element!, screen);
+      const wanted = shot.clip!;
+      const clip = { ...wanted, width: Math.min(wanted.width, MAX_PICTURE_HEIGHT), height: Math.min(wanted.height, MAX_PICTURE_HEIGHT) };
+      shot.clip = clip;
+      const what = request.region ? 'the region asked for' : request.element!;
+      notes.add('layout', clip.width < wanted.width || clip.height < wanted.height
+        ? `The picture shows the first ${clip.width}x${clip.height} pixels of ${what}, which is ${wanted.width}x${wanted.height}. Use region to see the rest.`
+        : `The picture shows only ${what}, ${clip.width}x${clip.height} pixels.`);
+    } else if (request.wholePage) {
+      const height = Math.min(MAX_PICTURE_HEIGHT, Math.max(screen.height, facts.height));
+      // Too tall for one picture: begin where the steps scrolled to, so that a scroll step shows what is further down.
+      const y = Math.max(0, Math.min(facts.top, facts.height - height));
+      shot = { fullPage: true, clip: { x: 0, y, width: screen.width, height } };
+      if (facts.height > height) notes.add('layout', `The page is ${facts.height} pixels tall; the picture shows ${height} of them, starting at ${y}. Use a scroll step or region to see ${y + height < facts.height ? 'further down' : 'the rest'}.`);
+    } else if (facts.height > screen.height) {
+      notes.add('layout', `The page is ${facts.height} pixels tall; the picture shows one screen of ${screen.height}, starting at ${facts.top}.`);
+    }
+    const image = await page.screenshot({ type: 'jpeg', quality: 85, timeout: LOOK_MS, ...shot });
+    return { ...about, notes: notes.all(), image, width: shot.clip?.width ?? screen.width, height: shot.clip?.height ?? screen.height };
+  }
+
+  private async describe(browser: Browser, root: string, rel: string, request: InspectRequest): Promise<Inspection> {
+    const notes = new Notes();
+    const heard = new ConsoleLines();
+    const page = await this.open(browser, root, rel, request, notes, heard);
+    const facts = await page.evaluate<Facts>(MEASURE(SCREENS[request.screen].width));
+    const seen = { path: rel, title: oneLine(facts.title, 200), notes: notes.all(), console: heard.all() };
+    if (request.selector === undefined) {
+      const content = facts.text.slice(request.textFrom, request.textFrom + MAX_INSPECT_CHARS);
+      return { ...seen, text: { from: request.textFrom, length: facts.text.length, content }, elements: null };
+    }
+    try {
+      const all = page.locator(request.selector);
+      // No named functions inside: build tools rewrite those into calls to a helper the page does not have.
+      const shown = await all.evaluateAll((elements: any[], { styles, most, chars }) => elements.slice(0, most).map((element) => {
+        const box = element.getBoundingClientRect();
+        const look = (globalThis as any).getComputedStyle(element);
+        return {
+          tag: element.tagName.toLowerCase() as string,
+          text: String(element.innerText ?? element.textContent ?? '').trim().slice(0, chars),
+          attributes: Object.fromEntries([...element.attributes].slice(0, 20).map((entry: any) => [entry.name, String(entry.value).slice(0, 200)])),
+          visible: box.width > 0 && box.height > 0 && look.visibility !== 'hidden' && look.display !== 'none',
+          box: { x: Math.round(box.x + (globalThis as any).scrollX), y: Math.round(box.y + (globalThis as any).scrollY), width: Math.round(box.width), height: Math.round(box.height) },
+          ...('value' in element && typeof element.value === 'string' ? { value: element.value.slice(0, chars) } : {}),
+          ...(styles.length ? { styles: Object.fromEntries(styles.map((name) => [name, look.getPropertyValue(name)])) } : {}),
+        };
+      }), { styles: request.styles, most: MAX_ELEMENTS, chars: MAX_ELEMENT_CHARS });
+      return { ...seen, text: null, elements: { matched: await all.count(), shown } };
+    } catch (error) {
+      throw new FileError(`The selector could not be used: ${whyNot(error)}`);
+    }
   }
 
   /** Every request the page makes ends here: a file from the working folder, or nothing. */
@@ -267,9 +429,10 @@ export class PageViewer {
     }
   }
 
-  private listen(context: BrowserContext, page: Page, notes: Notes): void {
+  private listen(context: BrowserContext, page: Page, notes: Notes, heard?: ConsoleLines): void {
     page.on('pageerror', (error) => notes.add('script errors', `Script error: ${oneLine(error.stack?.split('\n').slice(0, 2).join(' ').replaceAll(`${ORIGIN}/`, '') || error.message)}`));
     page.on('console', (message) => {
+      heard?.add(message.type(), message.text().replaceAll(`${ORIGIN}/`, ''));
       // Files that did not load are already listed.
       if (message.type() === 'error' && !/^Failed to load resource/.test(message.text())) notes.add('console errors', `Console error: ${oneLine(message.text().replaceAll(`${ORIGIN}/`, ''))}`);
     });
@@ -292,8 +455,76 @@ async function perform(page: Page, step: Step): Promise<void> {
   // Prefer one that can be seen: tabs and dialogs keep hidden copies around.
   const visible = target.filter({ visible: true });
   const chosen = (await visible.count()) ? visible.first() : target.first();
-  if (step.action === 'scroll') return chosen.evaluate("(element) => element.scrollIntoView({ block: 'start', behavior: 'instant' })", null);
+  // A function, not its text: Playwright evaluates text without calling what it evaluates to.
+  if (step.action === 'scroll') return chosen.evaluate((element: { scrollIntoView(options: object): void }) => { element.scrollIntoView({ block: 'start', behavior: 'instant' }); });
   return chosen.click();
+}
+
+function regionClip(region: Region, facts: Facts): Region {
+  const x = Math.round(region.x);
+  const y = Math.round(region.y);
+  const width = Math.min(Math.round(region.width), facts.width - x);
+  const height = Math.min(Math.round(region.height), facts.height - y);
+  if (width < 1 || height < 1) throw new FileError(`That region is outside the page, which is ${facts.width}x${facts.height} pixels.`);
+  return { x, y, width, height };
+}
+
+/** What to photograph to show one element: part of the screen if it fits there, otherwise part of the whole page. */
+async function elementShot(page: Page, selector: string, screen: { width: number; height: number }): Promise<{ fullPage?: boolean; clip: Region }> {
+  let box: Region | null;
+  try {
+    const matches = page.locator(selector);
+    const visible = matches.filter({ visible: true });
+    const chosen = (await visible.count()) ? visible.first() : matches.first();
+    await chosen.scrollIntoViewIfNeeded();
+    await pause(SETTLE_MS);
+    box = await chosen.boundingBox();
+  } catch (error) {
+    throw new FileError(`${oneLine(selector, 200)} could not be shown: ${whyNot(error)}`);
+  }
+  if (!box || box.width < 1 || box.height < 1) throw new FileError(`${oneLine(selector, 200)} takes up no room on the page.`);
+  const x = Math.floor(box.x);
+  const y = Math.floor(box.y);
+  const clip = { x, y, width: Math.ceil(box.x + box.width) - x, height: Math.ceil(box.y + box.height) - y };
+  if (x >= 0 && y >= 0 && x + clip.width <= screen.width && y + clip.height <= screen.height) return { clip };
+  const scrolled = await page.evaluate<{ x: number; y: number }>('({ x: Math.round(scrollX), y: Math.round(scrollY) })');
+  const left = Math.max(0, x + scrolled.x);
+  const top = Math.max(0, y + scrolled.y);
+  return { fullPage: true, clip: { x: left, y: top, width: clip.width, height: clip.height } };
+}
+
+/** The page as the browser would print it: on Letter paper with ordinary margins, unless its own styles say otherwise. */
+async function printout(browser: Browser, page: Page, from: number): Promise<PdfView & { paper: string }> {
+  const margin = '0.4in';
+  const data = await page.pdf({ format: 'Letter', preferCSSPageSize: true, margin: { top: margin, right: margin, bottom: margin, left: margin } });
+  return readPdf(browser, data, from);
+}
+
+const PDFJS = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
+
+/** Opens a PDF with pdf.js in a tab that can load the reader and this one file, and nothing else. */
+async function readPdf(browser: Browser, data: Buffer, from: number): Promise<PdfView & { paper: string }> {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 1000 }, deviceScaleFactor: 1, acceptDownloads: false, serviceWorkers: 'block', permissions: [] });
+  try {
+    await context.route('**/*', async (route) => {
+      const url = new URL(route.request().url());
+      const name = decodeURIComponent(url.pathname);
+      if (url.origin !== ORIGIN) return route.abort('blockedbyclient');
+      if (name === '/') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: '<!doctype html><style>body{margin:0;background:#888;width:max-content}#sheets{display:grid;gap:12px;padding:12px;align-items:start}canvas{display:block;background:#fff}</style><div id="sheets"></div>' });
+      if (name === '/file.pdf') return route.fulfill({ status: 200, contentType: 'application/pdf', body: data });
+      const file = path.join(PDFJS, path.posix.normalize(name.replace(/^\/pdfjs\//, '/')));
+      if (!name.startsWith('/pdfjs/') || !file.startsWith(PDFJS + path.sep) || !fs.existsSync(file)) return route.fulfill({ status: 404, body: '' });
+      return route.fulfill({ status: 200, contentType: /\.mjs$/.test(file) ? 'text/javascript' : /\.wasm$/.test(file) ? 'application/wasm' : 'application/octet-stream', body: fs.readFileSync(file) });
+    });
+    const page = await context.newPage();
+    await page.goto(`${ORIGIN}/`);
+    const read = await page.evaluate<{ error: string } | { error: null; pages: number; to: number; text: string; paper: string; width: number; height: number }>(READ_PDF(from));
+    if (read.error !== null) throw new FileError(read.error);
+    const image = await page.locator('#sheets').screenshot({ type: 'jpeg', quality: 85, timeout: LOOK_MS });
+    return { pages: read.pages, from, to: read.to, text: read.text, paper: read.paper, image, width: read.width, height: read.height };
+  } finally {
+    await context.close().catch(() => undefined);
+  }
 }
 
 /** Exactly this text if something has it, otherwise anything containing it. */
@@ -347,4 +578,44 @@ const MEASURE = (screenWidth: number) => `(() => {
     modules: !!document.querySelector('script[type="module"][src]'),
     text: document.body ? document.body.innerText || '' : '',
   };
+})()`;
+
+/** Runs in the PDF tab; text for the same reason as MEASURE. Draws the pages and returns what they say. */
+const READ_PDF = (from: number) => `(async () => {
+  const pdfjs = await import('/pdfjs/build/pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = '/pdfjs/build/pdf.worker.min.mjs';
+  let pdf;
+  try {
+    pdf = await pdfjs.getDocument({ url: '/file.pdf', isEvalSupported: false, enableXfa: false, cMapUrl: '/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/pdfjs/standard_fonts/', wasmUrl: '/pdfjs/wasm/', iccUrl: '/pdfjs/iccs/' }).promise;
+  } catch (error) {
+    return { error: error && error.name === 'PasswordException' ? 'This PDF is protected with a password.' : 'This file could not be read as a PDF.' };
+  }
+  const from = ${Math.trunc(from)};
+  if (from > pdf.numPages) return { error: 'There is no page ' + from + ': the last one is ' + pdf.numPages + '.' };
+  const to = Math.min(pdf.numPages, from + ${SHEETS_AT_ONCE} - 1);
+  const sheets = document.getElementById('sheets');
+  sheets.style.gridTemplateColumns = 'repeat(' + Math.min(2, to - from + 1) + ', max-content)';
+  let text = '';
+  let paper = '';
+  for (let number = from; number <= to; number += 1) {
+    const page = await pdf.getPage(number);
+    const size = page.getViewport({ scale: 1 });
+    if (!paper) {
+      const inches = [size.width / 72, size.height / 72];
+      const known = [['Letter', 8.5, 11], ['A4', 8.27, 11.69], ['Legal', 8.5, 14], ['A3', 11.69, 16.54], ['A5', 5.83, 8.27]];
+      const near = (a, b) => Math.abs(a - b) < 0.03;
+      const found = known.find(([, w, h]) => (near(inches[0], w) && near(inches[1], h)) || (near(inches[0], h) && near(inches[1], w)));
+      paper = found ? found[0] + (inches[0] > inches[1] ? ' (landscape)' : '') : inches.map((side) => side.toFixed(1)).join(' x ') + ' inches';
+    }
+    const viewport = page.getViewport({ scale: Math.min(800 / size.width, 1100 / size.height) });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    sheets.append(canvas);
+    await page.render({ canvas, viewport }).promise;
+    const content = await page.getTextContent();
+    text += '--- page ' + number + ' ---\\n' + content.items.map((item) => (item.str || '') + (item.hasEOL ? '\\n' : '')).join('').trim() + '\\n';
+  }
+  if (text.length > ${MAX_PDF_TEXT_CHARS}) text = text.slice(0, ${MAX_PDF_TEXT_CHARS}) + '\\n(cut off here: too long)';
+  return { error: null, pages: pdf.numPages, to, text, paper, width: Math.ceil(sheets.offsetWidth), height: Math.ceil(sheets.offsetHeight) };
 })()`;

@@ -14,9 +14,14 @@ const app = path.join(stage, 'versions', version);
 fs.rmSync(at('release'), { recursive: true, force: true });
 fs.mkdirSync(app, { recursive: true });
 for (const name of ['package.json', 'package-lock.json', 'README.md', 'LICENSE', 'catalog', 'dist']) fs.cpSync(at(name), path.join(app, name), { recursive: true });
-execFileSync('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: app, stdio: 'inherit', shell: process.platform === 'win32' });
+execFileSync('npm', ['ci', '--omit=dev', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: app, stdio: 'inherit', shell: process.platform === 'win32' });
 for (const name of ['launcher.mjs', 'Togetherness.cmd']) fs.copyFileSync(at('packaging', name), path.join(stage, name));
 fs.writeFileSync(path.join(stage, 'current.json'), `${JSON.stringify({ version })}\n`);
+
+// pdf.js ships several builds and a viewer; the app opens PDFs with only these.
+const pdfjs = path.join(app, 'node_modules', 'pdfjs-dist');
+for (const name of fs.readdirSync(pdfjs)) if (!['build', 'cmaps', 'iccs', 'standard_fonts', 'wasm', 'package.json', 'LICENSE'].includes(name)) fs.rmSync(path.join(pdfjs, name), { recursive: true });
+for (const name of fs.readdirSync(path.join(pdfjs, 'build'))) if (!name.endsWith('.min.mjs')) fs.rmSync(path.join(pdfjs, 'build', name));
 
 const entries = [];
 (function walk(dir) {

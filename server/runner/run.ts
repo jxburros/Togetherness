@@ -9,16 +9,17 @@ import type { EventHub } from '../events.js';
 import type { Providers } from '../providers.js';
 import { InputError } from '../providers.js';
 import { meteredFetch } from '../meter.js';
-import { estimateRequestTokens, IMAGE_TOKENS, type Ledger } from '../usage.js';
-import type { Look, PageViewer } from '../viewer.js';
+import { MAX_OPEN_MEDIA_BYTES, MAX_WHOLE_PDF_PAGES, MEDIA_WORDS, mediaTokens, priced, type MediaKind } from '../media.js';
+import { estimateRequestTokens, partChars, type Ledger } from '../usage.js';
+import type { PageViewer, PdfView } from '../viewer.js';
 import { BoundaryError, ConflictError, FileError, Workspace } from '../workspace.js';
-import { FileAwareness } from './awareness.js';
+import { changedLines, FileAwareness } from './awareness.js';
 import { RETRY_BASE_MS, type ProviderGate } from './gate.js';
 import type { Conversation } from './cards.js';
 import { recap } from './recap.js';
 import { mergeLimits, type Limits } from './limits.js';
 import { briefing, midTurnUpdate, systemPrompt, type OpeningView, type ReviewRequest } from './prompt.js';
-import { toolsFor, checkArguments, lookRequest } from './tools.js';
+import { toolsFor, checkArguments, inspectRequest, lookRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
 
@@ -69,6 +70,22 @@ interface Turn {
 /** Whether an agent's provider lets it work: `posted` when the board already says it cannot. */
 type Reach = 'ok' | 'held' | 'retrying' | 'down' | 'posted';
 
+/** Something other than text, on its way into an agent's conversation. */
+interface Exhibit {
+  part: ContentPart & { type: MediaKind; dataBase64: string };
+  caption: string;
+  /** Words to put in its place if the model turns out not to take it; empty if there are none. */
+  text: string;
+  /** What those words are: "the text on the page". */
+  textIs: string;
+}
+
+interface OpenMedia extends Omit<Exhibit, 'part'> {
+  message: ChatMessage;
+  kind: MediaKind;
+  bytes: number;
+}
+
 interface AgentRt extends AgentSeed {
   toolMode: 'native' | 'promptJson';
   messages: ChatMessage[];
@@ -93,10 +110,10 @@ interface AgentRt extends AgentSeed {
   compactAt: number;
   /** Ask the provider for readable reasoning; off once it has refused to give any. */
   askReasoning: boolean;
-  /** Whether the model takes pictures: unknown until it has answered a request that held one. */
-  seesPictures: boolean | null;
-  /** Pictures in the conversation, with the page's text to put in their place if they have to go. */
-  pictures: Array<{ message: ChatMessage; text: string }>;
+  /** Whether the model takes pictures, PDFs, sound and video: unknown until it has answered a request that held one. */
+  takes: Partial<Record<MediaKind, boolean>>;
+  /** Pictures and other files in the conversation, oldest first. */
+  media: OpenMedia[];
   /** The team has been told this agent cannot continue, and not yet that it is back. */
   announcedDown: boolean;
   /** Its last request failed and is about to be sent again. */
@@ -169,15 +186,29 @@ const holdPostMs = () => Number(process.env.TOGETHERNESS_HOLD_POST_MS ?? 60_000)
 /** Longest first post in the opening round. */
 const OPENING_POST_CHARS = 600;
 
-/** Each look takes a second or more and adds a picture to the conversation. */
-const LOOKS_PER_RESPONSE = 4;
+/** Each look takes a second or more, and each picture or file stays in the conversation. */
+const EXHIBITS_PER_RESPONSE = 4;
+const TOO_MANY = { ok: false, error: `At most ${EXHIBITS_PER_RESPONSE} pictures or files in one response. Continue after you have seen these.` };
+/** Longest difference compare_versions gives. */
+const COMPARE_CHARS = 20_000;
+
+/** What providers call each kind when they refuse one. */
+const REFUSAL_WORDS: Record<MediaKind, RegExp> = { image: /image|picture|vision/i, file: /\bpdf|document|\bfiles?\b|input_file/i, audio: /audio|sound/i, video: /video/i };
 
 /**
- * The provider would not take a picture. How they say so varies, so for a model
- * that has never accepted one any refusal of the request counts.
+ * The kinds of media the provider would not take, if that is why it refused the
+ * request. How they say so varies, so for kinds that the model has never
+ * accepted any refusal of the request counts.
  */
-const isPictureRefusal = (failure: AIError, message: string, accepted: boolean) => !isThrottled(failure) && failure.kind !== 'context_length'
-  && (/image|picture|vision|multimodal|modalit/i.test(message) || (!accepted && (failure.kind === 'invalid_request' || failure.kind === 'not_found')));
+function refusedMedia(failure: AIError, message: string, present: MediaKind[], takes: AgentRt['takes']): MediaKind[] {
+  if (!present.length || isThrottled(failure) || failure.kind === 'context_length') return [];
+  const badRequest = failure.kind === 'invalid_request' || failure.kind === 'not_found';
+  const named = present.filter((kind) => REFUSAL_WORDS[kind].test(message) && (kind === 'image' || badRequest));
+  if (named.length) return named;
+  const untried = present.filter((kind) => !takes[kind]);
+  if (untried.length && (badRequest || /multimodal|modalit/i.test(message))) return untried;
+  return /multimodal|modalit/i.test(message) ? present : [];
+}
 
 /** Claude signs its thinking against everything before it and refuses the conversation if that has changed. */
 const isSignatureMismatch = (failure: AIError) => failure.kind === 'invalid_request' && /signature|thinking.{0,40}block/i.test(String(failure.message ?? ''));
@@ -289,8 +320,8 @@ export class RunController {
         // Local models are often short on context and cost nothing to re-read, so theirs is trimmed every turn.
         compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
         askReasoning: true,
-        seesPictures: seed.capabilities.vision === false ? false : null,
-        pictures: [],
+        takes: Object.fromEntries(([['image', 'vision'], ['file', 'documents'], ['audio', 'audio'], ['video', 'video']] as const).filter(([, capability]) => seed.capabilities[capability] === false).map(([kind]) => [kind, false])),
+        media: [],
         announcedDown: false,
         retrying: false,
         told: new Map(),
@@ -1169,9 +1200,9 @@ export class RunController {
         }
 
         const results: ChatMessage[] = [];
-        const looks: Look[] = [];
+        const exhibits: Exhibit[] = [];
         for (const call of reply.calls) {
-          const outcome = await this.executeCall(agent, turn, call, looks);
+          const outcome = await this.executeCall(agent, turn, call, exhibits);
           results.push({ role: 'tool', toolCallId: call.id, name: call.name, content: JSON.stringify(outcome) });
         }
         // The assistant message and all of its results are added together so the transcript is never left half-answered.
@@ -1180,7 +1211,7 @@ export class RunController {
           : { role: 'assistant', content: reply.text, providerState: reply.providerState, toolCalls: reply.calls });
         agent.messages.push(...results);
         this.record(agent, 'results', results.map((result) => ({ name: result.name, result: result.content })));
-        this.showPictures(agent, looks);
+        this.showMedia(agent, exhibits);
         if (turn.fenced) throw new Halt('fenced');
         // Nothing more to do until the round is over, and the next agent may need this connection.
         if (!turn.finished && (this.opening?.posted.has(agent) || (this.opening?.held.has(agent) && this.opening.speaker !== agent))) {
@@ -1360,7 +1391,7 @@ export class RunController {
           this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `**${agent.name} is back** and working again.` }, 'system', { to: this.agents.filter((other) => other !== agent).map((other) => other.id), reason: 'broadcast' });
         }
       }
-      if (!failure && agent.pictures.length) agent.seesPictures = true;
+      if (!failure) for (const { kind } of agent.media) agent.takes[kind] = true;
       if (!failure) return { text, calls: truncated ? [] : calls, providerState, truncated, reasoning };
       if (this.status === 'ended') throw new Halt('ended');
       if (turn.fenced || failure.kind === 'canceled') throw new Halt('fenced');
@@ -1370,12 +1401,15 @@ export class RunController {
         this.log(agent, 'provider', `${agent.connectionName} would not accept ${agent.name}'s earlier reasoning; it was dropped and the call is being repeated.`);
         continue;
       }
-      // A model without vision refuses the whole request. Try once more without the picture; if that was not it, the same error comes back.
-      if (agent.pictures.length && isPictureRefusal(failure, message, agent.seesPictures === true)) {
-        const cannot = agent.seesPictures !== true;
-        if (cannot) agent.seesPictures = false;
-        this.dropPictures(agent, (page) => (cannot ? `(not shown: your model does not take pictures. This is the text on the page.)\n${page}` : '(picture removed)'));
-        this.log(agent, 'provider', `${agent.connectionName} would not take a picture for ${agent.model}; ${cannot ? `${agent.name} gets the page's text instead` : 'the pictures were removed'} and the call is being repeated. ${message.slice(0, 300)}`);
+      // A model that does not take something refuses the whole request. Try once more without it; if that was not it, the same error comes back.
+      const refused = refusedMedia(failure, message, [...new Set(agent.media.map((entry) => entry.kind))], agent.takes);
+      if (refused.length) {
+        const cannot = refused.filter((kind) => !agent.takes[kind]);
+        for (const kind of cannot) agent.takes[kind] = false;
+        const what = refused.map((kind) => MEDIA_WORDS[kind]).join(' or ');
+        this.dropMedia(agent, (entry) => (!cannot.includes(entry.kind) ? '(removed: the provider would not take it)'
+          : `(not shown: your model does not take ${MEDIA_WORDS[entry.kind]}.${entry.text ? ` This is ${entry.textIs}.)\n${entry.text}` : ')'}`), (entry) => refused.includes(entry.kind));
+        this.log(agent, 'provider', `${agent.connectionName} would not take ${what} for ${agent.model}; ${cannot.length ? `${agent.name} gets the text instead, where there is any,` : 'they were removed'} and the call is being repeated. ${message.slice(0, 300)}`);
         continue;
       }
       if (askReasoning && (failure.status === 400 || failure.status === 403) && failure.kind !== 'context_length' && /thinking|thought|reasoning|summar/i.test(message)) {
@@ -1420,7 +1454,7 @@ export class RunController {
   // ---- tools -----------------------------------------------------------
 
   /** Validate and carry out one tool call. Every action an agent takes goes through here. */
-  private async executeCall(agent: AgentRt, turn: Turn, call: ToolCall, looks: Look[]): Promise<Record<string, unknown>> {
+  private async executeCall(agent: AgentRt, turn: Turn, call: ToolCall, exhibits: Exhibit[]): Promise<Record<string, unknown>> {
     if (this.status === 'ended' || turn.fenced) {
       return { ok: false, error: 'Canceled: the run or this provider was stopped, so this action was not carried out.' };
     }
@@ -1432,7 +1466,7 @@ export class RunController {
     }
     const args = checked.args;
     const author = { id: agent.id, name: agent.name };
-    if (this.opening && (call.name === 'write_file' || call.name === 'edit_file' || call.name === 'delete_file')) {
+    if (this.opening && (call.name === 'write_file' || call.name === 'edit_file' || call.name === 'delete_file' || call.name === 'move_file')) {
       return { ok: false, error: 'Nothing was changed. Files can be changed once the opening round is over; you will be told when it is. You can read files now.' };
     }
     try {
@@ -1467,8 +1501,37 @@ export class RunController {
           this.reopenApprovals(agent, result.path);
           return { ok: true, path: result.path, deleted: true };
         }
+        case 'move_file': {
+          const result = this.workspace.move(author, args.path, args.to, args.base_revision);
+          this.log(agent, 'file', `${agent.name} moved ${result.from} to ${result.to}.`, { path: result.to, revision: result.revision });
+          agent.files.forget(result.from);
+          agent.files.saw(result.to);
+          this.reopenApprovals(agent, `${result.from} (now ${result.to})`);
+          return { ok: true, path: result.to, moved_from: result.from, revision: result.revision };
+        }
+        case 'search_files': {
+          const query = String(args.query);
+          if (!query) return { ok: false, error: 'query is empty.' };
+          const found = this.workspace.search({ query, regex: args.regex === true, matchCase: args.match_case === true, ...(args.path !== undefined ? { path: String(args.path) } : {}) });
+          this.log(agent, 'tool', `${agent.name} searched the files for "${query.slice(0, 100)}" (${found.matches.length}${found.more ? '+' : ''} found).`);
+          return { ok: true, matches: found.matches, files_searched: found.files, ...(found.more ? { more: 'There are more matches than are shown. Narrow the search.' } : {}), ...(found.notSearched.length ? { not_searched: found.notSearched } : {}) };
+        }
+        case 'compare_versions':
+          return this.compareVersions(agent, args);
+        case 'read_media':
+          return await this.readMedia(agent, turn, args, exhibits);
         case 'look_at_page':
-          return await this.lookAtPage(agent, turn, args, looks);
+          return await this.lookAtPage(agent, turn, args, exhibits);
+        case 'inspect_dom': {
+          const checked = inspectRequest(args);
+          if (!checked.ok) return checked;
+          const seen = await this.viewer!.inspect(this.workspace.root, checked.request, this.stopSignal.signal);
+          const canceled = this.canceled(turn);
+          if (canceled) return canceled;
+          this.log(agent, 'tool', `${agent.name} inspected ${seen.path}${checked.request.selector ? ` (${checked.request.selector.slice(0, 100)})` : ''}.`);
+          const text = seen.text && { text: seen.text.content, text_length: seen.text.length, ...(seen.text.from + seen.text.content.length < seen.text.length ? { more_text_from: seen.text.from + seen.text.content.length } : {}) };
+          return { ok: true, path: seen.path, title: seen.title, notes: seen.notes, console: seen.console, ...text, ...(seen.elements ? { matched: seen.elements.matched, elements: seen.elements.shown } : {}) };
+        }
         case 'post_message':
           return this.refuseOpeningPost(agent, args) ?? this.publish(agent, args);
         case 'respond_to_post': {
@@ -1528,42 +1591,117 @@ export class RunController {
     }
   }
 
+  /** The run may have ended, or this agent's connection may have been stopped, while something was loading. */
+  private canceled(turn: Turn): Record<string, unknown> | null {
+    return this.stillRunning() && !turn.fenced ? null : { ok: false, error: 'Canceled: the run or this provider was stopped.' };
+  }
+
+  private compareVersions(agent: AgentRt, args: Record<string, unknown>): Record<string, unknown> {
+    const { path, versions } = this.workspace.versions(args.path);
+    if (args.from === undefined && args.to === undefined) {
+      if (!versions.length) return { ok: false, error: `No file at ${path}, and none in this run's records.` };
+      this.log(agent, 'tool', `${agent.name} listed the versions of ${path}.`);
+      return { ok: true, path, versions: versions.map(({ revision, by, what, at }) => ({ revision, what: by ? `${what} by ${by}` : what, ...(at ? { minutes_ago: Math.round((Date.now() - at) / 60_000) } : {}) })) };
+    }
+    if (args.from === undefined) return { ok: false, error: 'Pass from, the older revision. Leave out both for a list.' };
+    const from = String(args.from).trim();
+    let to = args.to === undefined ? null : String(args.to).trim();
+    let current: string | null = null;
+    try { current = this.workspace.read(path).revision; } catch (error) { if (!to) throw error; }
+    to ??= current!;
+    const changes = changedLines(path, this.workspace.textAt(path, from), this.workspace.textAt(path, to));
+    const cut = changes.length > COMPARE_CHARS;
+    // As good as reading it again, for an agent that knew the older version.
+    if (!cut && to === current) agent.files.sawChangesFrom(path, from);
+    this.log(agent, 'tool', `${agent.name} compared two versions of ${path}.`);
+    return { ok: true, path, from, to, changes: cut ? changes.slice(0, COMPARE_CHARS) : changes || '(no difference)', ...(cut ? { cut: 'The difference is longer than this. Read the file for the rest.' } : {}) };
+  }
+
+  private keepLook(agent: AgentRt, path: string, screen: string, steps: unknown[], notes: string[], image: Buffer): void {
+    this.db.run('INSERT INTO looks (run_id, agent_id, agent_name, path, screen, steps, notes, image, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      this.id, agent.id, agent.name, path, screen, JSON.stringify(steps), JSON.stringify(notes), image, Date.now());
+  }
+
   /** The picture itself follows the tool results, in a message of its own: not every provider takes one inside a result. */
-  private async lookAtPage(agent: AgentRt, turn: Turn, args: Record<string, unknown>, looks: Look[]): Promise<Record<string, unknown>> {
-    if (looks.length >= LOOKS_PER_RESPONSE) return { ok: false, error: `At most ${LOOKS_PER_RESPONSE} looks in one response. Look again after you have seen these.` };
+  private async lookAtPage(agent: AgentRt, turn: Turn, args: Record<string, unknown>, exhibits: Exhibit[]): Promise<Record<string, unknown>> {
+    if (exhibits.length >= EXHIBITS_PER_RESPONSE) return TOO_MANY;
     const checked = lookRequest(args);
     if (!checked.ok) return checked;
     const { request } = checked;
     const look = await this.viewer!.look(this.workspace.root, request, this.stopSignal.signal);
-    // The run may have ended, or this agent's connection may have been stopped, while the page was loading.
-    if (!this.stillRunning() || turn.fenced) return { ok: false, error: 'Canceled: the run or this provider was stopped.' };
-    this.db.run('INSERT INTO looks (run_id, agent_id, agent_name, path, screen, steps, notes, image, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      this.id, agent.id, agent.name, look.path, request.screen, JSON.stringify(request.steps), JSON.stringify(look.notes), look.image, Date.now());
-    this.log(agent, 'look', `${agent.name} looked at ${look.path} on a ${request.screen.replace('_', ' ')} screen${request.steps.length ? ` after ${request.steps.length} step${request.steps.length === 1 ? '' : 's'}` : ''}.`);
-    const result = { ok: true, path: look.path, title: look.title, screen: `${look.width}x${look.height}`, notes: look.notes };
-    if (agent.seesPictures === false) return { ...result, picture: 'Not shown: vision is not available to you. This is the text on the page.', text: look.text };
-    looks.push(look);
+    const canceled = this.canceled(turn);
+    if (canceled) return canceled;
+    const printed = request.printFrom !== undefined;
+    this.keepLook(agent, look.path, printed ? 'print' : request.screen, request.steps, look.notes, look.image);
+    this.log(agent, 'look', `${agent.name} looked at ${look.path} ${printed ? 'as it prints' : `on a ${request.screen.replace('_', ' ')} screen`}${request.steps.length ? ` after ${request.steps.length} step${request.steps.length === 1 ? '' : 's'}` : ''}.`);
+    const result = { ok: true, path: look.path, title: look.title, [printed ? 'picture_size' : 'screen']: `${look.width}x${look.height}`, notes: look.notes };
+    if (agent.takes.image === false) return { ...result, picture: 'Not shown: vision is not available to you. This is the text on the page.', text: look.text };
+    exhibits.push({ part: { type: 'image', mimeType: 'image/jpeg', dataBase64: look.image.toString('base64') }, caption: `What ${look.path} looks like at ${look.width}x${look.height}:`, text: look.text, textIs: 'the text on the page' });
     return { ...result, picture: 'In the next message.' };
   }
 
-  private showPictures(agent: AgentRt, looks: Look[]): void {
-    for (const look of looks) {
-      const caption = `What ${look.path} looks like at ${look.width}x${look.height}:`;
-      const message: ChatMessage = { role: 'user', content: [{ type: 'text', text: caption }, { type: 'image', mimeType: 'image/jpeg', dataBase64: look.image.toString('base64') }] };
+  /** Hand over a file as it is if the agent's model takes it. A PDF can also be read a few pages at a time by any model. */
+  private async readMedia(agent: AgentRt, turn: Turn, args: Record<string, unknown>, exhibits: Exhibit[]): Promise<Record<string, unknown>> {
+    if (exhibits.length >= EXHIBITS_PER_RESPONSE) return TOO_MANY;
+    const { path, type, data } = this.workspace.media(args.path);
+    const size = `${Math.max(1, Math.round(data.length / 1024))} KB`;
+    if (type.kind !== 'file' && args.from_page !== undefined) return { ok: false, error: 'from_page is only for PDFs.' };
+    let first: PdfView | null = null;
+    if (type.kind === 'file') {
+      const from = args.from_page === undefined ? 1 : Number(args.from_page);
+      if (from < 1) return { ok: false, error: 'from_page starts at 1.' };
+      if (this.viewer) {
+        first = await this.viewer.pdf(data, from, this.stopSignal.signal);
+        const canceled = this.canceled(turn);
+        if (canceled) return canceled;
+      }
+      // Whole only for a model known to take PDFs: the text is a good second best, so there is no need to find out by failing.
+      const whole = args.from_page === undefined && agent.capabilities.documents === true && agent.takes.file !== false && (!first || first.pages <= MAX_WHOLE_PDF_PAGES);
+      if (!whole) {
+        if (!first) return { ok: false, error: agent.takes.file === false || !agent.capabilities.documents ? 'PDF input is not available to you, and this computer has no browser to read the file with.' : 'Reading a PDF page by page needs a browser, which this computer does not have. Leave out from_page.' };
+        return this.showPdfPages(agent, path, first, exhibits);
+      }
+    } else if (agent.takes[type.kind] === false) {
+      return { ok: false, error: `${path} (${type.mime}, ${size}) was not opened: your model does not take ${MEDIA_WORDS[type.kind]}.` };
+    }
+    if (exhibits.reduce((sum, entry) => sum + entry.part.dataBase64.length * 0.75, 0) + data.length > MAX_OPEN_MEDIA_BYTES) return { ok: false, error: 'Too much for one response together with the other files. Open it in the next one.' };
+    const part = priced({ type: type.kind, mimeType: type.mime, dataBase64: data.toString('base64'), filename: path.split('/').at(-1)! }, mediaTokens(type, data.length, first?.pages ?? null)) as Exhibit['part'];
+    const pages = first ? { pages: first.pages } : {};
+    exhibits.push({ part, caption: `The file ${path}:`, text: first ? `${first.text}${first.to < first.pages ? `(Pages ${first.from} to ${first.to} of ${first.pages}. Use read_media with from_page for the rest.)` : ''}` : '', textIs: 'the text in it' });
+    this.log(agent, 'tool', `${agent.name} opened ${path} (${type.mime}, ${size}).`, { path });
+    return { ok: true, path, type: type.mime, ...pages, content: 'In the next message.' };
+  }
+
+  private showPdfPages(agent: AgentRt, path: string, view: PdfView, exhibits: Exhibit[]): Record<string, unknown> {
+    const pages = view.from === view.to ? `page ${view.from}` : `pages ${view.from} to ${view.to}`;
+    this.keepLook(agent, path, 'pdf', [], [`Shows ${pages} of ${view.pages}.`], view.image);
+    this.log(agent, 'look', `${agent.name} opened ${pages} of ${path}.`, { path });
+    const result = { ok: true, path, type: 'application/pdf', pages: view.pages, shown: pages, text: view.text, ...(view.to < view.pages ? { next: `Pass from_page ${view.to + 1} for more.` } : {}) };
+    if (agent.takes.image === false) return result;
+    exhibits.push({ part: { type: 'image', mimeType: 'image/jpeg', dataBase64: view.image.toString('base64') }, caption: `What ${pages} of ${path} look${view.from === view.to ? 's' : ''} like:`, text: '', textIs: '' });
+    return { ...result, picture: 'In the next message.' };
+  }
+
+  private showMedia(agent: AgentRt, exhibits: Exhibit[]): void {
+    for (const { part, caption, text, textIs } of exhibits) {
+      const bytes = Math.floor(part.dataBase64.length * 0.75);
+      // Everything open is sent again with each request, and providers limit how much one may hold.
+      while (agent.media.length && agent.media.reduce((sum, entry) => sum + entry.bytes, bytes) > MAX_OPEN_MEDIA_BYTES) {
+        const oldest = agent.media[0]!;
+        this.dropMedia(agent, () => '(closed to make room for another file; open it again if you need it)', (entry) => entry === oldest);
+      }
+      const message: ChatMessage = { role: 'user', content: [{ type: 'text', text: caption }, part] };
       agent.messages.push(message);
-      agent.pictures.push({ message, text: look.text });
-      this.record(agent, 'notice', `${caption} [picture]`);
+      agent.media.push({ message, kind: part.type, bytes, caption, text, textIs });
+      this.record(agent, 'notice', `${caption} [${part.type === 'image' ? 'picture' : part.mimeType}]`);
     }
   }
 
-  /** Replace pictures in the conversation with words. Returns true if there were any. */
-  private dropPictures(agent: AgentRt, replacement: (text: string) => string, before = Infinity): boolean {
-    const dropped = agent.pictures.filter(({ message }) => { const at = agent.messages.indexOf(message); return at >= 0 && at < before; });
-    for (const { message, text } of dropped) {
-      const caption = (message.content as ContentPart[])[0]!.text;
-      message.content = `${caption} ${replacement(text)}`;
-    }
-    agent.pictures = agent.pictures.filter((picture) => !dropped.includes(picture));
+  /** Replace pictures and files in the conversation with words. Returns true if there were any. */
+  private dropMedia(agent: AgentRt, replacement: (entry: OpenMedia) => string, which: (entry: OpenMedia) => boolean): boolean {
+    const dropped = agent.media.filter(which);
+    for (const entry of dropped) entry.message.content = `${entry.caption} ${replacement(entry)}`;
+    agent.media = agent.media.filter((entry) => !dropped.includes(entry));
     if (dropped.length) this.forgetSigned(agent);
     return dropped.length > 0;
   }
@@ -1741,7 +1879,7 @@ export class RunController {
         trimmed = true;
       }
     }
-    if (this.dropPictures(agent, () => '(older picture removed to save context; look again if you need it)', cutoff)) trimmed = true;
+    if (this.dropMedia(agent, (entry) => `(older ${entry.kind === 'image' ? 'picture removed to save context; look' : 'file removed to save context; open it'} again if you need it)`, ({ message }) => { const at = agent.messages.indexOf(message); return at >= 0 && at < cutoff; })) trimmed = true;
     if (trimmed) this.forgetSigned(agent);
     return trimmed;
   }
@@ -1771,7 +1909,7 @@ export class RunController {
     agent.turnStarts = [1];
     this.forgetSigned(agent);
     agent.files.forgetAll();
-    agent.pictures = agent.pictures.filter(({ message }) => agent.messages.includes(message));
+    agent.media = agent.media.filter(({ message }) => agent.messages.includes(message));
   }
 
   // ---- persistence and views --------------------------------------------
@@ -1848,7 +1986,7 @@ function shuffled<T>(items: T[]): T[] {
 }
 
 function transcriptChars(messages: ChatMessage[]): number {
-  return messages.reduce((sum, message) => sum + (typeof message.content === 'string' ? message.content.length : message.content.reduce((chars, part) => chars + (part.type === 'image' ? IMAGE_TOKENS * 4 : part.text?.length ?? 0), 0)) + (message.toolCalls ? JSON.stringify(message.toolCalls).length : 0), 0);
+  return messages.reduce((sum, message) => sum + (typeof message.content === 'string' ? message.content.length : message.content.reduce((chars, part) => chars + partChars(part), 0)) + (message.toolCalls ? JSON.stringify(message.toolCalls).length : 0), 0);
 }
 
 function toPromptJsonMessage(message: ChatMessage): ChatMessage {
