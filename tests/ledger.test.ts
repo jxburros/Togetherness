@@ -118,7 +118,7 @@ describe('usage ledger', () => {
     providers.saveModel(conn, 'unpriced', {});
     expect(ledger.ratesFor(conn, 'unpriced')).toBeNull();
     expect(() => providers.update(conn, { capNoMore: 0 })).toThrow(/positive/);
-    expect(() => providers.update(conn, { capNoMore: 3, capStop: 2 })).toThrow(/at least/);
+    expect(() => providers.update(conn, { capNoMore: 3, capStop: 2 })).toThrow(/may not be lower/);
     expect(() => providers.update(conn, { capNoMore: 2, capStop: 2 })).not.toThrow();
   });
 });
@@ -223,6 +223,22 @@ describe('live estimate for hidden reasoning', () => {
     ledger.accepted(other);
     vi.advanceTimersByTime(30_000);
     expect(app().output).toBe(0);
+  });
+});
+
+describe('bringing a database up to date', () => {
+  it('does all of it or nothing', () => {
+    const file = path.join(tempDir('db'), 'app.sqlite');
+    const store = new Db(file);
+    const columns = () => store.all<{ name: string }>('PRAGMA table_info(runs)').map((column) => column.name);
+    // As an earlier build left it, with something in the way of a late step.
+    store.raw.exec('ALTER TABLE runs DROP COLUMN options; ALTER TABLE runs DROP COLUMN archived_at; PRAGMA user_version = 0; ALTER TABLE models RENAME COLUMN max_output_tokens TO other');
+    expect(() => new Db(file)).toThrow();
+    expect(columns()).not.toContain('options');
+    store.raw.exec('ALTER TABLE models RENAME COLUMN other TO max_output_tokens');
+    new Db(file).close();
+    expect(columns()).toEqual(expect.arrayContaining(['options', 'archived_at']));
+    store.close();
   });
 });
 

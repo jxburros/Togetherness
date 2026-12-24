@@ -18,8 +18,8 @@ interface Meta {
   browser: string | null;
 }
 
-const MAIN_LIMITS = ['maxCalls', 'maxMinutes'] as const;
-const OTHER_LIMITS = RUN_LIMIT_KEYS.filter((key) => key !== 'maxCalls' && key !== 'maxMinutes');
+const MAIN_LIMITS = ['maxCalls', 'maxMinutes', 'costSoft', 'costHard'] as const;
+const OTHER_LIMITS = RUN_LIMIT_KEYS.filter((key) => !(MAIN_LIMITS as readonly string[]).includes(key));
 
 export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarted: (id: string) => void }) {
   const host = useHost();
@@ -135,7 +135,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
 
         <h3>Limits</h3>
         <LimitFields keys={MAIN_LIMITS} values={limits} placeholders={placeholders} onChange={(next) => changeForm({ limits: next })} />
-        <p className="small muted">Reaching either pauses the run, so you can raise it and resume, or stop.</p>
+        <p className="small muted">Reaching any of these pauses the run, so you can raise it and resume, or stop. The cost limits are for this run alone, in the currency of its connections; each connection’s own caps still hold.</p>
 
         <details className="fold" {...fold('gets')}>
           <summary><strong>What agents get</strong> <span className="muted">{gets}</span></summary>

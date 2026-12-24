@@ -76,7 +76,7 @@ export function Providers() {
       <p className="muted">Each connection is one account or endpoint, with its own models, prices and spending caps.</p>
       {adding && meta.data ? <ConnectionForm meta={meta.data} onDone={(id) => { setAdding(false); if (id) setOpen(id); }} /> : null}
       {connections.error ? <p className="error">{connections.error}</p> : null}
-      {connections.data?.length === 0 && !adding ? <div className="empty">No connections yet. Add a managed provider or a local runtime to begin.</div> : null}
+      {connections.data?.length === 0 && !adding ? <div className="empty">No connections yet. Add a provider such as OpenAI or Anthropic, or one that runs on your own computer.</div> : null}
       {connections.data?.length ? (
         <div className="conns">
           {connections.data.map((connection) => (
@@ -157,10 +157,10 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
         <label className="wide">API key {existing?.hasKey ? <span className="muted">(a key is stored; leave empty to keep it)</span> : preset.needsKey ? '' : <span className="muted">(optional)</span>}
           <input type="password" autoComplete="off" value={apiKey} placeholder={`Stored on ${host} only. $NAME reads an environment variable.`} onChange={(event) => setApiKey(event.target.value)} />
         </label>
-        <label>No More Requests cap ($)
+        <label>Soft cap ($)
           <input type="number" min={0} step="0.01" value={capNoMore} onChange={(event) => setCapNoMore(event.target.value)} />
         </label>
-        <label>Stop Now cap ($)
+        <label>Hard cap ($)
           <input type="number" min={0} step="0.01" value={capStop} onChange={(event) => setCapStop(event.target.value)} />
         </label>
       </div>
@@ -170,8 +170,8 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
           {preset.needsBaseUrl ? null : baseField}
           <label>Type
             <select value={kind} onChange={(event) => setKind(event.target.value)}>
-              <option value="managed">Managed (billed)</option>
-              <option value="local">Local</option>
+              <option value="managed">Online (billed)</option>
+              <option value="local">On this computer</option>
             </select>
           </label>
           <label>Requests at once <span className="muted">(1 to 25)</span>
@@ -187,7 +187,7 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
         </div>
       </details>
       <p className="muted small">
-        At the first cap no new calls or retries are sent on this connection; calls already in flight finish. At the second, in-flight calls are also canceled.
+        For all runs together, until you reset the count. At the soft cap no new calls are sent on this connection, and calls under way finish. At the hard cap calls under way are canceled too.
         A provider may still bill work it had accepted, and live counts are estimates until the provider reports.
       </p>
       {action.error ? <p className="error">{action.error}</p> : null}
@@ -206,8 +206,8 @@ type Tab = 'models' | 'usage' | 'settings';
 function problemWith(connection: ConnectionView, needsKey: boolean): string | null {
   if (needsKey && !connection.hasKey) return 'No API key';
   if (connection.lastTest && !connection.lastTest.ok) return 'Last test failed';
-  if (connection.cap.stop) return 'Stop Now cap reached';
-  if (connection.cap.noMore) return 'No More Requests cap reached';
+  if (connection.cap.stop) return 'Hard cap reached';
+  if (connection.cap.noMore) return 'Soft cap reached';
   if (connection.models.length === 0) return 'No models added';
   const unpriced = connection.models.filter((model) => model.enabled && !model.runnable).length;
   return unpriced ? `${unpriced} model${unpriced === 1 ? ' needs' : 's need'} a price` : null;
@@ -269,12 +269,12 @@ function ConnectionBody({ connection, meta, label, noKey }: { connection: Connec
           <CapBar connection={connection} />
           {usage ? <UsageViews usage={usage} currency={connection.currency} /> : null}
           <div className="row">
-            <button className="btn" disabled={action.busy} onClick={() => { if (window.confirm('Archive the current tally and start a new one at zero? Both caps stay as they are.')) void action.run(() => api('POST', `/connections/${connection.id}/archive`)); }}>Archive &amp; Reset</button>
-            {connection.usage.archived.length ? <button className="btn link" onClick={() => setShowArchive(!showArchive)}>{showArchive ? 'Hide' : 'Show'} {connection.usage.archived.length} archived</button> : null}
+            <button className="btn" disabled={action.busy} onClick={() => { if (window.confirm('Start counting from zero? The count so far is kept in a list, and both caps stay as they are.')) void action.run(() => api('POST', `/connections/${connection.id}/archive`)); }}>Reset the count</button>
+            {connection.usage.archived.length ? <button className="btn link" onClick={() => setShowArchive(!showArchive)}>{showArchive ? 'Hide' : 'Show'} {connection.usage.archived.length} earlier</button> : null}
           </div>
           {showArchive ? (
             <div className="scroll"><table className="table small">
-              <thead><tr><th>Cycle</th><th>Requests</th><th>App tally</th><th>Provider-reported</th><th>Counted against caps</th></tr></thead>
+              <thead><tr><th>Period</th><th>Calls</th><th>Counted by the app</th><th>Reported by the provider</th><th>Counted against caps</th></tr></thead>
               <tbody>
                 {connection.usage.archived.map((cycle) => (
                   <tr key={cycle.cycleId}>
@@ -316,14 +316,14 @@ export function CapBar({ connection }: { connection: { cap: CapView; currency: s
   const state = stop ? 'stop' : noMore ? 'nomore' : 'fine';
   return (
     <div className="capbar-wrap">
-      <div className="capbar" role="img" aria-label={`Tally ${money(tally)} of caps ${money(capNoMore)} and ${money(capStop)}`}>
+      <div className="capbar" role="img" aria-label={`Spent ${money(tally)} of caps ${money(capNoMore)} and ${money(capStop)}`}>
         <div className={`fill ${state}`} style={{ width: `${Math.min(100, (tally / scale) * 100)}%` }} />
-        <div className="mark" style={{ left: `${(capNoMore / scale) * 100}%` }} title="No More Requests" />
-        <div className="mark stop" style={{ left: `${(capStop / scale) * 100}%` }} title="Stop Now" />
+        <div className="mark" style={{ left: `${(capNoMore / scale) * 100}%` }} title="Soft cap" />
+        <div className="mark stop" style={{ left: `${(capStop / scale) * 100}%` }} title="Hard cap" />
       </div>
       <div className="small">
-        <strong>{money(tally, connection.currency)}</strong> counted against caps · No More Requests at {money(capNoMore, connection.currency)} · Stop Now at {money(capStop, connection.currency)}
-        {stop ? <span className="chip stop"> Stop Now reached</span> : noMore ? <span className="chip nomore"> No More Requests reached</span> : null}
+        <strong>{money(tally, connection.currency)}</strong> spent · soft cap {money(capNoMore, connection.currency)} · hard cap {money(capStop, connection.currency)}
+        {stop ? <span className="chip stop"> Hard cap reached</span> : noMore ? <span className="chip nomore"> Soft cap reached</span> : null}
       </div>
     </div>
   );
@@ -333,18 +333,18 @@ export function UsageViews({ usage, currency }: { usage: CycleUsage; currency: s
   return (
     <div className="two">
       <div className="panel">
-        <div className="panel-title">App tally {usage.app.estimated ? <span className="chip est">estimated</span> : null}</div>
+        <div className="panel-title">Counted by the app {usage.app.estimated ? <span className="chip est">estimated</span> : null}</div>
         <div className="big">{money(usage.app.cost, currency)}</div>
-        <div className="small muted">{tokens(usage.app.input)} in · {tokens(usage.app.output)} out · {usage.requests} request{usage.requests === 1 ? '' : 's'}{usage.inFlight ? ` · ${usage.inFlight} in flight` : ''}</div>
-        <div className="small muted">Counted by this app: input at dispatch, output while streaming.</div>
+        <div className="small muted">{tokens(usage.app.input)} in · {tokens(usage.app.output)} out · {usage.requests} request{usage.requests === 1 ? '' : 's'}{usage.inFlight ? ` · ${usage.inFlight} under way` : ''}</div>
+        <div className="small muted">An estimate made while calls are under way.</div>
       </div>
       <div className="panel">
-        <div className="panel-title">Provider-reported usage</div>
+        <div className="panel-title">Reported by the provider</div>
         <div className="big">{money(usage.provider.cost, currency)}</div>
         <div className="small muted">
           {tokens(usage.provider.input)} in ({tokens(usage.provider.cached)} cached) · {tokens(usage.provider.output)} out · {usage.provider.requestsReported} of {usage.requests} request{usage.requests === 1 ? '' : 's'} reported
         </div>
-        <div className="small muted">From usage returned with each response. {usage.provider.requestsPending ? `${usage.provider.requestsPending} not reported yet; those count at the app tally.` : ''}</div>
+        <div className="small muted">What came back with each answer. This is what counts once it is there. {usage.provider.requestsPending ? `${usage.provider.requestsPending} not reported yet; those count as the app estimated them.` : ''}</div>
       </div>
     </div>
   );

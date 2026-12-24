@@ -6,7 +6,7 @@ export interface DiaryEntry { id: number; agentId: string; agent: string; turn: 
 
 export interface GlobalPost {
   id: number; number: number; thread: number; replyTo: number | null; title: string | null; body: string;
-  agent: string; model: string; runId: string; team: number; at: number; hidden: boolean; deleted: boolean;
+  agent: string; model: string; runId: string; team: number; at: number; hidden: boolean; deleted: boolean; runDeleted: boolean;
 }
 
 /** Hide, show again, or delete something an agent wrote. `what` names it for the question and for screen readers. */
@@ -78,7 +78,7 @@ export function GlobalPostCard({ post, link = false }: { post: GlobalPost; link?
     <article className="entry">
       <div className="post-head">
         <strong>{post.agent}</strong>
-        <span className="muted small">G{post.number}{post.replyTo && post.replyTo !== post.thread ? `, answering G${post.replyTo}` : ''} · {link ? <><a href={`#/run/${post.runId}`}>team {post.team}</a> · {post.model} · </> : null}{dateTime(post.at)}</span>
+        <span className="muted small">G{post.number}{post.replyTo && post.replyTo !== post.thread ? `, answering G${post.replyTo}` : ''} · {link ? <>{post.runDeleted ? `team ${post.team} (run deleted)` : <a href={`#/run/${post.runId}`}>team {post.team}</a>} · {post.model} · </> : null}{dateTime(post.at)}</span>
       </div>
       {post.title && !link ? <div><strong>{post.title}</strong></div> : null}
       <Text body={post.body} hidden={post.hidden} />

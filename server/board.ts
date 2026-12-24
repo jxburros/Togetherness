@@ -539,6 +539,23 @@ export class Board {
     return !!this.db.get(`SELECT 1 AS present FROM notifications WHERE run_id = ? AND agent_id = ? AND delivered_at IS NULL ${skip} LIMIT 1`, this.runId, agentId);
   }
 
+  /** The ids of those who still have to respond to the post with this number. Null when it is not a post by this person that asks for responses. */
+  waitingOn(postNumber: number, authorId: string): string[] | null {
+    const row = this.row(postNumber);
+    const ask = row?.author_id === authorId ? parseJson<Ask | null>(row.ask, null) : null;
+    if (!row || !ask) return null;
+    const responded = new Set(this.responsesTo(row.id).map((response) => response.author_id));
+    return ask.of.filter((id) => !responded.has(id));
+  }
+
+  /** Something undelivered from the user or the runner, which reaches an agent whatever it is waiting for. */
+  hasUrgent(agentId: string): boolean {
+    return !!this.db.get(
+      "SELECT 1 AS present FROM notifications n JOIN posts p ON p.id = n.post_id WHERE n.run_id = ? AND n.agent_id = ? AND n.delivered_at IS NULL AND n.response_id IS NULL AND n.reason != 'broadcast' AND (p.author_id = ? OR p.kind = 'system') LIMIT 1",
+      this.runId, agentId, USER_ID,
+    );
+  }
+
   /** When the oldest unaddressed post this agent has not yet been shown was posted, or null if there is none. */
   oldestUnaddressed(agentId: string): number | null {
     const row = this.db.get<{ at: number | null }>(

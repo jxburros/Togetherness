@@ -20,10 +20,10 @@ import { changedLines, FileAwareness, type FileNews } from './awareness.js';
 import { RETRY_BASE_MS, type ProviderGate } from './gate.js';
 import type { Conversation } from './cards.js';
 import { recap } from './recap.js';
-import { mergeLimits, type Limits } from './limits.js';
+import { mergeLimits, RULES, type Limits } from './limits.js';
 import { MAX_BOARD_CHARS, newest, Reader } from './reading.js';
 import { briefing, hasBoardNews, midTurnUpdate, NO_BOARD_NEWS, systemPrompt, type BoardNews, type OpeningView, type ReviewRequest } from './prompt.js';
-import { toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
+import { HOLD_MINUTES, MAX_HOLD_MINUTES, MIN_HOLD_MINUTES, toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
 import { Space } from '../space.js';
@@ -36,7 +36,7 @@ import { formatPrivate, privateMessagesOf, sendPrivately, type PrivateMessage } 
 export type { Limits };
 
 export type RunStatus = 'running' | 'paused' | 'ended';
-export type PauseReason = 'user' | 'limit_calls' | 'limit_time' | 'blocked' | 'question';
+export type PauseReason = 'user' | 'limit_calls' | 'limit_time' | 'limit_cost' | 'blocked' | 'question';
 export type Outcome = 'handoff' | 'idle' | 'stopped' | 'limit' | 'blocked' | 'interrupted';
 
 export interface AgentSeed {
@@ -95,12 +95,16 @@ interface Turn {
   /** A handoff proposal was sent back once so the agent could read new messages first. */
   held: boolean;
   fenced: boolean;
+  /** Its call was canceled at the hard cost limit. That is no fault of the agent or its provider. */
+  cutForCost: boolean;
   reviewing: number | null;
   /** An approval was sent back because a file had changed; that is not a failure to review. */
   approvalReturned: boolean;
   steps: number;
   nudges: number;
   finished: { action: string; note?: string } | null;
+  /** What a turn that ended with "wait" asked to sleep through. */
+  holdFor: AgentRt['hold'];
 }
 
 /** Whether an agent's provider lets it work: `posted` when the board already says it cannot. */
@@ -174,6 +178,12 @@ interface AgentRt extends AgentSeed {
   gone: number[];
   /** Private messages that it has not been shown. */
   privately: PrivateMessage[];
+  /** It asked to sleep until everyone has responded to this post, or until this much active run time has gone. */
+  hold: { postId: number; until: number } | null;
+  /** The post it was last woken from waiting for because nothing else was going on. Once is enough until a teammate has done something, or a run could never go idle. */
+  idledOn: number | null;
+  /** Its next turn is only because of that, so it is no news to others who wait. */
+  idleWake: boolean;
   /** Problems with a handoff's pages it has been told about once. If it proposes the same again, it means to. */
   toldOf: Set<string>;
 }
@@ -237,6 +247,8 @@ class Halt extends Error {
 
 const MARK_WORDS: Record<string, string> = { responding: 'is responding to', on_it: 'is on it:', done: 'is done with', none: 'took the mark off' };
 
+const INTERRUPTED = 'Your previous turn was interrupted before it finished. Check the board and the files before continuing; an action you intended may not have happened.';
+
 const TRIM_OVER_CHARS = 1200;
 /** Most of the board that is given again to an agent whose conversation had to be cut. */
 const MAX_AGAIN_CHARS = 8000;
@@ -296,7 +308,7 @@ const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) =
  *
  * Each agent's turn runs as its own task. Before every model request the turn
  * asks for a slot; slots are granted only while the run is running, the run's
- * limits have room, the agent's provider is under its No More Requests cap,
+ * limits have room, the agent's provider is under its soft cap,
  * and the connection has a free in-flight place. That single gate is what
  * Pause, the limits, and the provider caps act on.
  */
@@ -328,6 +340,7 @@ export class RunController {
   private openingPosts = new Set<number>();
   /** Agents get alerts for new posts and open them themselves, instead of being handed every post. */
   private alerts: boolean;
+  private asked = 0;
   private callsUsed = 0;
   private accumulatedMs = 0;
   private resumedAt = Date.now();
@@ -424,6 +437,9 @@ export class RunController {
         context: [],
         gone: [],
         privately: [],
+        hold: null,
+        idledOn: null,
+        idleWake: false,
         toldOf: new Set(),
       };
     });
@@ -482,7 +498,7 @@ export class RunController {
       if (this.status === 'ended') return;
       const agent = this.agents.find((candidate) => candidate.id === agentId);
       // An agent that is mid-turn keeps the message in its inbox; it is shown after its next tool calls.
-      if (agent && !agent.inTurn && agent.blocked?.kind !== 'absent') agent.wantsTurn = true;
+      if (agent && !agent.inTurn && agent.blocked?.kind !== 'absent' && !this.held(agent)) agent.wantsTurn = true;
       this.schedulePump();
     });
   }
@@ -509,7 +525,20 @@ export class RunController {
     return this.accumulatedMs + (this.status === 'running' ? Date.now() - this.resumedAt : 0);
   }
 
+  /** How many posts wait for the user's answer. */
+  asksUser(): number {
+    return this.board.owedBy(USER_ID).length;
+  }
+
+  /** Lists of runs say which ones need the user. */
+  private noteAsks(): void {
+    const asks = this.asksUser();
+    if (asks !== this.asked) this.hub.emit('runs');
+    this.asked = asks;
+  }
+
   private tick(): void {
+    this.noteAsks();
     if (this.status !== 'running') return;
     this.persistRun();
     if (this.activeMs() >= this.limits.maxMinutes * 60_000) {
@@ -517,7 +546,8 @@ export class RunController {
       return;
     }
     this.postHolds();
-    if (this.deliverDigests(false) || this.opening) this.schedulePump();
+    const released = this.releaseHolds(false);
+    if (this.deliverDigests(false) || released || this.opening) this.schedulePump();
     this.hub.emit(`run:${this.id}`);
   }
 
@@ -540,7 +570,7 @@ export class RunController {
     if (this.opening) return false;
     const due: string[] = [];
     for (const agent of this.agents) {
-      if (agent.inTurn || agent.wantsTurn || agent.blocked) continue;
+      if (agent.inTurn || agent.wantsTurn || agent.blocked || (!now && this.held(agent))) continue;
       const oldest = this.board.oldestUnaddressed(agent.id);
       if (oldest === null) continue;
       if (!now && Date.now() - oldest < this.limits.digestSeconds * 1000) continue;
@@ -548,6 +578,28 @@ export class RunController {
       due.push(agent.name);
     }
     if (due.length) this.log(null, 'run', `Unaddressed posts handed to ${due.join(', ')}.`);
+    return due.length > 0;
+  }
+
+  /** Whether this agent asked to be left asleep and what it waits for has not happened. The user and the runner reach it all the same. */
+  private held(agent: AgentRt): boolean {
+    if (!agent.hold || this.activeMs() >= agent.hold.until || this.board.hasUrgent(agent.id)) return false;
+    return !!this.board.waitingOn(agent.hold.postId, agent.id)?.length;
+  }
+
+  /** Give a turn to agents whose wait is over, or to all that wait (`now`) when nobody is left who could end it. */
+  private releaseHolds(now: boolean): boolean {
+    const due = this.agents.filter((agent) => agent.hold && !agent.inTurn && !agent.wantsTurn && !agent.blocked
+      && (!this.held(agent) || (now && (agent.idledOn !== agent.hold.postId || this.hasMail(agent)))));
+    for (const agent of due) {
+      const missing = this.board.waitingOn(agent.hold!.postId, agent.id) ?? [];
+      if (missing.length) agent.note = `You were waiting for responses to #${agent.hold!.postId}. Still missing: ${[...this.agents.filter((other) => missing.includes(other.id)).map((other) => other.name), ...(missing.includes(USER_ID) ? ['Jeffrey'] : [])].join(', ')}. ${now ? 'Nobody else has anything to do.' : 'The time you gave is over.'}`;
+      if (now) {
+        agent.idledOn = agent.hold!.postId;
+        agent.idleWake = true;
+      }
+      agent.wantsTurn = true;
+    }
     return due.length > 0;
   }
 
@@ -564,8 +616,9 @@ export class RunController {
     this.applyLimits();
     const { maxCalls, maxMinutes, turnSteps, ...options } = next;
     this.db.run('UPDATE runs SET max_calls = ?, max_minutes = ?, turn_steps = ?, options = ? WHERE id = ?', maxCalls, maxMinutes, turnSteps, JSON.stringify(options), this.id);
-    const changed = (Object.keys(next) as Array<keyof Limits>).filter((key) => next[key] !== before[key]).map((key) => `${key} ${before[key]} to ${next[key]}`);
+    const changed = (Object.keys(next) as Array<keyof Limits>).filter((key) => next[key] !== before[key]).map((key) => { const say = (value: number) => (key.startsWith('cost') && !value ? 'none' : String(value)); return `${RULES[key].label.toLowerCase()} from ${say(before[key])} to ${say(next[key])}`; });
     if (changed.length) this.log(null, 'run', `Limits changed: ${changed.join(', ')}.`);
+    this.enforceHardCost();
     this.schedulePump();
   }
 
@@ -578,9 +631,10 @@ export class RunController {
     this.status = 'paused';
     this.pauseReason = reason;
     const text: Record<PauseReason, string> = {
-      user: 'Paused. New model calls are held; calls already in flight will finish.',
+      user: 'Paused. No new model calls are sent; calls under way will finish.',
       limit_calls: `Paused at the model-call limit (${this.callsUsed} of ${this.limits.maxCalls}). Raise the limit and resume, or stop the run.`,
       limit_time: `Paused at the time limit (${this.limits.maxMinutes} minutes). Raise the limit and resume, or stop the run.`,
+      limit_cost: `Paused at ${this.costWords()}. Raise the limit and resume, or stop the run.`,
       blocked: `Paused: no agent can make progress. ${this.blockedSummary()}`,
       question: `Paused: the team is waiting for your answer to ${this.openQuestions().map((post) => `#${post.id}`).join(', ')}. Answer on the board, or resume to let them decide.`,
     };
@@ -596,6 +650,7 @@ export class RunController {
     if (this.callsUsed >= this.limits.maxCalls && this.pauseReason === 'limit_calls') {
       throw new InputError(`All ${this.limits.maxCalls} model calls are used. Raise the call limit before resuming.`);
     }
+    if (this.pauseReason === 'limit_cost' && this.costReached()) throw new InputError(`The run is at ${this.costWords()}. Raise the cost limit before resuming.`);
     if (this.accumulatedMs >= this.limits.maxMinutes * 60_000) throw new InputError('The time limit is used up. Raise it before resuming.');
     if (this.pauseReason === 'question' && !answered) {
       for (const post of this.openQuestions()) {
@@ -629,13 +684,13 @@ export class RunController {
   /** Global Stop Now. */
   stop(): void {
     if (this.status === 'ended') return;
-    if (this.status === 'paused' && (this.pauseReason === 'limit_calls' || this.pauseReason === 'limit_time')) {
-      const which = this.pauseReason === 'limit_calls' ? `the model-call limit (${this.callsUsed} of ${this.limits.maxCalls})` : `the time limit (${this.limits.maxMinutes} minutes)`;
+    if (this.status === 'paused' && (this.pauseReason === 'limit_calls' || this.pauseReason === 'limit_time' || this.pauseReason === 'limit_cost')) {
+      const which = this.pauseReason === 'limit_calls' ? `the model-call limit (${this.callsUsed} of ${this.limits.maxCalls})` : this.pauseReason === 'limit_cost' ? this.costWords() : `the time limit (${this.limits.maxMinutes} minutes)`;
       this.finish('limit', `The run reached ${which} and was ended there.`);
     } else if (this.status === 'paused' && this.pauseReason === 'blocked') {
       this.finish('blocked', `No agent could make progress. ${this.blockedSummary()}`);
     } else {
-      this.finish('stopped', 'Stopped by Jeffrey. Queued work was canceled and in-flight calls were aborted; anything they tried to do afterwards was rejected.');
+      this.finish('stopped', 'Stopped by Jeffrey. Calls under way were canceled, and nothing they still tried to do was let through.');
     }
   }
 
@@ -659,7 +714,7 @@ export class RunController {
     this.stopSignal.abort();
     for (const entry of this.inflight.values()) entry.controller.abort();
     for (const waiter of this.waiters.splice(0)) waiter.reject(new Halt('ended'));
-    this.log(null, 'run', `Run ended: ${outcome}. ${reason}`);
+    this.log(null, 'run', `Run ended. ${reason}`);
     this.db.run('UPDATE runs SET status = ?, pause_reason = NULL, outcome = ?, reason = ?, ended_at = ?, active_ms = ?, calls_used = ? WHERE id = ?',
       'ended', outcome, reason, Date.now(), Math.round(this.accumulatedMs), this.callsUsed, this.id);
     this.hub.emit(`run:${this.id}`);
@@ -719,12 +774,43 @@ export class RunController {
     if (!this.leadership?.removeByUser()) throw new InputError('The team has no leader.');
   }
 
+  // ---- cost limits -----------------------------------------------------
+
+  /** Each currency is held against the limit by itself; they are never added up. */
+  private costOver(limit: number): boolean {
+    return limit > 0 && this.ledger.spentOn(this.id).some((spent) => spent.cost >= limit);
+  }
+
+  /** No new call may be sent. */
+  private costReached(): boolean {
+    return this.costOver(this.limits.costSoft) || this.costOver(this.limits.costHard);
+  }
+
+  private costWords(): string {
+    const hard = this.costOver(this.limits.costHard);
+    const spent = this.ledger.spentOn(this.id).map(({ cost, currency }) => `${cost.toFixed(cost < 1 ? 4 : 2)} ${currency}`).join(' and ');
+    return `the ${hard ? 'hard' : 'soft'} cost limit (${spent} spent, limit ${hard ? this.limits.costHard : this.limits.costSoft})`;
+  }
+
+  /** Past the hard limit nothing more is paid for: calls in flight are canceled, and their agents go on once the limit is raised. */
+  private enforceHardCost(): void {
+    const open = [...this.inflight.values()].filter((entry) => !entry.turn.fenced);
+    if (!open.length || !this.costOver(this.limits.costHard)) return;
+    this.log(null, 'provider', `Reached ${this.costWords()}. ${open.length === 1 ? 'The call' : `The ${open.length} calls`} under way ${open.length === 1 ? 'was' : 'were'} canceled.`);
+    for (const entry of open) {
+      entry.turn.fenced = true;
+      entry.turn.cutForCost = true;
+      entry.controller.abort();
+    }
+  }
+
   // ---- provider caps ---------------------------------------------------
 
   private onUsage(connectionId: string): void {
     if (this.status === 'ended') return;
+    this.enforceHardCost();
     const cap = this.ledger.capState(connectionId);
-    if (cap.stop) this.cancelConnection(connectionId, `Provider Stop Now: ${this.connectionName(connectionId)} reached its stop cap.`);
+    if (cap.stop) this.cancelConnection(connectionId, `${this.connectionName(connectionId)} reached its hard cap.`);
     if (!cap.noMore) {
       // A cap was raised or the tally was reset: agents held back by it are eligible again.
       for (const agent of this.agents) {
@@ -761,7 +847,7 @@ export class RunController {
   /** A run that paused only because nobody could work goes on by itself once somebody can, or may find out. */
   private revive(): void {
     if (this.status !== 'paused' || this.pauseReason !== 'blocked') return;
-    if (this.callsUsed >= this.limits.maxCalls || this.accumulatedMs >= this.limits.maxMinutes * 60_000) return;
+    if (this.costReached() || this.callsUsed >= this.limits.maxCalls || this.accumulatedMs >= this.limits.maxMinutes * 60_000) return;
     const next = this.agents.find((agent) => agent.wantsTurn && !this.blockFor(agent)) ?? this.agents.find((agent) => agent.wantsTurn && this.tryAgain(agent));
     if (next) this.carryOn(this.gate.retryAt(next.connectionId) === null ? `${next.name} can work again, so the run carries on.` : `Trying ${next.connectionName} again.`);
   }
@@ -839,7 +925,7 @@ export class RunController {
       entry.controller.abort();
       any = true;
     }
-    if (any) this.log(null, 'provider', `${why} Its in-flight requests were canceled.`);
+    if (any) this.log(null, 'provider', `${why} Its calls under way were canceled.`);
   }
 
   private connectionName(connectionId: string): string {
@@ -855,7 +941,7 @@ export class RunController {
       return { kind: 'rate', detail: `${agent.model} on ${row.name} has no rate set, so it cannot run against the dollar caps.` };
     }
     const cap = this.ledger.capState(agent.connectionId);
-    if (cap.noMore) return { kind: 'cap', detail: `${row.name} is at its No More Requests cap (${cap.tally.toFixed(4)} of ${cap.capNoMore.toFixed(2)} ${row.currency}).` };
+    if (cap.noMore) return { kind: 'cap', detail: `${row.name} is at its soft cap (${cap.tally.toFixed(4)} of ${cap.capNoMore.toFixed(2)} ${row.currency}).` };
     const down = this.gate.down(agent.connectionId, agent);
     return down ? { kind: 'unavailable', detail: down } : null;
   }
@@ -1077,6 +1163,10 @@ export class RunController {
     this.advanceOpening();
     const queue = [...this.waiters].sort((a, b) => this.priority(a.agent) - this.priority(b.agent) || a.seq - b.seq);
     for (const waiter of queue) {
+      if (this.costReached()) {
+        this.pause('limit_cost');
+        return;
+      }
       if (this.callsUsed >= this.limits.maxCalls) {
         this.pause('limit_calls');
         return;
@@ -1107,6 +1197,10 @@ export class RunController {
         this.announceDown(agent, block);
         continue;
       }
+      if (this.costReached()) {
+        this.pause('limit_cost');
+        return;
+      }
       if (this.callsUsed >= this.limits.maxCalls) {
         this.pause('limit_calls');
         return;
@@ -1136,8 +1230,9 @@ export class RunController {
         return;
       }
     }
-    // Posts nobody has read are pending messages: hand them over rather than going idle.
-    if (this.deliverDigests(true)) {
+    // Posts nobody has read are pending messages: hand them over rather than going idle. So is what an agent slept through.
+    const released = this.releaseHolds(true);
+    if (this.deliverDigests(true) || released) {
       this.schedulePump();
       return;
     }
@@ -1159,7 +1254,7 @@ export class RunController {
       this.finish('handoff', `The team was brought back and changed no files, so handoff #${handoff} stands.`);
       return;
     }
-    this.finish('idle', 'Every agent was waiting and there were no pending messages, calls or actions.');
+    this.finish('idle', 'Every agent was waiting, and there was nothing left to answer or do.');
   }
 
   private requestSlot(agent: AgentRt, turn: Turn): Promise<void> {
@@ -1366,7 +1461,7 @@ export class RunController {
   // ---- turns -----------------------------------------------------------
 
   private startTurn(agent: AgentRt): void {
-    const turn: Turn = { startedAt: Date.now(), briefed: false, held: false, fenced: false, reviewing: null, approvalReturned: false, steps: 0, nudges: 0, finished: null };
+    const turn: Turn = { startedAt: Date.now(), briefed: false, held: false, fenced: false, cutForCost: false, reviewing: null, approvalReturned: false, steps: 0, nudges: 0, finished: null, holdFor: null };
     agent.inTurn = true;
     agent.wantsTurn = false;
     agent.turn = turn;
@@ -1400,6 +1495,9 @@ export class RunController {
 
   private async runTurn(agent: AgentRt, turn: Turn): Promise<void> {
     this.compact(agent);
+    agent.hold = null;
+    if (!agent.idleWake) for (const other of this.agents) if (other !== agent) other.idledOn = null;
+    agent.idleWake = false;
     agent.turns += 1;
     this.space?.turn(this.agents.reduce((sum, other) => sum + other.turns, 0));
     try {
@@ -1407,12 +1505,18 @@ export class RunController {
     } catch (error) {
       if (!(error instanceof Halt)) throw error;
       if (error.kind === 'ended') return;
+      if (turn.cutForCost && !error.block) {
+        agent.wantsTurn = true;
+        if (turn.briefed) agent.note = INTERRUPTED;
+        this.setState(agent, 'ready', 'Its call was canceled at the cost limit.');
+        return;
+      }
       const block = error.block ?? this.blockFor(agent) ?? { kind: 'cap' as const, detail: 'The provider canceled this agent\'s request.' };
       agent.blocked = block;
       // An agent whose context no longer fits cannot be helped by waiting; the rest of the team carries on without it.
       agent.wantsTurn = block.kind !== 'context';
       // A turn that never sent anything has not been interrupted, and what it would have been told is still to come.
-      if (turn.briefed) agent.note = 'Your previous turn was interrupted before it finished. Check the board and the files before continuing; an action you intended may not have happened.';
+      if (turn.briefed) agent.note = INTERRUPTED;
       this.setState(agent, 'blocked', block.detail);
       this.log(agent, 'provider', `${agent.name} cannot continue: ${block.detail}`);
       this.announceDown(agent, block);
@@ -1574,7 +1678,8 @@ export class RunController {
       this.setState(agent, 'ready', finished.note ?? null);
     } else {
       // Messages that arrived during the turn are pending work: the agent goes again rather than idling.
-      agent.wantsTurn = agent.note !== null || this.hasMail(agent) || agent.reviewDuty !== null;
+      agent.hold = turn.holdFor;
+      agent.wantsTurn = agent.note !== null || agent.reviewDuty !== null || (agent.hold ? !this.held(agent) : this.hasMail(agent));
       this.setState(agent, agent.wantsTurn ? 'ready' : 'waiting', finished.note ?? null);
     }
     this.log(agent, 'turn', `${agent.name} ended turn ${agent.turns}: ${finished.action}${finished.note ? ` (${finished.note})` : ''}.`);
@@ -1945,7 +2050,7 @@ export class RunController {
           const to = this.agents.filter((other) => message.to.includes(other.name));
           for (const other of to) {
             other.privately.push(message);
-            if (!other.inTurn && other.blocked?.kind !== 'absent') other.wantsTurn = true;
+            if (!other.inTurn && other.blocked?.kind !== 'absent' && !this.held(other)) other.wantsTurn = true;
           }
           this.schedulePump();
           const unavailable = to.filter((other) => other.blocked || this.blockFor(other)).map((other) => other.name);
@@ -2297,6 +2402,18 @@ export class RunController {
       return { ok: false, error: `You are reviewing handoff #${turn.reviewing}. End this turn with approve_handoff or object_to_handoff.` };
     }
     if (action === 'continue' || action === 'wait') {
+      if (action === 'wait' && args.until_answered !== undefined) {
+        const postId = Number(args.until_answered);
+        const missing = this.board.waitingOn(postId, agent.id);
+        if (!missing) return { ok: false, error: `#${postId} is not a post of yours that asks for responses. Give the number of one that does, or leave out until_answered.` };
+        if (!missing.length) {
+          // Nothing to sleep through. Holding on to it would wake the agent again at once, for ever.
+          turn.finished = { action, note };
+          return { ok: true, note: `Everyone has already responded to #${postId}, so this is an ordinary wait.` };
+        }
+        const minutes = Math.min(MAX_HOLD_MINUTES, Math.max(MIN_HOLD_MINUTES, Number(args.minutes ?? HOLD_MINUTES)));
+        turn.holdFor = { postId, until: this.activeMs() + minutes * 60_000 };
+      }
       turn.finished = { action, note };
       return { ok: true };
     }

@@ -103,7 +103,7 @@ export class Folders {
 
   state() {
     const home = this.home();
-    const runs = this.db.all<{ folder: string; started_at: number }>('SELECT folder, started_at FROM runs');
+    const runs = this.db.all<{ folder: string; started_at: number }>('SELECT folder, started_at FROM runs WHERE deleted_at IS NULL');
     return {
       home: home ? { path: home, exists: isDirectory(home) } : null,
       folders: this.rows().map((folder) => {
@@ -171,7 +171,7 @@ export class Folders {
     }
     try {
       this.db.tx(() => {
-        for (const other of this.db.all<{ id: string; folder: string }>('SELECT id, folder FROM runs')) {
+        for (const other of this.db.all<{ id: string; folder: string }>('SELECT id, folder FROM runs WHERE deleted_at IS NULL')) {
           if (isInside(folder, other.folder)) this.db.run('UPDATE runs SET folder = ? WHERE id = ?', path.join(target, path.relative(folder, other.folder)), other.id);
         }
         for (const other of this.rows()) {
@@ -254,7 +254,7 @@ export class Folders {
     if (!run.own) return 'Only a folder the app made for a run can be cleared.';
     const designated = this.rows().find((folder) => isInside(run.folder, folder.path) || isInside(folder.path, run.folder));
     if (designated) return `The designated folder "${designated.name}" is there.`;
-    const other = this.db.all<{ id: string; number: number; folder: string; cleared_at: number | null }>('SELECT id, number, folder, cleared_at FROM runs WHERE id != ?', run.id)
+    const other = this.db.all<{ id: string; number: number; folder: string; cleared_at: number | null }>('SELECT id, number, folder, cleared_at FROM runs WHERE id != ? AND deleted_at IS NULL', run.id)
       .find((candidate) => !candidate.cleared_at && isInside(run.folder, candidate.folder));
     if (other) return `Run ${other.number} worked in it too.`;
     const home = this.home();

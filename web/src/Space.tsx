@@ -108,9 +108,12 @@ function ObjectView({ object, agents, since, onView }: { object: SpaceObject; ag
   );
 }
 
+const FEW_EVENTS = 40;
+
 /** The team's shared workspace: which blocks are in use, what has been made of them, and everything that happened. */
 export function SpacePanel({ space, agents, live, onView }: { space: SpaceState; agents: Member[]; live: boolean; onView: (ref: FileRef) => void }) {
   const [since] = useState(() => Date.now());
+  const [all, setAll] = useState(false);
   const [only, setOnly] = useState<Block | null>(null);
   // What a timer changed is said where it went off.
   const events = space.events.filter((event) => event.agent !== null || event.verb !== 'changed').filter((event) => only === null || event.blocks.includes(only)).reverse();
@@ -138,12 +141,13 @@ export function SpacePanel({ space, agents, live, onView }: { space: SpaceState;
             <h2>What happened</h2>
             {only ? <p className="small">Only {BLOCKS.find(([block]) => block === only)![1].toLowerCase()}. <button className="btn link small flush" onClick={() => setOnly(null)}>Show everything</button></p> : null}
             {events.length === 0 ? <p className="muted small">Nothing yet.</p> : null}
-            <ol className="space-events">{events.map((event) => (
+            <ol className="space-events">{(all ? events : events.slice(0, FEW_EVENTS)).map((event) => (
               <li key={event.id} className={`${event.verb === 'held' ? 'held' : ''} ${event.at > since ? 'fresh' : ''}`}>
                 <div className="small muted">{timeOfDay(event.at)}</div>
                 {event.agent ? <><Face name={event.agent} agents={agents} size={18} /> {event.text}</> : event.text.charAt(0).toUpperCase() + event.text.slice(1)}
               </li>
             ))}</ol>
+            {events.length > FEW_EVENTS ? <button className="btn link small flush" onClick={() => setAll(!all)}>{all ? 'Show recent' : `Show all ${events.length}`}</button> : null}
           </div>
         </aside>
       </div>

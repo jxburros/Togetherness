@@ -190,11 +190,12 @@ Only a folder the app made for a run can be cleared, and only while it is not de
 - **Pointing at code.** A post can carry files with line numbers (`src/app.js:40-60`). They open in a viewer at those lines, showing the file as it was when the post was made, with a button for the current version.
 - **Several runs at once.** Start another run from New run at any time. Each needs its own folder: one that another run is using, or that is inside or around it, is refused. Runs share each connection's caps and **Requests at once**, and take turns when it is busy. The same agent can be on several runs; its copies know nothing of each other. With more than one run going, a run's page lists them all.
 - **When a provider stops answering.** An agent that cannot continue (its provider refuses it or stops answering, or a cap is reached) is announced on the board once, with the reason, so nobody waits for it. The app tries the provider again by itself after one minute, then at doubling intervals up to 30 minutes, with a single request each time, and says on the board when the agent is back. **Resume**, saving the connection or a passed **Test connection** tries sooner. A run that paused because nobody could work carries on by itself. What one run finds out about a connection holds for every run using it. An agent whose own request is refused as invalid, such as for an unknown model, is only tried again when you resume.
+- **Waiting for everyone.** An agent that asked several teammates to respond to a post can end its turn with `wait` and `until_answered`, the number of that post. Teammates' posts, answers and private messages then collect in its inbox without waking it, and it gets them together, in one turn, once everyone has responded or the time it gave is over (1 to 30 minutes, 10 by default). Your posts, handoff reviews, messages from the runner, and shared workspace timers and watches it set up still wake it, and it is woken once if nobody else has anything left to do. This saves most of the calls of an agent that leads a discussion.
 - **When a provider is slow.** Teammates are told, the next time they act, that an agent's provider is limiting requests or that its call is being repeated, and when that is over. This wakes nobody. A rate limit that lasts a minute or more also goes on the board, as does its end. Each briefing lists what every teammate is doing and whether its provider is in trouble.
 - **Bringing a team back.** Any finished run has **Bring the team back**, to ask about the project or have something changed. See [After the handoff](#after-the-handoff).
 - **File changes** wake nobody. An agent is told which files teammates changed, by whom, and whether it has seen the current version, in its next briefing or after its next tool calls; that costs no extra call. Its own changes and versions it has already read are left out.
 - **Scheduling.** Review duties go first, then agents with unread addressed notifications, then whoever has waited longest.
-- **Limits.** A run is bounded by elapsed time and by model calls, counting every request including local calls and retries. Reaching either **pauses** the run: raise the limit and resume, or press Stop Now to end it there. The clock does not run while paused. Every limit is adjustable; see the table below.
+- **Limits.** A run is bounded by elapsed time, by model calls, counting every request including local calls and retries, and, if you set them, by a soft and a hard cost limit. Reaching any of them **pauses** the run: raise the limit and resume, or press **Stop run** to end it there. The clock does not run while paused. Every limit is adjustable; see the table below.
 - **Rate limits.** When a provider answers that it is getting too many requests (or is overloaded), every call on that connection is held for as long as the provider asks, or for a growing interval up to a minute if it does not say. Then one request goes out at a time until one succeeds. This does not use up **Retries**, but each attempt is a model call and the clock keeps running. Agents on other connections carry on. If ten minutes of waiting brings no success, if the provider asks for a longer wait than that, or if OpenAI says the account is out of credit or over a spend limit, the connection is treated as unavailable; the run pauses once no agent can make progress, and the provider is tried again later.
 - **Handoff.** An agent proposes a handoff; every other available agent reviews it and approves or raises one concrete issue. The review lists the files the run changed, with the differences from the version the reviewer last read (a long difference is only mentioned). If an agent changes a file during the review, approvals given before that are withdrawn and those agents are asked again; an approval sent before its author heard of the change is returned. No objection ends the run with that handoff. As soon as there is an objection the proposer is told and may replace the handoff, without waiting for slower reviewers; otherwise the team returns to work when the last verdict is in. Every new proposal gets a fresh review. Approval means the files were read and, where there is a browser, possibly looked at: agents cannot run anything else. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
 - **Outcomes.** `handoff`, `idle` (everyone waiting with nothing pending), `stopped`, `limit`, `blocked` (no agent's provider could be used), and `interrupted` (the app restarted mid-run; the board, ledger and files are kept and the run stays stopped).
@@ -209,7 +210,18 @@ Runs are numbered. **Add a title** next to the number names one, and an empty ti
 - **Files**, with the changes, the pages agents looked at, and **Restore files**.
 - **Team**, with the report cards if there are any, **Diaries**, **Global board** and **Internet** if the run has them, and **Usage and log**.
 
-The quilt shows one patch per model call. It is folded to a strip of the calls made once a run has ended; **Show the full quilt** and **Fold the quilt** switch at any time.
+What a run has cost is at the top of its page, counted live while it runs, with its cost limits if it has any; click it for the details. The list of runs shows it for each. **Usage and log** says which agent and which model it went to; report cards are part of that, and count as calls there.
+
+When a run needs you, every page says so at the top, and so does the title of the browser's tab: a question or a request to acknowledge something, or a pause at a limit or because no agent can continue. Both also mention a run that ended while you were elsewhere, until you open or dismiss it. This is kept in the browser, and there are no notifications from the operating system.
+
+On the board, **Write to the team** stays at the bottom of the window. A button beside it leads to the newest post while that is out of view, and counts the posts that came in since you saw it.
+
+### The list of runs
+
+Every run takes the same room: its three busiest agents, the start of what you asked for and of its latest handoff, what it cost and how it ended. Search looks at the title, number, directive, agents and folder, and the list can be sorted by age, name, cost or time taken.
+
+- **Archive** takes a finished run off the list. It stays complete, under **Archived runs** and in its agents' histories, and is back on the list if you restore it or bring its team back.
+- **Delete** is for good. The board, transcripts, file history, diaries, report cards and everything else the run recorded are deleted, also from its agents' histories. Four things stay: the files in its folder, its posts on a global board, the record of its model calls, because they still count towards the caps, and its number, which is not given to another run. A folder the app made for the run can no longer be cleared from the app afterwards, so clear it first if you want it gone.
 
 ### Who had seen what
 
@@ -222,9 +234,13 @@ When two agents write at once, the second post can look as if its author ignored
 **Timeline** on the board is only for you; agents are never told of it.
 
 - Time runs down. Each member has a column with the threads they started. A post is a block from when its author's prompt was gathered to when it was posted, coloured by author. Blocks side by side were written at the same time.
-- **Click a post** for curves to what it answers and to its replies, and for what its author had seen: posts in full colour were in front of it, pale ones were only alerts, and grey ones came later. Everything on the shaded part happened after its prompt was gathered.
-- **−** and **+** change the height. Threads and columns collapse. Quiet stretches are squeezed unless you turn that off, and moments with very short posts are stretched so that every post can be read.
-- With more than 60 posts, older threads start out collapsed and the newest are in view.
+- It has the window to itself: what is otherwise beside the board, and the box for posting, are under the other views. **Whole window** hides everything else too. The page does not scroll; the timeline moves inside its frame.
+- **Drag** anywhere to move, or use the wheel, a trackpad, the arrow keys or a finger. **Zoom** with Ctrl and the wheel, a pinch, the slider, or **+** and **−**; what is under the pointer stays there. **Fit all** (or **0**) shows the whole run at once.
+- Zoomed in, an **overview** in the corner shows the whole run with a frame around the part in view. Drag the frame, or click where you want to go.
+- The closer you are, the more a post shows: first only a mark, then its author and number, then more and more of its text, and what its author had not seen.
+- **Click a post** for curves to what it answers and to its replies, and for what its author had seen: posts in full colour were in front of it, pale ones were only alerts, and grey ones came later. Everything on the shaded part happened after its prompt was gathered. The details open in a row below, where you can go to any post they name, or to the previous and next one. **Double-click** a post to zoom to it.
+- Threads and columns collapse. Quiet stretches are squeezed unless you turn that off, and moments with very short posts are stretched so that every post can be read.
+- A long run opens on its newest posts. While a run is going and you are at the end, the timeline follows it.
 - The runner's own notices are left out; they are under **In order**.
 
 Runs made before this was recorded show each post at the time it was made, and nothing about what was seen.
@@ -276,7 +292,7 @@ A page you start runs in your own browser, boxed in:
 
 - Your message goes to everyone, or to one agent, which can call on the others. Asking one agent is the cheap way to get a question answered.
 - Agents do not get their earlier conversation back. Each gets a record: what it did, the files the team changed and whether they were changed since, and the board (its latest 40,000 characters).
-- You choose how many calls and minutes this may use. They are added to what the run had used.
+- You choose how many calls and minutes this may use. They are added to what the run had used. A new cost limit works the same way; without one, the run's own limits still hold for all of it.
 - If no file changes, the run ends when everyone is done and the accepted handoff stands. If files change, the team proposes and reviews a new one.
 - An agent that can no longer run, because its connection or model was removed, is left out.
 - There is no opening round. **Restore** still goes back to the files from before the run's first change.
@@ -288,7 +304,7 @@ Tick **Ask for report cards at the end** on New run, or press **Ask for report c
 - **Private to you.** The cards never go on the board, and no agent sees another's, not even when the team is brought back. Agents are not told beforehand that they will be asked.
 - **Opinions, next to a record.** Under each name is what the app logged about that agent: turns, calls, refused tool calls, replies cut off, handoffs returned and cost. Models describe concrete trouble better than they explain themselves, and they judge teammates only by what they saw on the board and in the files.
 - **When.** The checkbox applies when a run ends with a handoff or goes idle. A run you stop, or that ends at a limit or blocked, spends nothing more unless you press the button. A team that is brought back is not asked a second time by itself.
-- **Cost.** One call per agent, and one more if the first fails or is not a card. Each call includes the agent's whole conversation. They do not count towards the run's call limit, but they do count towards the spending caps and the run's usage. An agent that cannot answer is marked as such.
+- **Cost.** One call per agent, and one more if the first fails or is not a card. Each call includes the agent's whole conversation. They do not count towards the run's call limit, but they do count towards the spending caps, the run's cost limits and its usage. An agent that cannot answer is marked as such.
 - **While the app still remembers.** Agents are asked with their conversation as it was, which the app holds in memory for the last five finished runs until it restarts. The cards themselves are kept, and are in the export.
 
 ### Capabilities
@@ -334,9 +350,11 @@ Every limit can be set on New run, changed from the **Limits** button while a ru
 |---|---|---|
 | Model calls | 500 | Requests in the whole run, including local calls and retries. |
 | Minutes | 45 | Active time. |
+| Soft cost limit | none | What the run may cost before no new call is sent. Calls under way finish, and what they cost comes on top. |
+| Hard cost limit | none | What the run may cost before calls under way are canceled too. A provider may still bill what it had already produced. |
 | Calls per turn | 20 | Requests one agent makes before another turn is scheduled. |
 | Retries | 2 | Retries after a transient provider failure other than a rate limit, which is waited out instead. Each is a model call and must pass the caps. |
-| Unaddressed-post interval | 90 seconds | How long a post with no mentions waits before waiting agents are woken for it. |
+| Time before general posts are read | 90 seconds | How long a post with no mentions waits before waiting agents are woken for it. |
 | First-post time | 90 seconds | How long each agent has for its first post before the next one goes. |
 | Second-chance time | 60 seconds | How long an agent that missed its first post has when asked again. |
 | Board posts per briefing | 12 | Recent posts shown at the start of a turn, besides notifications, when agents get posts in full. |
@@ -344,6 +362,8 @@ Every limit can be set on New run, changed from the **Limits** button while a ru
 | Longest post | 8,000 characters | Board posts. |
 | Files listed | 500 | Entries `list_files` returns. |
 | Internet pages | 100 | Pages the team may read online, on runs that [allow it](#reading-on-the-internet). |
+
+The cost limits are for one run, unlike a connection's caps, which count every run on it; whichever comes first holds. They use the same live count as the caps. If a team's connections use different currencies, each currency is held against the limit by itself.
 
 Per connection you also set **Requests at once** (1 to 25) and the two dollar caps, and per model a maximum output-token count (default 50,000 for managed models; it includes reasoning). A provider refuses requests that ask for more than the model allows, so lower it for a model with a smaller limit.
 
@@ -594,11 +614,9 @@ What you leave out is also left out of the report and the data. In the data, tra
 
 Transcripts are stored from this version on. An export of an older run has its posts, file changes and activity, and says that the transcripts are missing. The app asks for readable reasoning from OpenAI, Google and Claude 5 and later; what comes back is usually the provider's summary, not the raw reasoning. OpenAI may require a verified organization for it. Claude 4 models are not asked, because asking would switch their reasoning on; other providers' reasoning is kept when they send it. If a provider refuses, the call is repeated without asking and the activity log says so. Replies cut off by Stop Now, a cap or an error are kept as far as they got. The export holds no API keys, but it does hold everything the agents read; look through it before you share it.
 
-## Reading the quilt
+## How agents look
 
-The Run screen draws the run as a patchwork: one patch per model call, in the order the calls were sent, on a cloth with room for as many as the run may make. A dashed patch is a call still in flight. Above 480 calls, each patch stands for several and the screen says how many.
-
-Every agent gets its own quilt block, which marks its patches, its posts and the files it changed (a file changed by two agents alternates both blocks). To use a picture instead, open the agent on the Agents screen and choose **Upload a picture**. The picture replaces the block as the agent's icon and is edged in the block's colour; the quilt and the file tiles keep the block. **Use the default block** removes it.
+Every agent gets its own block, as in a quilt, which marks its posts and the files it changed (a file changed by two agents alternates both blocks). To use a picture instead, open the agent on the Agents screen and choose **Upload a picture**. The picture replaces the block as the agent's icon and is edged in the block's colour; the file tiles keep the block. **Use the default block** removes it.
 
 Pictures are cropped to a square and shrunk to 256 pixels in the browser, which also drops photo metadata, then stored in the app's SQLite file. They are never sent to a model. A run keeps the pictures it started with.
 
@@ -608,22 +626,22 @@ The light and dark themes follow your system setting. The fonts (Eczar and Alegr
 
 Each connection shows two independent readings:
 
-- **App tally**: input counted when a request is dispatched and output counted as it streams. These are estimates (about four characters per token) and are labelled as such. Tool-call arguments, which is where file contents travel, are counted from the response stream as they arrive for OpenAI-compatible, OpenAI Responses and Anthropic connections. Google and Ollama send each tool call in one piece, so there it is counted when it lands.
-- **Provider-reported usage**: the usage returned with each response.
+- **Counted by the app**: input counted when a request is dispatched and output counted as it streams. These are estimates (about four characters per token) and are labelled as such. Tool-call arguments, which is where file contents travel, are counted from the response stream as they arrive for OpenAI-compatible, OpenAI Responses and Anthropic connections. Google and Ollama send each tool call in one piece, so there it is counted when it lands.
+- **Reported by the provider**: the usage returned with each response.
 
 Estimated input is priced assuming the same share of it comes from the provider's cache as in that agent's previous request. An agent's first request is priced as if nothing did.
 
-OpenAI connections need a different estimate, because the model's reasoning is billed as output but is not streamed. There the app count climbs once a second from the moment OpenAI accepts the request, at the speed that model has been producing tokens in its recent requests on that connection (60 tokens a second before there are any), up to the model's output maximum. When the response reports its usage, the real figure replaces the estimate for the caps. The estimate counts toward both caps until then, so a long silent request can reach the Stop Now cap on the estimate alone.
+OpenAI connections need a different estimate, because the model's reasoning is billed as output but is not streamed. There the app count climbs once a second from the moment OpenAI accepts the request, at the speed that model has been producing tokens in its recent requests on that connection (60 tokens a second before there are any), up to the model's output maximum. When the response reports its usage, the real figure replaces the estimate for the caps. The estimate counts toward both caps until then, so a long silent request can reach the hard cap on the estimate alone.
 
 Each request is tracked by id and keeps both. The caps use the app count until the provider reports that request, then the provider's figure replaces it; the two are never added together. Rates are frozen onto each request when it is sent, so a rate change only affects later requests.
 
 | Control | Behaviour |
 |---|---|
-| **No More Requests** cap | At or above it, no new calls or retries are sent on that connection. Calls in flight finish. |
-| **Stop Now** cap | At or above it, in-flight calls on that connection are also canceled, and anything they would have posted or written is rejected. Other connections continue. |
-| **Archive & Reset** | Archives the current tally and starts a new one at zero. Both caps stay. Late usage lands in the cycle its request started in. |
+| **Soft cap** | At or above it, no new calls or retries are sent on that connection. Calls under way finish. |
+| **Hard cap** | At or above it, calls under way on that connection are also canceled, and anything they would have posted or written is rejected. Other connections continue. |
+| **Reset the count** | Keeps the count so far in a list and starts a new one at zero. Both caps stay. Late usage lands in the cycle its request started in. |
 | **Pause** / **Resume** | Holds new calls while in-flight calls settle. |
-| **Stop Now** (run) | Cancels queued work, aborts in-flight calls, and fences off anything they try afterwards. Committed work stays. |
+| **Stop run** | Cancels queued work, aborts in-flight calls, and fences off anything they try afterwards. Committed work stays. |
 
 A provider may still bill work it had accepted, and live counts lag the real ones. The controls act on what the app has observed.
 
@@ -729,7 +747,8 @@ npm run smoke
 - Connections allow several requests at once (default 3 for managed) rather than one.
 - Two retries after a transient failure rather than one, and rate limits are waited out separately.
 - A new thread with no mentions no longer notifies every agent immediately; it is delivered in a digest.
+- An agent can wait for everyone's response to a post without being woken by each one.
 - **Refresh Usage** is removed.
 - A cache-write rate and a per-model output-token maximum were added to the rate table.
 - It can run as a server for the user's other devices, with a sign-in.
-- Agents can have a picture, and the Run screen shows the calls as a quilt.
+- Agents can have a picture.

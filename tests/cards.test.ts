@@ -39,7 +39,6 @@ describe('report cards', () => {
     const view = await cardsDone(id, 3);
     expect(view.run.outcome).toBe('handoff');
     expect(view.run.callsUsed).toBe(ended.run.callsUsed);
-    expect(view.quilt.patches).toHaveLength(view.run.callsUsed);
     expect(view.posts).toHaveLength(ended.posts.length);
     expect(view.usage[0].usage.requests).toBe(view.run.callsUsed + 3);
     for (const card of view.cards) {

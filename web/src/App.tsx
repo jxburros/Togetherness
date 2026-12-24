@@ -1,3 +1,4 @@
+import { AttentionBar, useAttention } from './Attention';
 import { AgentPage } from './AgentPage';
 import { Agents } from './Agents';
 import { useDraftBegun } from './draft';
@@ -38,6 +39,7 @@ export function App() {
     ['settings', 'Settings', '/settings'],
   ];
   const id = section === 'run' ? route.split('/')[2] || runTarget : null;
+  const attention = useAttention(runs.data, id);
   const current = section === 'run' && !activeRuns.some((run) => run.id === id) ? 'runs' : section;
 
   let page;
@@ -58,7 +60,7 @@ export function App() {
           {tabs.map(([key, label, href]) => (
             <a key={key} href={`#${href}`} className={current === key ? 'tab on' : 'tab'} aria-current={current === key ? 'page' : undefined}>
               <span className="tab-label">{label}</span>
-              {key === 'run' && active ? <span className="dot live" title={activeRuns.length === 1 ? 'A run is active' : `${activeRuns.length} runs are active`} /> : null}
+              {key === 'run' && attention.needs.length ? <span className="chip needs">Needs you</span> : key === 'run' && active ? <span className="dot live" title={activeRuns.length === 1 ? 'A run is active' : `${activeRuns.length} runs are active`} /> : null}
               {key === 'settings' && updateReady ? <span className="chip live" title={`Version ${updateReady} is available`}>Update</span> : null}
             </a>
           ))}
@@ -71,6 +73,7 @@ export function App() {
             ? 'The server does not answer. Check the connection of this device, and that Togetherness is running on the server. This page then reconnects by itself.'
             : 'Togetherness is not running. Start it again the way you did before, such as from the Start menu; this page then reconnects by itself. Everything you saved is still there.'}</div>
         )}
+        <AttentionBar attention={attention} open={id} />
         {page}
       </main>
       {updates ? <footer className="foot small"><a href="#/settings">Version {updates.current}{updateReady ? `, ${updateReady} available` : ''}</a></footer> : null}

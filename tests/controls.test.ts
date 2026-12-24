@@ -132,7 +132,7 @@ describe('provider caps', () => {
 
     const ada = paused.agents.find((agent: any) => agent.name === 'Ada');
     expect(ada.state).toBe('blocked');
-    expect(ada.detail).toMatch(/No More Requests/);
+    expect(ada.detail).toMatch(/soft cap/);
     // The call that crossed the cap was allowed to finish and publish.
     expect(paused.posts.filter((entry: any) => entry.author === 'Ada').map((entry: any) => entry.body)).toEqual(['Ada step 1', 'Ada step 2']);
     expect(paused.posts.filter((entry: any) => entry.author === 'Bo').length).toBe(7);

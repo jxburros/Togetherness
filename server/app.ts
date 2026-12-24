@@ -433,7 +433,9 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.get('/runs/:id/setup', wrap((req) => setups.ofRun(param(req, 'id'))));
 
   // ---- runs ----
-  api.get('/runs', wrap((req) => ({ runs: runs.list(Math.max(1, Math.floor(Number(req.query.limit)) || 100)), total: runs.count(), activeRunIds: runs.activeRuns().map((run) => run.id) })));
+  api.get('/runs', wrap((req) => runs.list(req.query)));
+  api.post('/runs/:id/archive', wrap((req) => runs.archive(param(req, 'id'), req.body?.archived !== false)));
+  api.delete('/runs/:id', wrap((req) => runs.remove(param(req, 'id'))));
   api.post('/runs', wrap((req) => {
     if (updater.installing) throw new InputError('The app is updating and will restart in a moment. Start the run after that.');
     return { id: runs.create(req.body ?? {}) };

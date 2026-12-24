@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, timeOfDay, useAction } from './api';
 import { AgentIcon, type Look } from './Blocks';
 import { HandoffText } from './Handoff';
@@ -62,8 +62,6 @@ export function Board(props: Props) {
       onReply={() => {
         if (replyTo.includes(post.id)) return setReplyTo(replyTo.filter((id) => id !== post.id));
         setReplyTo([...replyTo, post.id]);
-        // With one chosen already, more may follow; the page stays where it is.
-        if (!replyTo.length) document.getElementById('composer')?.focus({ preventScroll: true });
       }} />
   );
   const read = (id: number) => {
@@ -93,9 +91,30 @@ export function Board(props: Props) {
       {view === 'threads' ? threads.map(([id, thread]) => <div className="posts thread" key={id}>{thread.map((post) => card(post, id))}</div>) : null}
       {view === 'timeline' ? <Timeline runId={runId} live={live} posts={posts} agents={props.agents} onRead={read} /> : null}
       {view === 'agents' ? <ByAgent posts={posts} agents={props.agents} activity={props.activity} onRead={read} /> : null}
+      {view === 'time' || view === 'threads' ? <Newest posts={posts} view={view} live={live} /> : null}
       {live ? <Composer runId={runId} agents={props.agents} replyTo={replyTo} onCancelReply={(id) => setReplyTo(id === undefined ? [] : replyTo.filter((other) => other !== id))} /> : null}
     </div>
   );
+}
+
+/** A way to the newest post while it is out of view, and how many came since it last was in view. */
+function Newest({ posts, view, live }: { posts: Post[]; view: string; live: boolean }) {
+  const last = posts.at(-1)?.id;
+  const [inView, setInView] = useState(true);
+  const read = useRef(last ?? 0);
+  useEffect(() => {
+    const target = last === undefined ? null : document.getElementById(`post-${last}`);
+    if (!target) return undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      setInView(entry!.isIntersecting);
+      if (entry!.isIntersecting) read.current = last!;
+    }, { rootMargin: '0px 0px -60px' });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [last, view]);
+  if (inView || last === undefined) return null;
+  const fresh = posts.filter((post) => post.id > read.current).length;
+  return <div className={`newest ${live ? 'above' : ''}`}><button className={`btn ${fresh ? 'primary' : ''}`} onClick={() => jump(last)}>{fresh ? `${fresh} new post${fresh === 1 ? '' : 's'}` : 'Go to the newest post'} ↓</button></div>;
 }
 
 function jump(id: number): void {
@@ -193,7 +212,13 @@ function Composer({ runId, agents, replyTo, onCancelReply }: { runId: string; ag
   const [mentions, setMentions] = useState<string[]>([]);
   const [ask, setAsk] = useState('');
   const [choices, setChoices] = useState('');
+  const [open, setOpen] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
   const action = useAction();
+  // Choosing a post to answer opens the box, where the page is.
+  const replying = replyTo.length > 0;
+  useEffect(() => { if (replying) setOpen(true); }, [replying]);
+  useEffect(() => { if (open) field.current?.focus({ preventScroll: true }); }, [open, replying]);
   const options = choices.split('\n').map((choice) => choice.trim()).filter(Boolean);
   const send = () => action.run(async () => {
     await api('POST', `/runs/${runId}/posts`, { body, replyTo, mentions, ask: ask || undefined, choices: ask === 'choice' ? options : undefined });
@@ -202,14 +227,17 @@ function Composer({ runId, agents, replyTo, onCancelReply }: { runId: string; ag
     setAsk('');
     setChoices('');
     onCancelReply();
+    setOpen(false);
   });
+  const close = () => { onCancelReply(); setOpen(false); };
+  if (!open) return <div className="composer shut"><button className="btn primary" onClick={() => setOpen(true)}>{body.trim() ? 'Continue your post' : 'Write to the team'}</button></div>;
   return (
     <div className="composer">
-      <label htmlFor="composer">Post to the team</label>
+      <div className="row between"><label htmlFor="composer">Write to the team</label><button className="btn link small" onClick={close}>Close</button></div>
       <div className="small muted">
         {replyTo.length ? <>Replying to {replyTo.map((id) => <button key={id} className="btn chipbtn" aria-label={`Do not reply to #${id}`} onClick={() => onCancelReply(id)}>#{id} ×</button>)} </> : null}With nobody ticked, every agent is notified.
       </div>
-      <textarea id="composer" rows={3} value={body} placeholder="Redirect the team, answer a question, or add context." onChange={(event) => setBody(event.target.value)} />
+      <textarea ref={field} id="composer" rows={3} value={body} onKeyDown={(event) => { if (event.key === 'Escape') close(); }} placeholder="Redirect the team, answer a question, or add context." onChange={(event) => setBody(event.target.value)} />
       <div className="row wrap">
         {agents.map((agent) => (
           <label key={agent.id} className="check small">

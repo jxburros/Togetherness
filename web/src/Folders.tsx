@@ -400,15 +400,15 @@ function FolderBrowser({ start, onPick, onClose }: { start: string; onPick: (pat
         </label>
       ) : null}
       {action.error ? <p className="error">{action.error}</p> : null}
+      <div className="row">
+        <input value={name} placeholder="New folder name" onChange={(event) => setName(event.target.value)} />
+        <button className="btn" disabled={!name.trim()} onClick={() => action.run(async () => { const made = await api<{ path: string }>('POST', '/fs/mkdir', { path: listing.path, name }); setName(''); await open(made.path); })}>Create folder</button>
+      </div>
       <ul className="dirs">
         {listing.parent ? <li><button onClick={() => open(listing.parent!)}>↑ Up one folder</button></li> : null}
         {listing.dirs.map((dir) => <li key={dir}><button onClick={() => open(join(dir))}>{dir}</button></li>)}
         {listing.dirs.length === 0 ? <li className="muted">No folders in here.</li> : null}
       </ul>
-      <div className="row">
-        <input value={name} placeholder="New folder name" onChange={(event) => setName(event.target.value)} />
-        <button className="btn" disabled={!name.trim()} onClick={() => action.run(async () => { const made = await api<{ path: string }>('POST', '/fs/mkdir', { path: listing.path, name }); setName(''); await open(made.path); })}>Create folder</button>
-      </div>
     </div>
   );
 }

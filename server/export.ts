@@ -37,7 +37,7 @@ interface Reply { text?: string; reasoning?: string; calls?: Array<{ name: strin
 
 const OUTCOMES: Record<string, string> = {
   handoff: 'Handoff approved by the team',
-  idle: 'Ended idle', stopped: 'Stopped', limit: 'Ended at a limit', blocked: 'Ended blocked', interrupted: 'Interrupted',
+  idle: 'Ended without a handoff', stopped: 'Stopped', limit: 'Ended at a limit', blocked: 'Ended, no provider worked', interrupted: 'Cut off by a restart',
 };
 const TOLD_CAPABILITIES: Record<State['run']['capabilityView'], string> = {
   hidden: 'Agents were not told what any model can do.',
