@@ -168,7 +168,7 @@ export function AgentForm({ agent, agents, connections, onDone }: { agent: Agent
             </label>
             {hasPicture ? <button className="btn" onClick={() => setPicture(null)}>Use the default block</button> : null}
           </div>
-          <p id="picture-hint" className="hint">Optional. Any image, cropped to a square. The agent keeps its block's colours around the picture and in the quilt. Only you see it; it is never sent to a model.</p>
+          <p id="picture-hint" className="hint">Optional. Any image, cropped to a square. The agent keeps its block's colours around the picture. Only you see it; it is never sent to a model.</p>
         </div>
       </div>
       <div className="fields">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, clock, count, dateTime, money, spending, timeOfDay, tokens, useAction, useLive, type Spent } from './api';
-import { AgentIcon, FileBlock, QuiltView, type Look, type QuiltData } from './Blocks';
+import { AgentIcon, FileBlock, clothColor, type Look } from './Blocks';
 import { Board, type Post } from './Board';
 import { factsLine, type Facts } from './ModelFacts';
 import { CapabilityList, type Capabilities, type CapabilityView } from './Capabilities';
@@ -47,7 +47,6 @@ interface RunState {
     startedAt: number;
     endedAt: number | null;
   };
-  quilt: QuiltData;
   agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; secret: string | null; capabilities: Capabilities | null; facts: Facts; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
   posts: Post[];
   codeRuns: Array<{ id: number; agent: string; path: string | null; language: string; failed: boolean; ms: number; at: number }>;
@@ -59,6 +58,8 @@ interface RunState {
   usage: Array<{ connectionId: string; connectionName: string; usage: any; byModel: Array<{ model: string; requests: number; cost: number }> }>;
   /** What the run cost so far, per currency. */
   spent: Spent[];
+  /** Which agent and model it went to, most first. */
+  costs: Array<{ agentId: string | null; agent: string | null; model: string; currency: string; calls: number; input: number; output: number; cost: number }>;
   connections: Array<{ id: string; name: string; kind: string; currency: string; cap: CapView }>;
   looks: Array<{ id: number; agent: string; path: string; screen: string; steps: Array<{ action: string; selector?: string; text?: string; key?: string }>; notes: string[]; at: number; seconds: number | null; sound: string[] | null; clip: boolean }>;
   /** Files that are not text, made by agents' programs. */
@@ -120,7 +121,6 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
   return (
     <section className="run">
       <Controls state={data} />
-      <QuiltView quilt={data.quilt} agents={data.agents} live={!ended} />
       <nav className="subtabs" aria-label="Parts of this run">
         {tabs.map(([key, label, amount]) => (
           <a key={key} href={`#/run/${runId}/${key}`} className={shown === key ? 'on' : ''} aria-current={shown === key ? 'true' : undefined}>
@@ -146,7 +146,7 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
       {shown === 'diaries' ? <DiaryPanel entries={data.diary} /> : null}
       {shown === 'global' && run.globalBoard ? <GlobalPostsPanel board={run.globalBoard} posts={data.globalPosts} /> : null}
       {shown === 'internet' && data.web ? <InternetPanel runId={run.id} web={data.web} live={!ended} /> : null}
-      {shown === 'usage' ? <div className="halves"><UsagePanel state={data} /><ActivityPanel state={data} /></div> : null}
+      {shown === 'usage' ? <div className="halves"><div><CostTable state={data} /><UsagePanel state={data} /></div><ActivityPanel state={data} /></div> : null}
       {viewing ? <FileViewer key={`${viewing.path}:${viewing.start}:${viewing.revision}`} runId={run.id} target={viewing} onClose={() => setViewing(null)} /> : null}
     </section>
   );
@@ -228,7 +228,7 @@ function Controls({ state }: { state: RunState }) {
             {run.title ? `Run ${run.number} · ` : ''}
             {run.status === 'ended'
               ? <>{duration(elapsed)} · {calls} · {dateTime(run.startedAt)}</>
-              : <>{clock(elapsed)} of {run.limits.maxMinutes} minutes · {calls} · {run.inFlight} in flight, {run.queued} queued</>}
+              : <>{clock(elapsed)} of {run.limits.maxMinutes} minutes · {calls} · {run.inFlight ? `${count(run.inFlight, 'call')} under way` : 'no call under way'}{run.queued ? `, ${run.queued} waiting to be sent` : ''}</>}
           </p>
         </div>
         <Spending state={state} />
@@ -240,7 +240,7 @@ function Controls({ state }: { state: RunState }) {
               ? <button className="btn" disabled={action.busy} onClick={() => post('pause')}>Pause</button>
               : <button className="btn primary" disabled={action.busy} onClick={() => post('resume')}>Resume</button>}
             <button className="btn" aria-expanded={editing} onClick={() => setEditing(!editing)}>{editing ? 'Close limits' : 'Limits'}</button>
-            <button className="btn stopnow" disabled={action.busy} onClick={() => post('stop')}>Stop Now</button>
+            <button className="btn stopnow" disabled={action.busy} onClick={() => post('stop')}>Stop run</button>
           </>}
         </div>
       </div>
@@ -492,12 +492,19 @@ const RESULT: Record<string, string> = {
   error: 'failed.',
 };
 
-const STATES: Record<string, string> = { ready: 'Ready', working: 'Working', waiting: 'Waiting', blocked: 'Blocked' };
+const STATES: Record<string, string> = { ready: 'Ready', working: 'Working', waiting: 'Waiting for messages', blocked: 'Cannot continue' };
 
 /** Whether the agents know, next to what they can do. */
 const TOLD: Record<CapabilityView, string> = { hidden: ' (not told)', own: ' (told only this agent)', all: ' (told everyone)' };
 
-const activityOf = (agent: RunState['agents'][number], live: boolean) => (live && agent.inFlight ? 'Model responding' : live && agent.queued ? 'Queued for a call' : STATES[agent.state] ?? agent.state);
+/** What an agent's calls have cost, per currency. */
+function spentBy(state: RunState, agentId: string): Spent[] {
+  const sums = new Map<string, number>();
+  for (const entry of state.costs) if (entry.agentId === agentId) sums.set(entry.currency, (sums.get(entry.currency) ?? 0) + entry.cost);
+  return [...sums].map(([currency, cost]) => ({ currency, cost }));
+}
+
+const activityOf = (agent: RunState['agents'][number], live: boolean) => (live && agent.inFlight ? 'Thinking' : live && agent.queued ? 'Waiting to send a call' : STATES[agent.state] ?? agent.state);
 
 /** Who is on the run and what they are doing, beside the board. */
 function TeamStatus({ state }: { state: RunState }) {
@@ -512,7 +519,7 @@ function TeamStatus({ state }: { state: RunState }) {
             <div>
               <a href={`#/agents/${agent.id}`}><strong>{agent.name}</strong></a>
               <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>
-                {live || agent.state === 'blocked' ? `${activityOf(agent, live)}${live && agent.turnMs !== null && agent.turnMs >= 60_000 ? `, ${clock(agent.turnMs)} into this turn` : ''}${agent.reviewing && live ? ', reviewing' : ''} · ` : ''}{count(agent.calls, 'call')}
+                {live || agent.state === 'blocked' ? `${activityOf(agent, live)}${live && agent.turnMs !== null && agent.turnMs >= 60_000 ? `, ${clock(agent.turnMs)} into this turn` : ''}${agent.reviewing && live ? ', reviewing' : ''} · ` : ''}{count(agent.calls, 'call')} · {spending(spentBy(state, agent.id))}
               </div>
               {agent.detail && (live || agent.state === 'blocked') ? <div className="small muted two-lines">{agent.detail}</div> : null}
             </div>
@@ -541,7 +548,7 @@ function Team({ state, onView }: { state: RunState; onView: (ref: FileRef) => vo
                 <div>
                   <a className="agent-name" href={`#/agents/${agent.id}`}>{agent.name}</a>
                   <div className={agent.state === 'blocked' ? 'error' : ''}>
-                    {live || agent.state === 'blocked' ? `${activityOf(agent, live)}, ` : ''}{agent.reviewing && live ? 'reviewing, ' : ''}{agent.unread && live ? `${agent.unread} unread, ` : ''}{count(agent.calls, 'call')} in {count(agent.turns, 'turn')}
+                    {live || agent.state === 'blocked' ? `${activityOf(agent, live)}, ` : ''}{agent.reviewing && live ? 'reviewing, ' : ''}{agent.unread && live ? `${agent.unread} unread, ` : ''}{count(agent.calls, 'call')} in {count(agent.turns, 'turn')}, {spending(spentBy(state, agent.id))}
                   </div>
                   <div className="small muted">{agent.connectionName} · {agent.model}</div>
                   {agent.capabilities ? <div className="small muted">Can do: <CapabilityList capabilities={agent.capabilities} />{factsLine(agent.facts) ? ` · ${factsLine(agent.facts)}` : ''}{TOLD[state.run.capabilityView]}</div> : null}
@@ -574,26 +581,65 @@ function Team({ state, onView }: { state: RunState; onView: (ref: FileRef) => vo
   );
 }
 
+/** Which agent and which model the money went to. */
+function CostTable({ state }: { state: RunState }) {
+  const { costs } = state;
+  if (!costs.length) return null;
+  const most = Math.max(...costs.map((entry) => entry.cost));
+  const looks = new Map(state.agents.map((agent) => [agent.id, agent]));
+  const models = new Map<string, { model: string; currency: string; calls: number; cost: number }>();
+  for (const entry of costs) {
+    const key = `${entry.model} ${entry.currency}`;
+    const sum = models.get(key) ?? { model: entry.model, currency: entry.currency, calls: 0, cost: 0 };
+    models.set(key, { ...sum, calls: sum.calls + entry.calls, cost: sum.cost + entry.cost });
+  }
+  return (
+    <div className="cost-table">
+      <h2>Where the money went</h2>
+      <div className="scroll"><table className="table">
+        <thead><tr><th>Agent</th><th>Cost</th><th>Calls</th><th>Tokens in and out</th></tr></thead>
+        <tbody>{costs.map((entry) => {
+          const agent = looks.get(entry.agentId ?? '');
+          return (
+            <tr key={`${entry.agentId} ${entry.model} ${entry.currency}`}>
+              <td><span className="face">{agent ? <AgentIcon agent={agent} size={24} /> : null}<strong>{agent?.name ?? entry.agent ?? 'Unknown'}</strong></span><div className="small muted">{entry.model}</div></td>
+              <td><strong>{spending([entry])}</strong><span className="cost-bar" aria-hidden="true"><i style={{ width: `${most ? (entry.cost / most) * 100 : 0}%`, background: agent ? clothColor(agent.look) : undefined }} /></span></td>
+              <td>{entry.calls}</td>
+              <td className="small">{tokens(entry.input)} · {tokens(entry.output)}</td>
+            </tr>
+          );
+        })}</tbody>
+      </table></div>
+      {models.size > 1 ? (
+        <>
+          <h3>By model</h3>
+          <ul className="plain">{[...models.values()].sort((a, b) => b.cost - a.cost).map((entry) => <li key={`${entry.model} ${entry.currency}`}><code>{entry.model}</code><span>{count(entry.calls, 'call')} · <strong>{spending([entry])}</strong></span></li>)}</ul>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function UsagePanel({ state }: { state: RunState }) {
   const byConnection = new Map(state.usage.map((entry) => [entry.connectionId, entry]));
   return (
     <div>
-      <h2>Usage</h2>
+      <h2>By connection</h2>
       {state.connections.map((connection) => {
         const entry = byConnection.get(connection.id);
         const usage = entry?.usage;
         return (
           <div className="usage" key={connection.id}>
-            <div className="row between"><strong>{connection.name}</strong><span className="small muted">{connection.kind}</span></div>
+            <div className="row between"><strong>{connection.name}</strong><span className="small muted">{connection.kind === 'local' ? 'On this computer' : 'Billed by the provider'}</span></div>
             {usage ? (
               <table className="table small tight">
                 <tbody>
-                  <tr><th>This run, app tally {usage.app.estimated ? <span className="chip est">estimated</span> : null}</th><td>{money(usage.app.cost, connection.currency)}</td><td className="muted">{tokens(usage.app.input)} in · {tokens(usage.app.output)} out</td></tr>
-                  <tr><th>This run, provider-reported</th><td>{money(usage.provider.cost, connection.currency)}</td><td className="muted">{tokens(usage.provider.input)} in ({tokens(usage.provider.cached)} cached) · {tokens(usage.provider.output)} out · {usage.provider.requestsReported}/{usage.requests} reported</td></tr>
+                  <tr><th>This run, counted by the app {usage.app.estimated ? <span className="chip est">estimated</span> : null}</th><td>{money(usage.app.cost, connection.currency)}</td><td className="muted">{tokens(usage.app.input)} in · {tokens(usage.app.output)} out</td></tr>
+                  <tr><th>This run, reported by the provider</th><td>{money(usage.provider.cost, connection.currency)}</td><td className="muted">{tokens(usage.provider.input)} in ({tokens(usage.provider.cached)} cached) · {tokens(usage.provider.output)} out · {usage.provider.requestsReported} of {usage.requests} calls reported</td></tr>
                 </tbody>
               </table>
             ) : <div className="small muted">No requests yet.</div>}
-            <div className="small muted">Connection tally against its caps (all runs this cycle):</div>
+            <div className="small muted">Spent on this connection by all runs, since its count was last reset:</div>
             <CapBar connection={connection} />
           </div>
         );

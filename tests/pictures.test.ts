@@ -63,35 +63,19 @@ describe('agent pictures', () => {
     expect((await agent(ids[2]!)).look).toBe(2);
   });
 
-  it('keeps the picture a run started with, and records one quilt patch per call', async () => {
+  it('keeps the picture a run started with', async () => {
     const { connectionId, fields, agent, stored } = await team();
     const ada = (await h.api('POST', '/agents', { ...fields('Ada'), picture: dataUrl(PNG) })).id;
     const ids = [ada, await h.addAgent('Ben', connectionId), await h.addAgent('Cy', connectionId)];
     const first = (await agent(ada)).picture;
     const { id: runId } = await h.api('POST', '/runs', { directive: 'Build it', agentIds: ids, folder: h.folder });
-    const done = await runEnded(h, runId);
+    await runEnded(h, runId);
 
     await h.api('PATCH', `/agents/${ada}`, { ...fields('Ada'), picture: dataUrl(other) });
     await h.api('DELETE', `/agents/${ada}`);
     const state = await h.api('GET', `/runs/${runId}`);
     expect(state.agents.map((entry: any) => [entry.look, entry.picture])).toEqual([[0, first], [1, null], [2, null]]);
     expect(stored()).toBe(1);
-
-    expect(done.quilt).toMatchObject({ unit: 1, size: 500 });
-    expect(done.quilt.patches).toHaveLength(done.run.callsUsed);
-    for (const entry of done.agents) {
-      expect(done.quilt.patches.filter((patch: any) => patch.agentId === entry.id)).toHaveLength(entry.calls);
-    }
-    expect(done.quilt.patches.some((patch: any) => patch.live)).toBe(false);
-  });
-
-  it('samples the quilt when the call limit is very high', async () => {
-    const { connectionId } = await team();
-    const ids = [await h.addAgent('Ada', connectionId), await h.addAgent('Ben', connectionId), await h.addAgent('Cy', connectionId)];
-    const { id } = await h.api('POST', '/runs', { directive: 'Build it', agentIds: ids, folder: h.folder, maxCalls: 960 });
-    const done = await runEnded(h, id);
-    expect(done.quilt).toMatchObject({ unit: 2, size: 480 });
-    expect(done.quilt.patches).toHaveLength(Math.ceil(done.run.callsUsed / 2));
   });
 
   it('gives agents from an earlier build a block each', async () => {

@@ -21,7 +21,7 @@
   --later: #dfd3bd;
 
   /* The eight cloths, and the darker shade each block is cut from. Text on a cloth is --ink, on a cut --on-cut.
-     --line is the one that shows on the empty quilt.
+     --line is the one that shows on the page.
      Red is not one of them: it only ever means Stop Now or trouble. */
   --ink: #2a1c14;
   --on-cut: #fffaf0;
@@ -224,7 +224,7 @@ ul.dirs { list-style: none; margin: .6rem 0; padding: 0; background: var(--bg); 
 .dirs button:focus-visible { outline: 3px solid var(--cut-1); outline-offset: -3px; }
 .browser { padding: .9rem 1rem; margin: .5rem 0; background: var(--empty); }
 
-/* Agent icons: a quilt block, or a picture edged with the agent's cloth. */
+/* Agent icons: a block of cut cloth, or a picture edged with the agent's cloth. */
 .icon { flex: none; display: inline-block; vertical-align: middle; overflow: hidden; }
 .icon svg, .icon img { display: block; width: 100%; height: 100%; }
 .icon img { object-fit: cover; background: var(--field); }
@@ -253,12 +253,11 @@ ul.dirs { list-style: none; margin: .6rem 0; padding: 0; background: var(--bg); 
 .spent-bar i.stop { background: var(--stop); }
 .spent-bar b { position: absolute; top: -2px; bottom: -2px; width: 2px; background: currentColor; }
 .run-end { display: flex; flex-direction: column; align-items: flex-start; gap: .15rem; }
+/* Above the link that covers the row. */
+.run-put { position: relative; z-index: 1; white-space: nowrap; }
 .run-cost { font-size: 1.25rem; line-height: 1.2; }
 .reason { margin: 0 0 .9rem; font-weight: 700; }
 .limits-editor { background: var(--field); border: 2px solid var(--text); padding: 1.1rem 1.4rem; margin-bottom: 1.2rem; }
-.quilt { margin: 0; }
-.quilt-view { margin-bottom: 1.2rem; }
-.quilt svg { display: block; width: 100%; height: auto; }
 .team { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 1.6rem 2rem; padding: .6rem 0; }
 .team.asked { grid-template-columns: minmax(0, 1fr); gap: 0; }
 .team.asked .team-row { display: grid; grid-template-columns: minmax(0, 22rem) minmax(0, 1fr); gap: 1rem 3rem; padding: 1.6rem 0; border-top: 1px solid var(--rule); }
@@ -345,7 +344,16 @@ body:has(.viewer[open]) { overflow: hidden; }
 .cl.on { background: var(--cloth-1); color: var(--ink); }
 .ln { display: inline-block; width: 4.2rem; padding-right: 1rem; text-align: right; color: var(--muted); user-select: none; }
 .cl.on .ln { color: inherit; }
+/* The box for posting stays at the bottom of the window, small until it is used. */
 .composer { margin-top: 1.8rem; display: grid; gap: .5rem; }
+.board > .composer { position: sticky; bottom: 0; z-index: 3; background: var(--bg); border-top: 2px solid var(--text); padding: .8rem 0 1rem; margin-top: 1rem; max-height: 85dvh; overflow-y: auto; }
+.board > .composer.shut { border: 0; padding: .6rem 0; justify-content: start; }
+.newest { position: sticky; bottom: .6rem; z-index: 4; display: flex; justify-content: flex-end; height: 0; align-items: flex-end; pointer-events: none; }
+.newest .btn { pointer-events: auto; }
+.newest .btn:not(.primary) { background: var(--bg); }
+.board > .composer textarea:focus-visible { outline-offset: -2px; }
+/* Beside the button for writing, or above the open box. */
+.newest.above:has(+ .composer:not(.shut)) { display: none; }
 .composer .check { min-height: 2.4rem; }
 
 .files { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 1.1rem .9rem; }
@@ -364,6 +372,15 @@ body:has(.viewer[open]) { overflow: hidden; }
 .files.many .file-block { grid-row: span 2; width: 2.2rem; }
 .files.many strong { margin: 0; }
 
+.cost-table { margin-bottom: 2.4rem; }
+.cost-bar { display: block; width: 7rem; height: .4rem; margin-top: .3rem; background: var(--empty); }
+.cost-bar i { display: block; height: 100%; background: var(--muted); }
+/* What wants the user, on every page. */
+.attention > div { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .6rem 1rem; margin-bottom: .8rem; background: var(--empty); }
+.attention > .needs-you { background: var(--cloth-1); color: var(--ink); }
+.attention .needs-you .btn { border-color: var(--ink); color: var(--ink); }
+.attention .btn { padding: .25rem .8rem; }
+.chip.needs { background: var(--cloth-1); color: var(--ink); font-weight: 700; }
 .usage + .usage { margin-top: 1.4rem; }
 .act { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 .8rem; padding: .16rem 0; overflow-wrap: anywhere; }
 .act.error, .act.conflict, .act.boundary { color: var(--bad); font-weight: 700; }
@@ -408,7 +425,17 @@ body:has(.viewer[open]) { overflow: hidden; }
 .list-name { font-family: var(--head); font-size: 1.2rem; font-weight: 600; line-height: 1.25; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
 .list-name::after { content: ''; position: absolute; inset: 0; }
 .list-row:hover .list-name { text-decoration: underline; }
-.run-row { grid-template-columns: minmax(0, 15rem) minmax(0, 1fr) minmax(0, 16rem) 9rem; }
+.run-row { grid-template-columns: minmax(0, 19rem) minmax(0, 1fr) 13rem; align-items: start; }
+/* Every run takes the same room, whatever there is to say about it. */
+.run-row .list-name, .one-line { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-row .two-lines { height: 2.9em; }
+.run-gist { display: grid; gap: .5rem; }
+.busiest { display: flex; gap: .8rem; height: 1.7rem; margin-top: .5rem; white-space: nowrap; }
+.busiest .face { min-width: 0; }
+.busiest .face > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.busiest .icon, .busiest .more { flex: none; }
+.busiest .more { align-self: center; }
+.run-end { min-height: 5.6rem; }
 .agent-row { grid-template-columns: 48px minmax(0, 18rem) minmax(0, 1fr) 12rem; }
 .list-tools { margin: 1rem 0; gap: .8rem 1.4rem; }
 .two-lines { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0; overflow-wrap: anywhere; }
@@ -466,7 +493,7 @@ a.btn.chipbtn.on { color: var(--accent-text); }
 @media (max-width: 980px) {
   .two, .with-aside, .halves, .team.asked .team-row { grid-template-columns: minmax(0, 1fr); }
   .run-row { grid-template-columns: minmax(0, 1fr) auto; }
-  .run-row > .two-lines, .run-row > .faces { grid-column: 1 / -1; order: 1; }
+  .run-row > .run-gist { grid-column: 1 / -1; order: 1; }
   .agent-row { grid-template-columns: 48px minmax(0, 1fr) auto; }
   .agent-row > .two-lines { grid-column: 2 / -1; order: 1; }
   .fields .wide { grid-column: auto; }
@@ -616,7 +643,7 @@ body:has(.with-aside:not([hidden]) .timeline) {
   & .run { flex: 1 0 auto; display: flex; flex-direction: column; }
   & .with-aside { align-items: stretch; flex: 1 0 auto; display: flex; flex-direction: column; }
   & .board { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; }
-  & .quilt-view, & .with-aside > aside, & .composer, & .foot, & .board h2 { display: none; }
+  & .with-aside > aside, & .composer, & .foot, & .board h2 { display: none; }
   & .board > .row.between > .row { flex-wrap: wrap; }
   & .controls { position: static; padding: .2rem 0 .6rem; }
   & .controls h1 { font-size: 1.7rem; }

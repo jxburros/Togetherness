@@ -147,7 +147,7 @@ export class Setups {
     const run = this.db.get<{
       directive: string; folder: string; max_calls: number; max_minutes: number; turn_steps: number; options: string | null; capability_view: string | null; report_cards: number; diary: number; shared_space: number;
       run_code: number; private_messages: number; leaders: number; web: string | null; global_board_id: string | null; own_folder: number; cleared_at: number | null; posts_as: string | null; posting_order: string | null;
-    }>('SELECT * FROM runs WHERE id = ?', runId);
+    }>('SELECT * FROM runs WHERE id = ? AND deleted_at IS NULL', runId);
     if (!run) throw new InputError('Unknown run.');
     const team = this.db.all<{ agent_id: string; name: string; connection_id: string; model: string; instructions: string }>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', runId);
     const order = parseJson<string[] | 'random' | null>(run.posting_order, null);

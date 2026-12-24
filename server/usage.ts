@@ -94,6 +94,7 @@ export interface CycleUsage {
   provider: { input: number; output: number; cached: number; cacheWrite: number; cost: number; requestsReported: number; requestsPending: number };
 }
 
+export interface RunCost { agentId: string | null; agent: string | null; model: string; currency: string; calls: number; input: number; output: number; cost: number }
 export interface Spent { currency: string; cost: number }
 
 function addSpent(to: Spent[], row: RequestRow): void {
@@ -475,6 +476,22 @@ export class Ledger {
     const total = settled.map((entry) => ({ ...entry }));
     for (const live of this.live.values()) if (live.row.run_id === runId) addSpent(total, live.row);
     return total;
+  }
+
+  /** Which agent and model a run's money went to, most first. Report cards are part of it. */
+  costsOf(runId: string): RunCost[] {
+    const costs = new Map<string, RunCost>();
+    for (const stored of this.db.all<RequestRow & { agent_id: string | null; agent_name: string | null }>('SELECT * FROM requests WHERE run_id = ?', runId)) {
+      const row = this.live.get(stored.id)?.row ?? stored;
+      const key = JSON.stringify([stored.agent_id, row.model, row.currency]);
+      let entry = costs.get(key);
+      if (!entry) costs.set(key, entry = { agentId: stored.agent_id, agent: stored.agent_name, model: row.model, currency: row.currency, calls: 0, input: 0, output: 0, cost: 0 });
+      entry.calls += 1;
+      entry.input += row.prov_input ?? row.app_input;
+      entry.output += row.prov_output ?? row.app_output;
+      entry.cost += cappedCost(row);
+    }
+    return [...costs.values()].sort((a, b) => b.cost - a.cost);
   }
 
   close(): void {

@@ -142,6 +142,12 @@ export class ReportCards {
     this.hub.emit('history');
   }
 
+  /** The run was deleted. */
+  forget(runId: string): void {
+    if (this.asking.has(runId)) throw new InputError('Its agents are still being asked for report cards. Try again when they are done.');
+    this.held.delete(runId);
+  }
+
   canAsk(runId: string): boolean {
     return this.held.has(runId) && !this.asking.has(runId);
   }
@@ -269,7 +275,7 @@ export class ReportCards {
       inputTokens: estimateRequestTokens(messages, native ? who.tools : null),
       forecast: this.providers.responsesApi(row) ? { maxOutput: model?.max_output_tokens ?? null } : undefined,
     });
-    const checkCap = () => { if (this.ledger.capState(who.connectionId).stop) abort(`${row.name} reached its stop cap.`); };
+    const checkCap = () => { if (this.ledger.capState(who.connectionId).stop) abort(`${row.name} reached its hard cap.`); };
     const unsubscribe = this.ledger.onUpdate((connectionId) => { if (connectionId === who.connectionId) checkCap(); });
     checkCap();
     let text = '';

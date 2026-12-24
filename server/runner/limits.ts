@@ -67,7 +67,7 @@ interface Rule {
 
 // The ranges only rule out values that cannot work (zero calls, a negative
 // wait); they are not policy.
-const RULES: Record<keyof Limits | 'calls' | 'minutes', Rule> = {
+export const RULES: Record<keyof Limits | 'calls' | 'minutes', Rule> = {
   maxCalls: { label: 'Model calls', integer: true, min: 1, max: 1_000_000 },
   calls: { label: 'Model calls', integer: true, min: 1, max: 1_000_000 },
   maxMinutes: { label: 'Minutes', integer: false, min: 0.1, max: 100_000 },
@@ -77,7 +77,7 @@ const RULES: Record<keyof Limits | 'calls' | 'minutes', Rule> = {
   turnSteps: { label: 'Calls per turn', integer: true, min: 1, max: 10_000 },
   retries: { label: 'Retries', integer: true, min: 0, max: 100 },
   boardWindow: { label: 'Board posts per briefing', integer: true, min: 0, max: 1000 },
-  digestSeconds: { label: 'Unaddressed-post interval', integer: false, min: 0, max: 86_400 },
+  digestSeconds: { label: 'Time before general posts are read', integer: false, min: 0, max: 86_400 },
   openingSeconds: { label: 'First-post time', integer: false, min: 1, max: 86_400 },
   secondChanceSeconds: { label: 'Second-chance time', integer: false, min: 1, max: 86_400 },
   maxFileKb: { label: 'Largest file (KB)', integer: true, min: 1, max: 102_400 },

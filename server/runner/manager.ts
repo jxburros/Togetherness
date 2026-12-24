@@ -22,13 +22,12 @@ import { BoundaryError, FileError, Workspace } from '../workspace.js';
 import { seenBy } from '../seen.js';
 import { ReportCards } from './cards.js';
 import { ProviderGate } from './gate.js';
+import { prunePictures } from '../pictures.js';
 import { FACTORY_DEFAULTS, limitsFromDefaults, mergeDefaults, mergeLimits, readLimit, type Limits, type RunDefaults, type RunOptions } from './limits.js';
 import { RunController, type AgentSeed } from './run.js';
 
 const MAX_TITLE_CHARS = 80;
 
-/** Most patches a run's quilt is drawn with. */
-const MAX_PATCHES = 528;
 
 export { FACTORY_DEFAULTS };
 export type { RunDefaults };
@@ -69,6 +68,7 @@ interface RunRow {
   title: string | null;
   own_folder: number;
   cleared_at: number | null;
+  archived_at: number | null;
 }
 
 /** The limits a stored run had, for runs that are no longer live. */
@@ -110,6 +110,20 @@ interface HandoffRow {
   extras: string | null;
   created_at: number;
   resolved_at: number | null;
+}
+
+/** The start of a Markdown text as one line of plain words. */
+function opening(body: string): string {
+  const words = body
+    .replace(/```[\s\S]*?(```|$)/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    // A heading says what the lines under it are about, so it stays, set off from them.
+    .replace(/^#+\s*(.*?)[.:]?\s*$/gm, '$1:')
+    .replace(/^\s*([-*+>]|\d+[.)])\s+/gm, '')
+    .replace(/[`*|]+/g, '')
+    .replace(/\s+/g, ' ').trim();
+  return words.length > 300 ? `${words.slice(0, 300).trimEnd()}…` : words;
 }
 
 /** Owns the runs in progress and answers questions about any run, live or finished. */
@@ -360,7 +374,7 @@ export class RunManager {
     const { maxCalls: _calls, maxMinutes: _minutes, turnSteps: _steps, ...options } = limits;
     // A message the board refuses leaves the run as it was.
     try { controller.userPost({ body: input.body, mentions: asked }); } catch (error) { giveUp(error); }
-    this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, folder = ?, cleared_at = NULL, max_calls = ?, max_minutes = ?, options = ? WHERE id = ?", folder, limits.maxCalls, limits.maxMinutes, JSON.stringify(options), id);
+    this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, archived_at = NULL, folder = ?, cleared_at = NULL, max_calls = ?, max_minutes = ?, options = ? WHERE id = ?", folder, limits.maxCalls, limits.maxMinutes, JSON.stringify(options), id);
     for (const seed of seeds) this.db.run('UPDATE run_agents SET state = ?, state_detail = ? WHERE run_id = ? AND agent_id = ?', seed.earlier!.absent ? 'blocked' : 'ready', seed.earlier!.absent, id, seed.id);
     this.active.set(id, controller);
     controller.start(() => this.ended(controller));
@@ -368,27 +382,86 @@ export class RunManager {
     this.hub.emit(`run:${id}`);
   }
 
-  count(): number {
-    return this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runs')!.n;
+  /**
+   * Runs, newest first, and any older one whose team is back at work. Asked
+   * for in another way, only those that match, `total` of them.
+   */
+  list(input: { limit?: unknown; q?: unknown; sort?: unknown; archived?: unknown } = {}) {
+    const limit = Math.max(1, Math.floor(Number(input.limit)) || 100);
+    const words = String(input.q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    const sort = ['oldest', 'name', 'cost', 'longest'].find((key) => key === input.sort) ?? 'newest';
+    let rows = this.db.all<RunRow>(`SELECT * FROM runs WHERE deleted_at IS NULL AND archived_at IS ${input.archived ? 'NOT ' : ''}NULL ORDER BY started_at DESC, number DESC`);
+    if (words.length) {
+      const teams = new Map<string, string>();
+      for (const row of this.db.all<{ run_id: string; name: string }>('SELECT run_id, name FROM run_agents')) teams.set(row.run_id, `${teams.get(row.run_id) ?? ''} ${row.name}`);
+      const text = (row: RunRow) => `run ${row.number} ${row.title ?? ''} ${row.directive} ${row.folder} ${teams.get(row.id) ?? ''}`.toLowerCase();
+      rows = rows.filter((row) => { const all = text(row); return words.every((word) => all.includes(word)); });
+    }
+    const total = rows.length;
+    const cost = new Map(sort === 'cost' ? rows.map((row) => [row.id, Math.max(0, ...this.ledger.spentOn(row.id).map((entry) => entry.cost))]) : []);
+    const name = (row: RunRow) => row.title ?? `Run ${row.number}`;
+    if (sort === 'oldest') rows.reverse();
+    if (sort === 'name') rows.sort((a, b) => name(a).localeCompare(name(b), undefined, { numeric: true, sensitivity: 'base' }));
+    if (sort === 'cost') rows.sort((a, b) => cost.get(b.id)! - cost.get(a.id)!);
+    if (sort === 'longest') rows.sort((a, b) => b.active_ms - a.active_ms);
+    const runs = rows.filter((row, index) => index < limit || row.status !== 'ended').map((row) => {
+      const live = this.active.get(row.id);
+      return {
+        spent: this.ledger.spentOn(row.id),
+        id: row.id,
+        directive: row.directive,
+        folder: row.folder,
+        status: row.status,
+        pauseReason: live?.pauseReason ?? null,
+        /** Posts that wait for the user's answer. */
+        asks: live?.asksUser() ?? 0,
+        outcome: row.outcome,
+        startedAt: row.started_at,
+        endedAt: row.ended_at,
+        number: row.number,
+        title: row.title,
+        /** How the latest handoff begins. */
+        handoff: this.handoffStart(row.id),
+        agents: this.db.all<Pick<RunAgentRow, 'agent_id' | 'name' | 'look' | 'picture' | 'position' | 'calls'>>('SELECT agent_id, name, look, picture, position, calls FROM run_agents WHERE run_id = ? ORDER BY position', row.id)
+          .map((agent) => ({ id: agent.agent_id, name: agent.name, look: agent.look ?? agent.position, picture: agent.picture, calls: agent.calls })),
+      };
+    });
+    const archived = this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runs WHERE deleted_at IS NULL AND archived_at IS NOT NULL')!.n;
+    return { runs, total, archived, activeRunIds: this.activeRuns().map((run) => run.id) };
   }
 
-  /** The newest runs, and any older one whose team is back at work. */
-  list(limit = 100) {
-    const rows = this.db.all<RunRow>("SELECT * FROM runs WHERE status != 'ended' OR id IN (SELECT id FROM runs ORDER BY started_at DESC LIMIT ?) ORDER BY started_at DESC", limit);
-    return rows.map((row) => ({
-      spent: this.ledger.spentOn(row.id),
-      id: row.id,
-      directive: row.directive,
-      folder: row.folder,
-      status: row.status,
-      outcome: row.outcome,
-      startedAt: row.started_at,
-      endedAt: row.ended_at,
-      number: row.number,
-      title: row.title,
-      agents: this.db.all<Pick<RunAgentRow, 'agent_id' | 'name' | 'look' | 'picture' | 'position'>>('SELECT agent_id, name, look, picture, position FROM run_agents WHERE run_id = ? ORDER BY position', row.id)
-        .map((agent) => ({ id: agent.agent_id, name: agent.name, look: agent.look ?? agent.position, picture: agent.picture })),
-    }));
+  private handoffStart(id: string): { by: string; accepted: boolean; text: string } | null {
+    const row = this.db.get<{ proposer_name: string; status: string; body: string }>('SELECT proposer_name, status, substr(body, 1, 1200) AS body FROM handoffs WHERE run_id = ? ORDER BY id DESC LIMIT 1', id);
+    return row ? { by: row.proposer_name, accepted: row.status === 'accepted', text: opening(row.body) } : null;
+  }
+
+  /** Take a finished run off the list, or put it back. Nothing else about it changes. */
+  archive(id: string, archived: boolean): void {
+    const row = this.row(id);
+    if (archived && (this.active.has(id) || row.status !== 'ended')) throw new InputError('This run is still going. Stop it first.');
+    this.db.run('UPDATE runs SET archived_at = ? WHERE id = ?', archived ? Date.now() : null, id);
+    this.hub.emit('runs');
+    this.hub.emit(`run:${id}`);
+  }
+
+  /**
+   * Delete a finished run's records. Its folder is left alone, and so are posts
+   * on a global board, which later teams have read. Its model calls stay in the
+   * ledger, because the money was spent.
+   */
+  remove(id: string): void {
+    const row = this.row(id);
+    if (this.active.has(id) || row.status !== 'ended') throw new InputError('This run is still going. Stop it first.');
+    this.cards.forget(id);
+    this.db.tx(() => {
+      this.db.run('DELETE FROM handoff_files WHERE handoff_id IN (SELECT id FROM handoffs WHERE run_id = ?)', id);
+      const kept = new Set(['requests', 'global_posts', 'global_reads']);
+      const tables = this.db.all<{ name: string }>("SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type = 'table' AND c.name = 'run_id'");
+      for (const { name } of tables) if (!kept.has(name)) this.db.run(`DELETE FROM "${name}" WHERE run_id = ?`, id);
+      this.db.run("UPDATE runs SET deleted_at = ?, directive = '', title = NULL, reason = NULL, folder = '', own_folder = 0, web = NULL, posting_order = NULL WHERE id = ?", Date.now(), id);
+    });
+    prunePictures(this.db);
+    for (const topic of ['runs', 'history', 'agents', 'folders', 'global-boards', `run:${id}`]) this.hub.emit(topic);
   }
 
   /** Give a run a title, or take it away with an empty one. Agents never see it. */
@@ -407,7 +480,7 @@ export class RunManager {
   }
 
   private row(id: string): RunRow {
-    const row = this.db.get<RunRow>('SELECT * FROM runs WHERE id = ?', id);
+    const row = this.db.get<RunRow>('SELECT * FROM runs WHERE id = ? AND deleted_at IS NULL', id);
     if (!row) throw new InputError('Unknown run.');
     return row;
   }
@@ -505,6 +578,7 @@ export class RunManager {
         queued: counters?.queued ?? 0,
         startedAt: row.started_at,
         endedAt: row.ended_at,
+        archived: row.archived_at !== null,
       },
       agents: agentRows.map((agent) => ({
         id: agent.agent_id,
@@ -528,7 +602,6 @@ export class RunManager {
         reviewing: liveAgents.get(agent.agent_id)?.reviewing ?? false,
         turnMs: liveAgents.get(agent.agent_id)?.turnMs ?? null,
       })),
-      quilt: this.quilt(id, limits.maxCalls),
       posts,
       activity: this.db.all<{ id: number; ts: number; agent_name: string | null; kind: string; summary: string }>(
         'SELECT id, ts, agent_name, kind, summary FROM (SELECT * FROM activity WHERE run_id = ? ORDER BY id DESC LIMIT 500) ORDER BY id', id,
@@ -537,6 +610,7 @@ export class RunManager {
       files,
       usage: this.ledger.runUsage(id),
       spent: this.ledger.spentOn(id),
+      costs: this.ledger.costsOf(id),
       connections,
       looks: this.looks(id),
       made: this.made(id),
@@ -556,21 +630,6 @@ export class RunManager {
   seen(id: string, post: number) {
     this.row(id);
     return seenBy(this.db, id, post);
-  }
-
-  /**
-   * The run's model calls in the order they were sent, one patch each. A run
-   * with a very high limit is sampled so the picture stays small: each patch
-   * then stands for `unit` calls and shows whoever made the first of them.
-   */
-  private quilt(id: string, maxCalls: number) {
-    const unit = Math.ceil(maxCalls / MAX_PATCHES);
-    const patches = this.db.all<{ agent_id: string | null; status: string }>(
-      `SELECT agent_id, status FROM (
-         SELECT agent_id, status, ROW_NUMBER() OVER (ORDER BY started_at, rowid) AS n FROM requests WHERE run_id = ? AND purpose IS NULL
-       ) WHERE (n - 1) % ? = 0 ORDER BY n LIMIT ?`, id, unit, MAX_PATCHES,
-    ).map((call) => ({ agentId: call.agent_id, live: call.status === 'in_flight' }));
-    return { unit, size: Math.max(Math.ceil(maxCalls / unit), patches.length), patches };
   }
 
   /** Who leads the team, with the rules in words. */

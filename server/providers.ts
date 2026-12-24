@@ -264,9 +264,9 @@ export class Providers {
     const capNoMore = Number(input.capNoMore ?? existing?.cap_no_more);
     const capStop = Number(input.capStop ?? existing?.cap_stop);
     // Both caps are positive amounts, so a zero-rate local connection can never reach them and stays available.
-    if (!Number.isFinite(capNoMore) || capNoMore <= 0) throw new InputError('The No More Requests cap must be a positive amount.');
-    if (!Number.isFinite(capStop) || capStop <= 0) throw new InputError('The Stop Now cap must be a positive amount.');
-    if (capStop < capNoMore) throw new InputError('The Stop Now cap must be at least the No More Requests cap.');
+    if (!Number.isFinite(capNoMore) || capNoMore <= 0) throw new InputError('The soft cap must be a positive amount.');
+    if (!Number.isFinite(capStop) || capStop <= 0) throw new InputError('The hard cap must be a positive amount.');
+    if (capStop < capNoMore) throw new InputError('The hard cap may not be lower than the soft cap.');
     return { name, provider, baseUrl, kind, toolMode: toolModeInput as ConnectionRow['tool_mode'], maxConcurrent, capNoMore, capStop };
   }
 

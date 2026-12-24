@@ -618,6 +618,9 @@ export class Db {
     if (!has('runs', 'posts_as')) this.raw.exec('ALTER TABLE runs ADD COLUMN posts_as TEXT');
     // 'random' or a list of agent ids. Null when everyone started at once, and on older runs, which did not keep it.
     if (!has('runs', 'posting_order')) this.raw.exec('ALTER TABLE runs ADD COLUMN posting_order TEXT');
+    // Archived runs are out of the list. Of a deleted run only this row is left, without its words: numbers are not used
+    // twice, and what it cost still counts.
+    for (const column of ['archived_at', 'deleted_at']) if (!has('runs', column)) this.raw.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);
     this.raw.exec('DROP TABLE IF EXISTS usage_refreshes');
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {

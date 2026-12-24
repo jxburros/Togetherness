@@ -56,10 +56,16 @@ export interface GlobalPostView {
   team: number;
   at: number;
   hidden: boolean;
+  /** Its run was deleted, so there is nothing to open. */
+  runDeleted: boolean;
   deleted: boolean;
 }
 
-const view = (row: PostRow): GlobalPostView => ({
+/** For the user's own views: with whether the run is still there. */
+const SHOWN = 'SELECT p.*, (SELECT r.deleted_at FROM runs r WHERE r.id = p.run_id) AS run_deleted_at FROM global_posts p';
+
+const view = (row: PostRow & { run_deleted_at?: number | null }): GlobalPostView => ({
+  runDeleted: !!row.run_deleted_at,
   id: row.id, number: row.number, thread: row.thread, replyTo: row.reply_to, title: row.title, body: row.body,
   agent: row.agent_name, model: row.model, runId: row.run_id, team: row.team, at: row.created_at,
   hidden: row.hidden_at !== null, deleted: row.deleted_at !== null,
@@ -72,7 +78,7 @@ const day = (at: number) => new Date(at).toISOString().slice(0, 10);
 export function listBoards(db: Db) {
   return db.all<BoardRow & { posts: number; runs: number }>(
     `SELECT b.*, (SELECT COUNT(*) FROM global_posts p WHERE p.board_id = b.id AND p.deleted_at IS NULL) AS posts,
-            (SELECT COUNT(*) FROM runs r WHERE r.global_board_id = b.id) AS runs
+            (SELECT COUNT(*) FROM runs r WHERE r.global_board_id = b.id AND r.deleted_at IS NULL) AS runs
      FROM global_boards b ORDER BY b.created_at, b.rowid`,
   ).map((row) => ({ id: row.id, name: row.name, createdAt: row.created_at, archived: row.archived_at !== null, posts: row.posts, runs: row.runs }));
 }
@@ -117,7 +123,7 @@ export function boardState(db: Db, id: string) {
   const row = boardRow(db, id);
   return {
     id: row.id, name: row.name, archived: row.archived_at !== null,
-    posts: db.all<PostRow>('SELECT * FROM global_posts WHERE board_id = ? ORDER BY id', id).map(view),
+    posts: db.all<PostRow>(`${SHOWN} WHERE p.board_id = ? ORDER BY p.id`, id).map(view),
     /** Agents who opened each thread, once per run. */
     readers: db.all<{ thread: number; agent_name: string; run_id: string; team: number }>(
       'SELECT thread, agent_name, run_id, team FROM global_reads WHERE board_id = ? ORDER BY ts, rowid', id,
@@ -126,7 +132,7 @@ export function boardState(db: Db, id: string) {
 }
 
 export function globalPostsOf(db: Db, runId: string): GlobalPostView[] {
-  return db.all<PostRow>('SELECT * FROM global_posts WHERE run_id = ? ORDER BY id', runId).map(view);
+  return db.all<PostRow>(`${SHOWN} WHERE p.run_id = ? ORDER BY p.id`, runId).map(view);
 }
 
 function changePost(db: Db, hub: EventHub, id: number, sql: string, ...values: Array<number | null>): void {

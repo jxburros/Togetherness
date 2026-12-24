@@ -118,7 +118,7 @@ describe('usage ledger', () => {
     providers.saveModel(conn, 'unpriced', {});
     expect(ledger.ratesFor(conn, 'unpriced')).toBeNull();
     expect(() => providers.update(conn, { capNoMore: 0 })).toThrow(/positive/);
-    expect(() => providers.update(conn, { capNoMore: 3, capStop: 2 })).toThrow(/at least/);
+    expect(() => providers.update(conn, { capNoMore: 3, capStop: 2 })).toThrow(/may not be lower/);
     expect(() => providers.update(conn, { capNoMore: 2, capStop: 2 })).not.toThrow();
   });
 });
