@@ -154,7 +154,7 @@ There is a working mockup in [mockups/board-timeline.html](mockups/board-timelin
 - Square, flat blocks of colour with no borders, one colour per member, on faint grid lines.
 - The grid never scrolls inside the page. It always fits the width of the window, and at first its height too. When there is too much to fit, the page itself gets longer.
 
-**Selecting a post** deepens its colour and shades every column from the moment its prompt was gathered. Posts that were in front of the author keep their full colour, alert-only ones turn pale, and later ones turn grey. A panel lists the same, including files. The author's earlier calls in that turn show as a thin bar above the box, because the box covers only the call that wrote the post.
+**Selecting a post** deepens its colour and shades every column from the moment its prompt was gathered. Posts that were in front of the author keep their full colour, alert-only ones turn pale, and later ones turn grey. A panel lists the same, including files. What the author did earlier in that turn is listed there as well, because the box covers only the call that wrote the post.
 
 **Connections** appear only while a post is selected. Loose curves join it to the posts it answers and to its replies, and a dotted one joins its copies in different threads. They bend around posts in between where there is room. Selecting the post again, clicking empty space or pressing Escape clears them. Nothing is selected at first.
 

@@ -25,7 +25,7 @@ export const LOOKS = CUTS.length;
 // Past eight agents the same blocks come round again in different cloths.
 const cloth = (look: number) => (look + 3 * Math.floor(look / LOOKS)) % LOOKS;
 export const clothColor = (look: number) => `var(--cloth-${cloth(look)})`;
-const cutColor = (look: number) => `var(--cut-${cloth(look)})`;
+export const cutColor = (look: number) => `var(--cut-${cloth(look)})`;
 
 function Cut({ look, x = 0, y = 0, size, turns = 0, fill }: { look: number; x?: number; y?: number; size: number; turns?: number; fill?: string }) {
   const place = ([u, v]: Point) => {

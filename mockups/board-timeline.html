@@ -60,7 +60,6 @@ label.set{min-height:44px;cursor:pointer}input[type=checkbox]{width:20px;height:
 svg.links{position:absolute;inset:0;width:100%;height:100%;z-index:5;pointer-events:none;overflow:visible}.links path{fill:none;stroke:var(--text);stroke-width:2.4;stroke-linecap:round}.links .halo{stroke:var(--bg);stroke-width:6;opacity:.75}.links circle{fill:var(--text);stroke:var(--bg);stroke-width:1.5}
 .links .same{stroke-width:2;stroke-dasharray:.004 .03}
 @keyframes ink{from{stroke-dasharray:0 1}to{stroke-dasharray:1 0}}@media(prefers-reduced-motion:no-preference){.fresh path:not(.halo):not(.same){animation:ink .35s ease-out}}
-.earlier{position:absolute;z-index:3;width:5px;background:var(--c2)}:root[data-theme=dark] .earlier{background:var(--c)}
 .strip{position:absolute;z-index:2;border:0;padding:0;background:var(--c)}
 .panel .who{display:flex;gap:10px;align-items:center;font:600 1.35rem var(--head)}.panel .who svg{width:42px;height:42px}
 .panel{position:sticky;top:10px}.panel ul{list-style:none;margin:0;padding:0}.panel .who svg{}
@@ -162,7 +161,7 @@ function draw(){
  let fit=1.65;while(fit>.8&&span*fit+quiet(fit)>room)fit-=.01;
  const px=[fit,Math.max(1.65,fit*1.4),Math.max(2.5,fit*2)][zoom],gapH=quiet(px);
  const y=s=>TOP+(s<=GAP[0]?s*px:s>=GAP[1]?GAP[0]*px+gapH+(s-GAP[1])*px:GAP[0]*px+(s-GAP[0])/(GAP[1]-GAP[0])*gapH),H=y(NOW)+38;
- let heads='',body='',lines='',axis='',marks='';const at=[],boxes=[];
+ let heads='',body='',lines='',axis='',marks='';const boxes=[];
  for(const {c,x,threads:mine,shut,w} of out){
   heads+=`<button class="colhead ${w<112?'slim':''}" data-col="${c}" aria-expanded="${!shut}" title="${shut?'Open':'Collapse'} column" style="left:${x}px;width:${w-4}px">${icon(c)}<span>${who[c][0]}</span></button>`;
   lines+=`<div class="col" style="left:${x-5}px"></div>`;
@@ -171,13 +170,12 @@ function draw(){
    body+=`<button class="fold" data-thread="${t.id}" aria-expanded="${!off}" aria-label="${off?'Open':'Collapse'} thread ${t.id}" style="left:${L}px;top:${a-LABEL-3}px">${off?'+'+n:tiny?'−':`− Thread #${t.id}`}</button>`;
    if(off){body+=`<button class="strip" data-thread="${t.id}" aria-label="Open thread ${t.id}, ${n} posts" style="${paint(t.by)};left:${L}px;width:24px;top:${a}px;height:${Math.max(12,y(t.e)-a)}px"></button>`;continue}
    for(const [q,i] of t.at){const you=q.by==='you',h=you?YOU:Math.max(16,y(q.e)-y(q.s)-2),top=you?y(q.e)-YOU-2:y(q.s),left=L+i*(lane+4),st=state(p,q),also=roots(q).filter(r=>r!==t.id);
-    if(q===p)at.push(left);boxes.push({q,t:t.id,x:left,y:top,w:lane,h,last:i===Math.max(...t.at.map(a=>a[1]))});
+    boxes.push({q,t:t.id,x:left,y:top,w:lane,h,last:i===Math.max(...t.at.map(a=>a[1]))});
     let free=Math.floor((h-30)/19.6);const tags=[q.tag,also.length&&`Also in #${also.join(', #')}`].filter(Boolean).filter(()=>free>1&&free--);
     body+=`<button class="post ${q.live?(st==='sel'?'live sel':'live'):st}" data-post="${q.id}" aria-pressed="${q===p}" aria-label="${num(q)} ${name(q)}: ${q.live?'is responding':q.t}" style="${paint(q.by)};--n:${free};left:${left}px;width:${lane}px;top:${top}px;height:${h}px"><span class="in"><span class="no">${q.id?num(q):''}</span><b>${name(q)}</b>${free>0?`<span class="txt">${q.live?'is responding…':q.t}</span>`:''}${tags.map(e=>`<span class="tag">${e}</span>`).join('')}</span></button>`}}}
  for(let s=0;s<=NOW;s+=60){if(sq&&s>GAP[0]&&s<GAP[1])continue;lines+=`<div class="tick" style="top:${y(s)}px"></div>`;axis+=`<span style="top:${y(s)}px">${clock(s).slice(0,5)}</span>`}
  marks=`<div class="mark now" style="top:${y(NOW)+12}px"><span>Now</span></div>`;
  if(p&&p.by!=='you'){lines=`<div class="after" style="top:${y(p.s)}px"></div>`+lines;marks+=`<div class="mark" style="top:${y(p.s)}px"><span ${out[0].w<130?'class="side"':''}>${out[0].w<130?clock(p.s).slice(0,5):`Prompt at ${clock(p.s)}`}</span></div>`}
- if(p?.calls)for(const l of at)marks+=`<div class="earlier" title="Earlier calls in this turn" style="${paint(p.by)};left:${l-5}px;top:${y(p.calls[0][0])}px;height:${y(p.s)-y(p.calls[0][0])}px"></div>`;
  v.innerHTML=`<div class="canvas z${tiny?0:1} ${lane<100?'snug':''}" style="height:${H+50}px"><div class="heads">${heads}</div><div class="axis">${axis}</div><div class="grid" style="height:${H}px">${lines}${sq?`<div class="gap" style="top:${y(GAP[0])}px;height:24px;line-height:24px"><span>About 9 minutes with no posts</span></div>`:''}${body}${marks}${p?`<svg class="links ${fresh?'fresh':''}" aria-hidden="true">${connect(p,boxes)}</svg>`:''}</div></div>`;fresh=false;
  $('level').textContent=zooms[zoom];$('out').disabled=!zoom;$('in').disabled=zoom===2;panel(p)}
 

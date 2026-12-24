@@ -195,6 +195,31 @@ describe('alerts', () => {
     expect(latest(by('Ada')[2]!)).toContain('STOP THAT');
   });
 
+  it('gives everyone every first post of the opening round', async () => {
+    const first = (name: string) => does(post(`First post by ${name}`), finish('wait'));
+    h = await harness({ brain: script({ Ada: [first('Ada'), wait], Bo: [first('Bo'), wait], Cy: [first('Cy'), wait] }) });
+    const conn = await h.addConnection('Fake');
+    const ids: string[] = [];
+    for (const name of ['Ada', 'Bo', 'Cy']) ids.push(await h.addAgent(name, conn));
+    const { id } = await h.api('POST', '/runs', { directive: 'Build.', agentIds: ids, folder: h.folder, postingOrder: ids, ...alerts });
+    await runEnded(h, id);
+    for (const other of ['Bo', 'Cy']) expect(text(by('Ada').at(-1)!)).toContain(`    First post by ${other}`);
+  });
+
+  it('keep going when a team is brought back', async () => {
+    h = await harness({ brain: script({ Ada: [does(post('OLD NEWS'), finish('wait')), wait], Bo: [wait, wait, does(call('read_board', { view: 'unread' }))] }) });
+    const id = await start(['Ada', 'Bo'], alerts);
+    await runEnded(h, id);
+    const before = by('Bo').length;
+    await h.api('POST', `/runs/${id}/reassemble`, { body: 'ONE MORE THING', mentions: ['Bo'] });
+    const ended = await runEnded(h, id);
+    expect(ended.run.postsAs).toBe('alerts');
+    const again = by('Bo')[before]!;
+    expect(text(again)).toContain('OLD NEWS');
+    expect(text(again).split('ONE MORE THING')).toHaveLength(2);
+    expect(h.app.db.all("SELECT 1 FROM marks WHERE ended_at IS NULL AND kind = 'responding'")).toEqual([]);
+  });
+
   it('says what does not fit, and every post stays within reach', async () => {
     const long = (n: number) => `${n}: ${'x'.repeat(7000)}`;
     const pages: any[] = [];

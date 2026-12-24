@@ -255,8 +255,8 @@ function timeline(state: State, programs: ProgramRow[], pictures: Picture[], cha
 }
 
 const STYLE = `
-:root{color-scheme:light dark;--bg:#f8f9f9;--field:#fff;--panel:#e9eef3;--text:#1b2537;--muted:#566175;--rule:#cfd7e0;--bad:#a3261b;--add:#dcebe0;--del:#f6dedb}
-@media(prefers-color-scheme:dark){:root{--bg:#161d29;--field:#1d2635;--panel:#232d3d;--text:#edf1f6;--muted:#a7b3c4;--rule:#3a475b;--bad:#ff9d8a;--add:#1f4034;--del:#532b2b}}
+:root{color-scheme:light dark;--bg:#f7f0e3;--field:#fffaf0;--panel:#eadfcb;--text:#33241b;--muted:#665344;--rule:#d6c8ae;--bad:#9c1f1f;--add:#dfe3c0;--del:#f3d3c7}
+@media(prefers-color-scheme:dark){:root{--bg:#231c18;--field:#2d2520;--panel:#382e27;--text:#f4e9d7;--muted:#bfae9b;--rule:#4b3e35;--bad:#ff9f8c;--add:#3c4326;--del:#5a2f26}}
 *{box-sizing:border-box}body{margin:0 auto;max-width:60rem;padding:2rem 1.2rem 4rem;background:var(--bg);color:var(--text);font:17px/1.5 system-ui,sans-serif}
 h1{margin:0 0 .3rem;font-size:1.9rem}h2{margin:2.4rem 0 .8rem;border-top:2px solid var(--text);padding-top:1rem}h3{margin:0;font-size:1rem}
 .muted,time{color:var(--muted)}.bad{color:var(--bad)}code,pre{font-family:ui-monospace,Consolas,monospace;font-size:.86em;overflow-wrap:anywhere}
