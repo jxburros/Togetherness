@@ -554,8 +554,11 @@ export class Db {
       try { fs.chmodSync(file, 0o600); } catch { /* best effort */ }
     }
     this.raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = OFF; PRAGMA busy_timeout = 4000;');
-    this.raw.exec(SCHEMA);
-    this.migrate();
+    // Together, so that it is flushed to the disk once instead of for every statement, and an upgrade that is cut off leaves nothing half done.
+    this.tx(() => {
+      this.raw.exec(SCHEMA);
+      this.migrate();
+    });
   }
 
   /** Bring a database made by an earlier build up to the current shape. */

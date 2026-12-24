@@ -226,6 +226,22 @@ describe('live estimate for hidden reasoning', () => {
   });
 });
 
+describe('bringing a database up to date', () => {
+  it('does all of it or nothing', () => {
+    const file = path.join(tempDir('db'), 'app.sqlite');
+    const store = new Db(file);
+    const columns = () => store.all<{ name: string }>('PRAGMA table_info(runs)').map((column) => column.name);
+    // As an earlier build left it, with something in the way of a late step.
+    store.raw.exec('ALTER TABLE runs DROP COLUMN options; ALTER TABLE runs DROP COLUMN archived_at; PRAGMA user_version = 0; ALTER TABLE models RENAME COLUMN max_output_tokens TO other');
+    expect(() => new Db(file)).toThrow();
+    expect(columns()).not.toContain('options');
+    store.raw.exec('ALTER TABLE models RENAME COLUMN other TO max_output_tokens');
+    new Db(file).close();
+    expect(columns()).toEqual(expect.arrayContaining(['options', 'archived_at']));
+    store.close();
+  });
+});
+
 describe('output limit', () => {
   it('defaults to 50,000 and moves models left at the old default once', () => {
     const file = path.join(tempDir('db'), 'app.sqlite');
