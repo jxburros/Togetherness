@@ -15,6 +15,16 @@ export const WEB_LEVELS: Array<[WebLevel, string, string]> = [
   ['sites', 'Sites I list, and pages I allow', 'Agents read the listed sites without asking. For any other page they ask you on the board.'],
 ];
 
+/**
+ * What the list of sites starts with; the user can change all of it. Only sites
+ * where strangers cannot publish and that do not fetch other sites for whoever
+ * asks, so no code hosts, package registries, forums, archives or search.
+ */
+export const STARTER_SITES = [
+  'developer.mozilla.org', 'docs.python.org', 'nodejs.org', 'www.typescriptlang.org', 'react.dev', 'www.w3.org', 'www.rfc-editor.org', 'www.sqlite.org', 'www.postgresql.org',
+  'www.nist.gov', 'www.nasa.gov', 'www.britannica.com',
+];
+
 /** Site names out of what was typed, one per line or with commas. */
 export const siteList = (text: string) => text.split(/[\s,]+/).filter(Boolean);
 

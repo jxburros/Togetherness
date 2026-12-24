@@ -431,6 +431,8 @@ Off unless you choose otherwise under **What agents get** on New run. **What age
 
 Agents get one tool, `read_web`, which gives the text of a page with its links. They cannot search, sign in, fill in forms, download files or send anything but the address itself.
 
+**The list of sites** starts with twelve that have official documentation or reference works, such as `developer.mozilla.org` and `docs.python.org`. They were chosen because strangers cannot publish there, which makes misleading pages less likely but not impossible. Remove or add any; your list is remembered in that browser. **Restore starter list** puts back the ones you removed and keeps your own. Think twice before adding code hosts, package registries and forums, where anyone can publish, or archives and translation sites, which can fetch pages from other sites.
+
 **Asking you.** A request is a question on the board with the full address, the name of the site and the agent's reason. You answer **Just this page**, **This site for the run** or **No**. The agent can do other work meanwhile; if the team runs out of it, the run pauses until you answer. The app writes the request, so an agent cannot make one address look like another, and only the answer to such a request gives permission. At most five requests can wait at once.
 
 **Reading can also give something away.** Whoever runs a site sees every address it is asked for, and an agent could put something from your files in one. The request warns you when an address is long or carries extra data. Be careful with approving a whole site that anyone can publish on, such as one that hosts other people's projects.

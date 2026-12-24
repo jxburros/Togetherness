@@ -5,7 +5,7 @@ import { CAPABILITY_VIEWS, type CapabilityView } from './Capabilities';
 import { api, count, money, useAction, useLive } from './api';
 import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
 import type { GlobalBoardSummary } from './GlobalBoard';
-import { siteList, WEB_LEVELS, type WebLevel } from './Internet';
+import { siteList, STARTER_SITES, WEB_LEVELS, type WebLevel } from './Internet';
 import type { LibrariesState } from './Libraries';
 import { Place, placeReady, type FoldersState } from './Folders';
 import type { ConnectionView } from './Providers';
@@ -45,7 +45,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const [leaders, setLeaders] = useState<boolean>(saved.leaders === true);
   const [runCode, setRunCode] = useState<boolean>(saved.runCode !== false);
   const [webLevel, setWebLevel] = useState<WebLevel>(WEB_LEVELS.some(([level]) => level === saved.webLevel) ? saved.webLevel : 'off');
-  const [webSites, setWebSites] = useState<string>(typeof saved.webSites === 'string' ? saved.webSites : '');
+  const [webSites, setWebSites] = useState<string>(typeof saved.webSites === 'string' ? saved.webSites : STARTER_SITES.join('\n'));
+  const missingSites = STARTER_SITES.filter((site) => !siteList(webSites).includes(site));
   const libraries = useLive<LibrariesState>('/libraries', ['libraries']);
   /** A board's id, '' for none, or 'new'. */
   /** By agent. Not remembered: a secret left over from the last run would be easy to miss. */
@@ -174,9 +175,12 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
             </select>
           </label>
           {webLevel === 'sites' ? (
-            <label>Sites, one per line
-              <textarea rows={3} value={webSites} placeholder={'developer.mozilla.org\ndocs.python.org'} onChange={(event) => setWebSites(event.target.value)} />
-            </label>
+            <>
+              <label>Sites, one per line
+                <textarea rows={6} value={webSites} onChange={(event) => setWebSites(event.target.value)} />
+              </label>
+              {missingSites.length ? <div><button type="button" className="btn link small flush" onClick={() => setWebSites([...siteList(webSites), ...missingSites].join('\n'))}>Restore starter list</button> <span className="muted small">Keeps the sites you added.</span></div> : null}
+            </>
           ) : null}
           <span className="muted small">{WEB_LEVELS.find(([level]) => level === webLevel)![2]}{webLevel === 'off' ? '' : ' A page can carry instructions meant to mislead agents, and a site sees every address they ask it for. Take care with a folder that holds anything private.'}{webLevel === 'sites' ? ' Each name counts exactly as written: example.com does not include www.example.com.' : ''}</span>
         </div>
