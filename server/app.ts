@@ -23,6 +23,8 @@ import { openCommand, openFolder } from './open-folder.js';
 import { applyCatalogRates, priceCandidates } from './rates.js';
 import { buildExport } from './export.js';
 import type { Fetch } from './registries.js';
+import { Setups } from './setups.js';
+import { deleteTag, renameTag, setTags, tagMany, tagsByAgent } from './tags.js';
 import { RunManager } from './runner/manager.js';
 import { Updater, type UpdateOptions } from './updates.js';
 import { Ledger } from './usage.js';
@@ -281,15 +283,16 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   };
   api.get('/agents', wrap(() => {
     const totals = agentTotals(db);
+    const tags = tagsByAgent(db);
     return db.all<Parameters<typeof agentView>[0]>('SELECT * FROM agents WHERE deleted_at IS NULL ORDER BY created_at')
-      .map((row) => ({ ...agentView(row), ...(totals.get(row.id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0 }) }));
+      .map((row) => ({ ...agentView(row), tags: tags.get(row.id) ?? [], ...(totals.get(row.id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0 }) }));
   }));
   api.get('/agents/deleted', wrap(() => deletedAgents(db)));
   api.get('/agents/:id', wrap((req) => {
     const id = param(req, 'id');
     const row = db.get<Parameters<typeof agentView>[0] & { deleted_at: number | null }>('SELECT * FROM agents WHERE id = ?', id);
     if (!row) throw new InputError('Unknown agent.');
-    return { ...agentView(row), connectionName: providers.row(row.connection_id)?.name ?? null, deletedAt: row.deleted_at, history: runs.agentRuns(id) };
+    return { ...agentView(row), tags: tagsByAgent(db).get(id) ?? [], connectionName: providers.row(row.connection_id)?.name ?? null, deletedAt: row.deleted_at, history: runs.agentRuns(id) };
   }));
   api.post('/agents', wrap((req) => {
     const fields = agentInput(req.body ?? {});
@@ -298,6 +301,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
       const picture = req.body.picture ? savePicture(db, req.body.picture) : null;
       db.run('INSERT INTO agents (id, name, connection_id, model, instructions, look, picture, capabilities, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         id, fields.name, fields.connectionId, fields.model, fields.instructions, nextLook(db), picture, fields.capabilities ?? null, Date.now());
+      if (req.body.tags !== undefined) setTags(db, id, req.body.tags);
     });
     hub.emit('agents');
     return { id };
@@ -312,6 +316,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
       // Corrections made by hand were about the old model.
       const sameModel = before.connection_id === fields.connectionId && before.model === fields.model;
       if (fields.capabilities !== undefined || !sameModel) db.run('UPDATE agents SET capabilities = ? WHERE id = ?', fields.capabilities ?? null, id);
+      if (req.body.tags !== undefined) setTags(db, id, req.body.tags);
       // Leaving `picture` out keeps the current one; null goes back to the default block.
       if (req.body.picture !== undefined) {
         db.run('UPDATE agents SET picture = ? WHERE id = ?', req.body.picture === null ? null : savePicture(db, req.body.picture), id);
@@ -322,9 +327,17 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
   api.delete('/agents/:id', wrap((req) => {
     db.run('UPDATE agents SET deleted_at = ? WHERE id = ?', Date.now(), param(req, 'id'));
+    db.run('DELETE FROM agent_tags WHERE agent_id = ?', param(req, 'id'));
     prunePictures(db);
     hub.emit('agents');
   }));
+  const tagged = (change: (body: Record<string, unknown>) => void) => wrap((req) => {
+    change(req.body ?? {});
+    hub.emit('agents');
+  });
+  api.post('/tags', tagged((body) => tagMany(db, body)));
+  api.post('/tags/rename', tagged((body) => renameTag(db, body)));
+  api.post('/tags/delete', tagged((body) => deleteTag(db, body.tag)));
   api.get('/pictures/:id', wrap((req, res) => {
     const picture = readPicture(db, param(req, 'id'));
     if (!picture) {
@@ -392,6 +405,19 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.post('/folders', wrap((req) => ({ id: runs.folders.add(req.body ?? {}) })));
   api.patch('/folders/:id', wrap((req) => runs.folders.change(param(req, 'id'), req.body ?? {})));
   api.delete('/folders/:id', wrap((req) => runs.folders.remove(param(req, 'id'))));
+
+  // ---- saved setups ----
+  const setups = new Setups(db, runs.folders);
+  const changed = <T>(result: T): T => {
+    hub.emit('setups');
+    return result;
+  };
+  api.get('/setups', wrap(() => setups.list()));
+  api.post('/setups', wrap((req) => changed({ id: setups.create(req.body ?? {}) })));
+  api.patch('/setups/:id', wrap((req) => changed(setups.change(param(req, 'id'), req.body ?? {}))));
+  api.post('/setups/:id/copy', wrap((req) => changed({ id: setups.copy(param(req, 'id')) })));
+  api.delete('/setups/:id', wrap((req) => changed(setups.remove(param(req, 'id')))));
+  api.get('/runs/:id/setup', wrap((req) => setups.ofRun(param(req, 'id'))));
 
   // ---- runs ----
   api.get('/runs', wrap((req) => ({ runs: runs.list(Math.max(1, Math.floor(Number(req.query.limit)) || 100)), total: runs.count(), activeRunIds: runs.activeRuns().map((run) => run.id) })));
@@ -462,6 +488,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.post('/runs/:id/limits', wrap((req) => runs.controller(param(req, 'id')).setLimits(req.body ?? {})));
   api.post('/runs/:id/posts', wrap((req) => runs.controller(param(req, 'id')).userPost(req.body ?? {})));
   api.post('/runs/:id/posts/:post/respond', wrap((req) => runs.controller(param(req, 'id')).userRespond(param(req, 'post'), req.body ?? {})));
+  api.post('/runs/:id/posts/:post/mark', wrap((req) => runs.controller(param(req, 'id')).userMark(param(req, 'post'), req.body?.mark)));
+  api.get('/runs/:id/posts/:post/seen', wrap((req, res) => { res.json(runs.seen(param(req, 'id'), Number(param(req, 'post')))); }));
   api.post('/runs/:id/restore', wrap((req) => ({ results: runs.restore(param(req, 'id'), req.body?.paths, req.body?.force) })));
 
   api.post('/runs/:id/designate', wrap((req) => runs.designate(param(req, 'id'), req.body ?? {})));

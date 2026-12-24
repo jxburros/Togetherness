@@ -345,6 +345,67 @@ CREATE TABLE IF NOT EXISTS global_reads (
   UNIQUE (board_id, thread, run_id, agent_id)
 );
 
+-- Every model call of a run, with the moment its prompt was gathered: what came later cannot have been in it.
+CREATE TABLE IF NOT EXISTS calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  turn INTEGER NOT NULL,
+  request_id TEXT,
+  gathered_at INTEGER NOT NULL,
+  -- The newest post and file change at that moment.
+  last_post_id INTEGER NOT NULL,
+  last_change_id INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS calls_run ON calls (run_id, agent_id, id);
+
+-- Posts and file versions in an agent's prompt: from the first call that held them up to, not including, until_call.
+CREATE TABLE IF NOT EXISTS context_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  -- 'post' or 'file'; ref is the post's number or the file's path.
+  kind TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  revision TEXT,
+  -- 'full', or 'alert' when the agent was only told of it.
+  level TEXT NOT NULL,
+  how TEXT NOT NULL,
+  from_call INTEGER NOT NULL,
+  until_call INTEGER
+);
+CREATE INDEX IF NOT EXISTS context_items_agent ON context_items (run_id, agent_id, from_call);
+
+-- "Responding" and "on it". Not answers: a question with a mark is still open.
+CREATE TABLE IF NOT EXISTS marks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  post_id INTEGER NOT NULL,
+  author_id TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  ended_at INTEGER,
+  -- 'posted', 'turn', 'done', 'dropped' or 'left'.
+  ended_why TEXT
+);
+CREATE INDEX IF NOT EXISTS marks_run ON marks (run_id, post_id);
+
+-- What each agent asked to be given in full from then on.
+CREATE TABLE IF NOT EXISTS reading (run_id TEXT NOT NULL, agent_id TEXT NOT NULL, wants TEXT NOT NULL, PRIMARY KEY (run_id, agent_id));
+
+CREATE TABLE IF NOT EXISTS agent_tags (agent_id TEXT NOT NULL, tag TEXT NOT NULL COLLATE NOCASE, PRIMARY KEY (agent_id, tag));
+
+-- New run forms the user saved.
+CREATE TABLE IF NOT EXISTS setups (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  form TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL,
@@ -531,6 +592,13 @@ export class Db {
     if (!has('runs', 'title')) this.raw.exec('ALTER TABLE runs ADD COLUMN title TEXT');
     if (!has('runs', 'own_folder')) this.raw.exec('ALTER TABLE runs ADD COLUMN own_folder INTEGER NOT NULL DEFAULT 0');
     if (!has('runs', 'cleared_at')) this.raw.exec('ALTER TABLE runs ADD COLUMN cleared_at INTEGER');
+    // Lists for a post that answers several; thread_id and reply_to then hold the first of each.
+    // written_unseen: posts in its threads that went up while it was being written. call_id: the call that wrote it.
+    for (const [column, type] of [['threads', 'TEXT'], ['replies_to', 'TEXT'], ['written_unseen', 'TEXT'], ['call_id', 'INTEGER']] as const) if (!has('posts', column)) this.raw.exec(`ALTER TABLE posts ADD COLUMN ${column} ${type}`);
+    // 'alerts', or null for runs whose agents are given posts in full.
+    if (!has('runs', 'posts_as')) this.raw.exec('ALTER TABLE runs ADD COLUMN posts_as TEXT');
+    // 'random' or a list of agent ids. Null when everyone started at once, and on older runs, which did not keep it.
+    if (!has('runs', 'posting_order')) this.raw.exec('ALTER TABLE runs ADD COLUMN posting_order TEXT');
     this.raw.exec('DROP TABLE IF EXISTS usage_refreshes');
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {

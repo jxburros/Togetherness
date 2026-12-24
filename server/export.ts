@@ -108,13 +108,14 @@ function diffHtml(patch: string): string {
 
 function askLines(post: PostView): string[] {
   const lines: string[] = [];
+  if (post.marks.length) lines.push(...post.marks.map((mark) => `${mark.author} ${mark.done ? 'took this on and finished' : mark.kind === 'on_it' ? 'took this on' : 'was responding'}`));
   if (post.ask) lines.push(`${post.ask.choices.length ? `Question (${post.ask.choices.join(' / ')})` : 'Acknowledgement'} asked of ${post.ask.of.join(', ')}${post.ask.waitingOn.length ? `; no response from ${post.ask.waitingOn.join(', ')}` : ''}`);
   for (const response of post.responses) lines.push(`${response.author}: ${response.choice ?? 'acknowledged'}${response.note ? ` (${response.note})` : ''}`);
   return lines;
 }
 
 function postHeading(post: PostView): string {
-  return `#${post.id} ${post.author}${post.mentions.length ? ` to ${post.mentions.join(', ')}` : ''}${post.replyTo ? ` (reply to #${post.replyTo})` : ''}`;
+  return `#${post.id} ${post.author}${post.mentions.length ? ` to ${post.mentions.join(', ')}` : ''}${post.repliesTo.length ? ` (reply to ${post.repliesTo.map((id) => `#${id}`).join(', ')})` : ''}${post.unseen.length ? ` (written without seeing ${post.unseen.map((id) => `#${id}`).join(', ')})` : ''}`;
 }
 
 function boardMarkdown(state: State): string {
@@ -361,6 +362,9 @@ export function buildExport(db: Db, runs: RunManager, id: string): { name: strin
       name: 'run.json',
       data: JSON.stringify({
         format: 'togetherness-run', version: 1, ...rest, activity, requests,
+        // Every model call with the moment its prompt was put together, and which posts and file versions were in it: from one call up to, not including, another.
+        calls: db.all('SELECT id, agent_id AS agentId, turn, gathered_at AS gatheredAt, last_post_id AS lastPost FROM calls WHERE run_id = ? ORDER BY id', id),
+        inPrompt: db.all('SELECT agent_id AS agentId, kind, ref, revision, level, how, from_call AS fromCall, until_call AS untilCall FROM context_items WHERE run_id = ? ORDER BY id', id),
         looks: state.looks.map((look, index) => ({ ...look, file: pictures[index]!.name, clip: look.clip ? clipName(pictures[index]!.name) : null })),
         codeRuns: programs.map((program) => ({ ...program, args: parseJson<string[]>(program.args, []) })),
         changes,

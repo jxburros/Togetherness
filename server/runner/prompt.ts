@@ -56,6 +56,7 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
         ? `- ${has('read_web') ? 'You cannot run code, and can read on the internet only with read_web; pages in the folder have no internet.' : 'You cannot run code or reach the internet.'} You can look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.`
         : has('read_web') ? '- You cannot run code or open a browser, and can read on the internet only with read_web.' : '- You cannot run code, open a browser or reach the internet.',
     '- A post wakes the agents it mentions. A reply that mentions no teammate wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes wake nobody; you are told what teammates changed when you next act.',
+    ...(has('read_board') ? ["- The board so far is in your first briefing. After that you get alerts: who posted, where and whether it concerns you, without the text. read_board opens posts, several at once, and next_time in it sets which ones you are given in full from then on; to begin with that is what is addressed to you. Posts from Jeffrey and from the runner always arrive in full."] : []),
     '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file changes during the review, agents who had already approved are asked again. State only what is true of the files as they are now.',
     '- If every agent is waiting and nothing is pending, the run ends. If a post that asks Jeffrey something (Jeffrey in mentions, with ask) is still unanswered then, the run pauses for the answer instead.',
   ];
@@ -94,12 +95,15 @@ function capabilityLines(agent: PromptAgent, run: PromptRun): string[] {
 
 export function formatPost(post: PostView): string {
   const parts = [`#${post.id} ${post.author}`];
-  if (post.replyTo) parts.push(`(reply to #${post.replyTo}, thread #${post.threadId})`);
+  const numbers = (ids: number[]) => ids.map((id) => `#${id}`).join(', ');
+  if (post.repliesTo.length) parts.push(`(reply to ${numbers(post.repliesTo)}, ${post.threads.length > 1 ? 'threads' : 'thread'} ${numbers(post.threads)})`);
+  if (post.unseen.length) parts.push(`(written without seeing ${numbers(post.unseen)}, posted meanwhile)`);
   if (post.mentions.length) parts.push(`[to: ${post.mentions.join(', ')}]`);
   if (post.files.length) parts.push(`[files: ${post.files.map(formatFileRef).join(', ')}]`);
   const lines = [parts.join(' '), indent(post.body)];
   if (post.ask) lines.push(`    ${describeAsk(post)}`);
   if (post.responses.length) lines.push(`    Responses: ${post.responses.map((response) => `${response.author}: ${response.choice ?? 'acknowledged'}${response.note ? ` (${response.note})` : ''}`).join('; ')}`);
+  for (const mark of post.marks) lines.push(`    ${mark.author} ${mark.done ? 'took this on and is done' : mark.kind === 'on_it' ? 'is on it' : 'is responding'}.`);
   return lines.join('\n');
 }
 
@@ -202,8 +206,38 @@ function reviewSection(review: ReviewRequest): string[] {
   return lines;
 }
 
+/** What an agent is given of the board when it is not handed every post as a notification. */
+export interface BoardNews {
+  /** The board as a whole, for an agent that has none of it yet or lost it, with the older posts there was no room for. */
+  soFar: { posts: PostView[]; omitted: PostView[] } | null;
+  /** New posts with their text. */
+  posts: PostView[];
+  /** One line for each of the others. */
+  alerts: string[];
+  /** What others are doing about posts. */
+  marks: string[];
+}
+
+export const NO_BOARD_NEWS: BoardNews = { soFar: null, posts: [], alerts: [], marks: [] };
+
+export const hasBoardNews = (news: BoardNews) => !!(news.soFar?.posts.length || news.posts.length || news.alerts.length || news.marks.length);
+
+function boardSection(news: BoardNews): string[] {
+  const lines: string[] = [];
+  if (news.soFar?.posts.length) {
+    const { posts, omitted } = news.soFar;
+    lines.push('', 'The message board so far:');
+    if (omitted.length) lines.push(`(${omitted.length} earlier post${omitted.length === 1 ? '' : 's'} left out for length: #${omitted[0]!.id}${omitted.length > 1 ? ` to #${omitted.at(-1)!.id}` : ''})`);
+    for (const post of posts) lines.push('', formatPost(post));
+  }
+  if (news.posts.length) lines.push('', 'New posts:', ...news.posts.flatMap((post) => ['', formatPost(post)]));
+  if (news.alerts.length) lines.push('', 'Alerts, for new posts you have not been given the text of:', ...news.alerts);
+  if (news.marks.length) lines.push('', 'What others are doing about posts:', ...news.marks);
+  return lines;
+}
+
 /** What reached an agent in the middle of its turn. Follows the results of its latest tool calls. */
-export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null, files: FileNews[] = [], providers: string[] = [], space: SpaceNews = { messages: [], changes: [] }, privately: string[] = []): string {
+export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null, files: FileNews[] = [], providers: string[] = [], space: SpaceNews = { messages: [], changes: [] }, privately: string[] = [], board: BoardNews = NO_BOARD_NEWS): string {
   const lines = ['This arrived while you were working. Take it into account before you continue.'];
   if (note) lines.push('', note);
   if (review) lines.push(...reviewSection(review));
@@ -211,6 +245,7 @@ export function midTurnUpdate(notifications: Notification[], review: ReviewReque
   lines.push(...newsSection(files), ...spaceSection(space));
   lines.push(...privateSection(privately));
   for (const notification of notifications) lines.push(...formatNotification(notification));
+  lines.push(...boardSection(board));
   return lines.join('\n');
 }
 
@@ -229,6 +264,8 @@ export interface Briefing {
   team: string[];
   /** Posts that still wait for a response from this agent and are not among the notifications. */
   owed: PostView[];
+  /** False when the agent opens posts itself; then they are only named. */
+  owedInFull: boolean;
   /** Model responses allowed in this turn. */
   turnSteps: number;
   /** The date and time, in words. */
@@ -243,6 +280,7 @@ export interface Briefing {
   review: ReviewRequest | null;
   /** Set on the agent's first turn. */
   opening: OpeningView | null;
+  board?: BoardNews;
 }
 
 export type OpeningView =
@@ -279,15 +317,16 @@ export function briefing(input: Briefing): string {
   if (input.notifications.length) {
     lines.push('', `Notifications (${input.notifications.length}):`);
     for (const notification of input.notifications) lines.push(...formatNotification(notification));
-  } else {
+  } else if (!input.board || !hasBoardNews(input.board)) {
     lines.push('', 'No new notifications.');
   }
+  if (input.board) lines.push(...boardSection(input.board));
   lines.push(...privateSection(input.privately));
   if (input.providers.length) lines.push('', ...input.providers);
   lines.push(...newsSection(input.files), ...spaceSection(input.space));
   if (input.owed.length) {
     lines.push('', 'Still waiting for your response:');
-    for (const post of input.owed) lines.push('', formatPost(post));
+    for (const post of input.owed) lines.push(...(input.owedInFull ? ['', formatPost(post)] : [`- #${post.id} ${post.author}`]));
   }
   const shown = new Set([...input.notifications.map((notification) => notification.post.id), ...input.owed.map((post) => post.id)]);
   const others = input.recent.filter((post) => !shown.has(post.id));
