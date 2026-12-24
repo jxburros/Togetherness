@@ -21,7 +21,10 @@ import { InputError, presets, Providers } from './providers.js';
 import { openPages } from './player.js';
 import { openCommand, openFolder } from './open-folder.js';
 import { applyCatalogRates, priceCandidates } from './rates.js';
-import { buildExport } from './export.js';
+import { agentExportParts, buildAgentExport } from './agent-export.js';
+import { buildExport, runExportParts } from './export.js';
+import type { Download } from './export-parts.js';
+import { addNote, changeNote, deleteNote, notesOn } from './notes.js';
 import type { Fetch } from './registries.js';
 import { Setups } from './setups.js';
 import { deleteTag, renameTag, setTags, tagMany, tagsByAgent } from './tags.js';
@@ -265,6 +268,11 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     return { applied };
   }));
 
+  const send = (res: Response, { file, type, data }: Download) => {
+    res.set({ 'Content-Type': type, 'Content-Disposition': `attachment; filename="${file}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(data);
+  };
+
   // ---- agents ----
   const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null }) =>
     ({ id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions, look: row.look, picture: row.picture, capabilitiesByHand: storedCapabilities(row.capabilities) });
@@ -292,8 +300,13 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     const id = param(req, 'id');
     const row = db.get<Parameters<typeof agentView>[0] & { deleted_at: number | null }>('SELECT * FROM agents WHERE id = ?', id);
     if (!row) throw new InputError('Unknown agent.');
-    return { ...agentView(row), tags: tagsByAgent(db).get(id) ?? [], connectionName: providers.row(row.connection_id)?.name ?? null, deletedAt: row.deleted_at, history: runs.agentRuns(id) };
+    return { ...agentView(row), tags: tagsByAgent(db).get(id) ?? [], connectionName: providers.row(row.connection_id)?.name ?? null, deletedAt: row.deleted_at, notes: notesOn(db, id), history: runs.agentRuns(id) };
   }));
+  api.get('/agents/:id/export', wrap((req, res) => send(res, buildAgentExport(db, runs, param(req, 'id'), req.query))));
+  api.get('/agents/:id/export/parts', wrap((req) => agentExportParts(db, runs, param(req, 'id'), req.query.run)));
+  api.post('/agents/:id/notes', wrap((req) => addNote(db, hub, param(req, 'id'), req.body?.body)));
+  api.patch('/agent-notes/:id', wrap((req) => changeNote(db, hub, Number(param(req, 'id')), req.body?.body)));
+  api.delete('/agent-notes/:id', wrap((req) => deleteNote(db, hub, Number(param(req, 'id')))));
   api.post('/agents', wrap((req) => {
     const fields = agentInput(req.body ?? {});
     const id = newId('agent');
@@ -473,10 +486,9 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.post('/runs/:id/leader/remove', wrap((req) => runs.controller(param(req, 'id')).removeLeader()));
   api.get('/runs/:id/made/:made', wrap((req, res) => play(req, res, runs.madeFile(param(req, 'id'), Number(param(req, 'made'))))));
   api.get('/runs/:id/export', wrap((req, res) => {
-    const { name, zip } = buildExport(db, runs, param(req, 'id'));
-    res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${name}.zip"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-    res.end(zip);
+    send(res, buildExport(db, runs, param(req, 'id'), req.query.parts));
   }));
+  api.get('/runs/:id/export/parts', wrap((req) => runExportParts(db, runs, param(req, 'id'))));
   api.post('/runs/:id/reassemble', wrap((req) => {
     if (updater.installing) throw new InputError('The app is updating and will restart in a moment. Bring the team back after that.');
     runs.reassemble(param(req, 'id'), req.body ?? {});

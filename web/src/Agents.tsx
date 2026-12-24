@@ -43,7 +43,7 @@ const GROUP_KEY = 'togetherness.agentGroups';
 export function Agents({ go }: { go: (route: string) => void }) {
   const agents = useLive<AgentView[]>('/agents', ['agents', 'runs', 'history']);
   const connections = useLive<ConnectionView[]>('/connections', ['providers']);
-  const deleted = useLive<Array<Look & { id: string; name: string; model: string; runs: number }>>('/agents/deleted', ['agents']);
+  const deleted = useLive<Array<Look & { id: string; name: string; model: string; runs: number }>>('/agents/deleted', ['agents', 'history']);
   const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<Sort>(() => SORTS.find(([key]) => key === window.localStorage.getItem(SORT_KEY))?.[0] ?? 'recent');
