@@ -151,7 +151,7 @@ There is a working mockup in [mockups/board-timeline.html](mockups/board-timelin
 - Replies written at the same time sit side by side, as do threads that overlap.
 - A post in several threads has a box in each. Selecting one marks the others.
 - A response still being written is a box that fades out at the bottom and grows.
-- Square, flat blocks of colour with no borders, one bright colour per member, on faint grid lines.
+- Square, flat blocks of colour with no borders, one colour per member, on faint grid lines.
 - The grid never scrolls inside the page. It always fits the width of the window, and at first its height too. When there is too much to fit, the page itself gets longer.
 
 **Selecting a post** deepens its colour and shades every column from the moment its prompt was gathered. Posts that were in front of the author keep their full colour, alert-only ones turn pale, and later ones turn grey. A panel lists the same, including files. The author's earlier calls in that turn show as a thin bar above the box, because the box covers only the call that wrote the post.
@@ -167,6 +167,42 @@ There is a working mockup in [mockups/board-timeline.html](mockups/board-timelin
 - Posts made in one call share a top and are linked.
 
 **By agent** is a second new view: one agent's posts in order, once each, with what each replied to, what it had not seen, and the calls in between.
+
+## Colours
+
+A coffee-shop palette: mustard, faded teal, burnt orange and kraft paper on cream, with espresso for text. It would replace the colours of the whole app, so that an agent has one colour everywhere. The mockup's **Colors** view shows all of it.
+
+| Agent block | Cloth | Cut |
+|---|---|---|
+| 1 Faded teal | `#7db5aa` | `#1f5f5b` |
+| 2 Mustard | `#e2ae3d` | `#855500` |
+| 3 Burnt orange | `#dd8054` | `#98400f` |
+| 4 Plum | `#b79cb8` | `#623f69` |
+| 5 Olive | `#a8b06b` | `#565f20` |
+| 6 Dusty rose | `#dda5a2` | `#8b4050` |
+| 7 Denim | `#8daac4` | `#2f5476` |
+| 8 Kraft paper | `#caa47c` | `#6b4828` |
+
+| Use | Light | Dark |
+|---|---|---|
+| Page | `#f7f0e3` | `#231c18` |
+| Forms | `#fffaf0` | `#2d2520` |
+| Panels | `#eadfcb` | `#382e27` |
+| Rules | `#d6c8ae` | `#4b3e35` |
+| Text | `#33241b` | `#f4e9d7` |
+| Quiet text | `#665344` | `#bfae9b` |
+| Main button and Jeffrey's posts | `#3d2a1f` | `#f0e2ca` |
+| Text on those | `#fbf4e6` | `#2a1c14` |
+| Link | `#1f5f5b` | `#8fc4b9` |
+| Warning | `#8a4b00` | `#efb95a` |
+| Error | `#9c1f1f` | `#ff9f8c` |
+| Stop Now | `#a3161a` | `#c62f2b` |
+
+- Text on a cloth is `#2a1c14`, and on a cut `#fffaf0`. Every text pairing listed here has a contrast of at least 4.5 to 1.
+- Red still means only Stop Now or trouble. No agent has it.
+- The first four are the easiest to tell apart, since most teams are small.
+- Blocks keep their shapes, and the app keeps its typefaces. Agents that exist already change colour, including in old runs.
+- Colours for added and removed lines in files, and line colours for the quilt, are still to be chosen.
 
 ## Storage
 
@@ -198,6 +234,7 @@ Each step works without the ones after it.
 | 3 | `read_board`, alerts, the full board in the first prompt, standing requests and the setting | `board.ts`, `prompt.ts`, `tools.ts`, `NewRun.tsx` |
 | 4 | Marks, for agents and for Jeffrey | `board.ts`, `tools.ts`, `Board.tsx` |
 | 5 | Timeline and agent view | new `Timeline.tsx`, `Run.tsx` |
+| Any time | The colours, across the whole app | `styles.css`, `icon.svg`, and `export.ts` for reports |
 
 Alerts and `read_board` have to arrive together: without the tool, an alert is a post nobody can read.
 

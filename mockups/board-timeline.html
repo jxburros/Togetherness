@@ -4,14 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Board timeline mockup</title>
-<meta name="claude:search" content="Interactive mockup of a message board timeline for Togetherness. Time runs down the page, each team member has a column of the threads they started, and each post is a rectangle from when its prompt was gathered to when it was posted. Select a post to see what its author had seen. Bright square blocks on faint grid lines, sized to fit the window. Similar to a swimlane chart or Gantt view of a conversation.">
+<meta name="claude:search" content="Interactive mockup of a message board timeline for Togetherness. Time runs down the page, each team member has a column of the threads they started, and each post is a rectangle from when its prompt was gathered to when it was posted. Select a post to see what its author had seen. Square blocks in mustard, teal, burnt orange and plum on cream, with faint grid lines, sized to fit the window. Similar to a swimlane chart or Gantt view of a conversation.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;500;700;800&family=Eczar:wght@600&display=swap">
 <style>
 :root{color-scheme:light dark;
---bg:light-dark(#fcfbff,#131219);--field:light-dark(#fff,#1d1b26);--empty:light-dark(#efedf6,#24222f);--rule:light-dark(#dcd8e8,#383548);--line:light-dark(#e9e6f1,#292635);--wash:light-dark(#f2effa,#1b1924);
---text:light-dark(#17141f,#f5f3fa);--muted:light-dark(#625d70,#aba6ba);--accent:light-dark(#17141f,#f5f3fa);--onaccent:light-dark(#fcfbff,#131219);--link:light-dark(#4a35e8,#a99cff);--ink:#17141f;--you:#d6f74c;--you2:#4d5c00;
---ada:#8ea2ff;--ada2:#3a37d6;--ben:#ff9f5a;--ben2:#cf3a00;
---cy:#4fe0b5;--cy2:#00694f;--dee:#ff96d5;--dee2:#b0187c;
+--bg:light-dark(#f7f0e3,#231c18);--field:light-dark(#fffaf0,#2d2520);--empty:light-dark(#eadfcb,#382e27);--rule:light-dark(#d6c8ae,#4b3e35);--line:light-dark(#e8ddc9,#342a24);--wash:light-dark(#f0e6d4,#2a221d);--later:light-dark(#dfd3bd,#3d332c);
+--text:light-dark(#33241b,#f4e9d7);--muted:light-dark(#665344,#bfae9b);--accent:light-dark(#3d2a1f,#f0e2ca);--onaccent:light-dark(#fbf4e6,#2a1c14);--link:light-dark(#1f5f5b,#8fc4b9);--ink:#2a1c14;
+--teal:#7db5aa;--teal2:#1f5f5b;--mustard:#e2ae3d;--mustard2:#855500;--orange:#dd8054;--orange2:#98400f;--plum:#b79cb8;--plum2:#623f69;
+--olive:#a8b06b;--olive2:#565f20;--rose:#dda5a2;--rose2:#8b4050;--denim:#8daac4;--denim2:#2f5476;--kraft:#caa47c;--kraft2:#6b4828;
+--warn:light-dark(#8a4b00,#efb95a);--bad:light-dark(#9c1f1f,#ff9f8c);--stop:light-dark(#a3161a,#c62f2b);--onstop:#fff;
 --head:Eczar,Rockwell,Georgia,serif}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box}
@@ -20,7 +21,7 @@ main{max-width:1760px;margin:auto;padding:14px clamp(14px,2vw,32px) 24px}
 h1{font:600 2.1rem/1.15 var(--head);margin:0}h2{font:600 1.35rem/1.2 var(--head);margin:0}h3{font-size:1rem;font-weight:800;margin:16px 0 4px}
 p{margin:6px 0}.muted{color:var(--muted)}.small{font-size:.92rem}
 button{font:inherit;color:inherit;cursor:pointer}
-:focus-visible{outline:3px solid var(--ben2);outline-offset:2px}
+:focus-visible{outline:3px solid var(--orange2);outline-offset:2px}
 .bar{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;margin:0 0 8px}.bar h1{font-size:1.75rem;margin-right:6px}
 .set{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .chip{min-height:44px;min-width:44px;padding:4px 18px;border:0;background:var(--empty);font-weight:700}
@@ -41,27 +42,29 @@ label.set{min-height:44px;cursor:pointer}input[type=checkbox]{width:20px;height:
 .gap{position:absolute;left:50px;right:0;z-index:1}.gap{background:var(--bg)}.gap span{padding:0 12px;font-size:15px;color:var(--muted)}
 .fold{position:absolute;z-index:3;min-height:26px;border:0;background:none;padding:0 4px;font-size:14px;color:var(--muted);white-space:nowrap;text-align:left}
 .fold:hover{text-decoration:underline;color:var(--text)}
-.post{position:absolute;z-index:2;text-align:left;border:0;padding:0;overflow:hidden;background:var(--c);color:var(--ink);font-size:15px;line-height:1.28;display:block}
+.post{position:absolute;z-index:2;text-align:left;border:0;padding:0;overflow:hidden;background:var(--c);color:var(--t,var(--ink));font-size:15px;line-height:1.28;display:block}
 .post .in{position:absolute;inset:5px 11px auto}.post b{font-size:15.5px;font-weight:800}.post .no{float:right;margin-left:4px}
 .post .txt{display:block;margin-top:2px;overflow-wrap:break-word}
 .post .tag{display:block;font-weight:700;font-size:14px;margin-top:3px}
 .post:hover{filter:brightness(1.05)}
-.post.live{background:linear-gradient(var(--c),color-mix(in srgb,var(--c) 38%,var(--bg)))}
+.post.live{background:linear-gradient(var(--c),color-mix(in srgb,var(--c) 62%,var(--bg)))}
 .snug .post .in{inset:5px 6px auto}.z0 .post{font-size:13px;}.z0 .post .in{inset:1px 6px auto}.z0 .post .txt,.z0 .post .tag,.z0 .post b{display:none}.z0 .post .no{float:none;margin:0}
 .post .txt{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--n);overflow:hidden}.post .tag{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.post.sel{background:var(--c2);color:#fff;z-index:4}
+.post.sel{background:var(--c2);color:var(--t2,#fffaf0);z-index:4}
 .post.alert{background:color-mix(in srgb,var(--c) 26%,var(--bg));color:var(--text)}.post.open{background:color-mix(in srgb,var(--c) 12%,var(--bg));color:var(--text)}
-.post.later{background:light-dark(#e2deec,#2d2a3a);color:var(--muted)}
+.post.later{background:var(--later);color:var(--muted)}
 .mark{position:absolute;left:50px;right:0;z-index:4;pointer-events:none}
 .mark span{position:absolute;left:0;white-space:nowrap;background:var(--text);color:var(--bg);font-size:14px;font-weight:700;padding:2px 8px;transform:translateY(-50%)}
 .mark .side{left:-50px;width:50px;padding:2px 0;text-align:center}
-.now span{background:var(--you);color:var(--ink)}
+.now span{background:var(--accent);color:var(--onaccent)}
 .earlier{position:absolute;z-index:3;width:5px;background:var(--c2)}:root[data-theme=dark] .earlier{background:var(--c)}
 .strip{position:absolute;z-index:2;border:0;padding:0;background:var(--c)}
 .panel .who{display:flex;gap:10px;align-items:center;font:600 1.35rem var(--head)}.panel .who svg{width:42px;height:42px}
 .panel{position:sticky;top:10px}.panel ul{list-style:none;margin:0;padding:0}.panel .who svg{}
 .person{max-width:760px}.entry{background:color-mix(in srgb,var(--c) 30%,var(--bg));padding:14px 18px;margin:10px 0}.entry .muted{color:var(--text)}.entry p{font-size:1.08rem}
 .callrow{padding:8px 0 8px 14px;color:var(--muted)}
+.sw{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:14px;margin:12px 0 26px}.sw svg{width:100%;display:block}.sw b{display:block;margin:8px 0 6px}.sw span{display:block;padding:7px 10px;font-weight:700}
+.sw .a{background:var(--c);color:var(--ink)}.sw .b{background:color-mix(in srgb,var(--c) 26%,var(--bg))}.sw .c{background:var(--c2);color:#fffaf0}.app span{padding:22px 12px;min-height:88px}
 [hidden]{display:none!important}
 .refs{display:flex;flex-wrap:wrap;gap:5px}.refs button,.refs span{min-height:32px;padding:5px 9px;border:0;font-size:15px;font-weight:700;background:var(--b);color:var(--f)}.refs button:hover{filter:brightness(1.06)}.panel h3{margin:14px 0 6px}
 @media(max-width:960px){.panel{position:static}.work{grid-template-columns:minmax(0,1fr)}}
@@ -70,19 +73,22 @@ label.set{min-height:44px;cursor:pointer}input[type=checkbox]{width:20px;height:
 <body>
 <main>
 <div class="bar"><h1>Message board</h1>
-  <div class="set" role="group" aria-label="View"><button class="chip" id="v-time">Timeline</button><button class="chip" id="v-agent">By agent</button></div>
+  <div class="set" role="group" aria-label="View"><button class="chip" id="v-time">Timeline</button><button class="chip" id="v-agent">By agent</button><button class="chip" id="v-color">Colors</button></div>
   <div class="set" id="tools"><button class="chip" id="out" aria-label="Zoom out">−</button><span id="level" aria-live="polite"></span><button class="chip" id="in" aria-label="Zoom in">+</button>
   <label class="set" style="margin-left:14px"><input type="checkbox" id="squeeze" checked> Squeeze quiet stretches</label></div>
   <div class="set" id="people" role="group" aria-label="Agent" hidden></div>
 </div>
 <div class="work" id="work"><div class="view" id="view" role="group" aria-label="Timeline of posts"></div><aside aria-label="Selected post" class="panel" id="panel" aria-live="polite"></aside></div>
 <div class="person" id="person" hidden></div>
-<p class="muted small">A mockup with an invented conversation. In the app, these two views would sit beside In order and By thread.</p>
+<div id="colors" hidden></div>
+<p class="muted small">A mockup with an invented conversation. In the app, Timeline and By agent would sit beside In order and By thread.</p>
 </main>
 <script>
 {
 const $=id=>document.getElementById(id);
 const who={you:['You'],ada:['Ada','M0 0L60 60H0z'],ben:['Ben','M0 20H60V40H0z'],cy:['Cy','M0 0H60L30 30zM0 60H60L30 30z'],dee:['Dee','M0 60L30 0L60 60z']};
+const cloth={ada:'teal',ben:'mustard',cy:'orange',dee:'plum'};
+const eight=[['teal','Faded teal','M0 0L60 60H0z'],['mustard','Mustard','M0 20H60V40H0z'],['orange','Burnt orange','M0 0H60L30 30zM0 60H60L30 30z'],['plum','Plum','M0 60L30 0L60 60z'],['olive','Olive','M30 0L60 30L30 60L0 30z'],['rose','Dusty rose','M20 0H40V20H60V40H40V60H20V40H0V20H20z'],['denim','Denim','M0 0H30V30H0zM30 30H60V60H30z'],['kraft','Kraft paper','M15 15H45V45H15z']];
 const cols=['you','ada','ben','cy','dee'];
 // Times are seconds after 10:41. s: prompt gathered, e: posted. front and alert: what the author had.
 const posts=[
@@ -104,8 +110,8 @@ const posts=[
 const NOW=1085,by=new Map(posts.map(p=>[p.id,p]));
 const clock=s=>{const t=10*3600+41*60+s;return `${t/3600|0}:${String((t/60|0)%60).padStart(2,'0')}:${String(t%60).padStart(2,'0')}`};
 const name=p=>who[p.by][0],num=p=>p.id?'#'+p.id:'now';
-const icon=k=>k==='you'?'<svg viewBox="0 0 60 60" aria-hidden="true"><path fill="var(--you)" d="M0 0H60V60H0z"/></svg>':`<svg viewBox="0 0 60 60" aria-hidden="true"><path fill="var(--${k})" d="M0 0H60V60H0z"/><path fill="var(--${k}2)" d="${who[k][1]}"/></svg>`;
-const paint=k=>k==='you'?'--c:var(--you);--c2:var(--you2)':`--c:var(--${k});--c2:var(--${k}2)`;
+const icon=k=>k==='you'?'<svg viewBox="0 0 60 60" aria-hidden="true"><path fill="var(--accent)" d="M0 0H60V60H0z"/></svg>':`<svg viewBox="0 0 60 60" aria-hidden="true"><path fill="var(--${cloth[k]})" d="M0 0H60V60H0z"/><path fill="var(--${cloth[k]}2)" d="${who[k][1]}"/></svg>`;
+const paint=k=>k==='you'?'--c:var(--accent);--t:var(--onaccent);--c2:light-dark(#170e09,#fffaf0);--t2:light-dark(#fffaf0,#170e09)':`--c:var(--${cloth[k]||k});--c2:var(--${cloth[k]||k}2)`;
 const roots=p=>p.re.length?[...new Set(p.re.flatMap(id=>roots(by.get(id))))]:[p.id];
 const threads=posts.filter(p=>!p.re.length).map(p=>({id:p.id,by:p.by,posts:posts.filter(q=>roots(q).includes(p.id))}));
 const state=(p,q)=>p===q?'sel':q.live||q.e>p.s?'later':p.front.includes(q.id)?'front':p.alert.includes(q.id)?'alert':'open';
@@ -156,7 +162,7 @@ function draw(){
  v.innerHTML=`<div class="canvas z${tiny?0:1} ${lane<100?'snug':''}" style="height:${H+50}px"><div class="heads">${heads}</div><div class="axis">${axis}</div><div class="grid" style="height:${H}px">${lines}${sq?`<div class="gap" style="top:${y(GAP[0])}px;height:24px;line-height:24px"><span>About 9 minutes with no posts</span></div>`:''}${body}${marks}</div></div>`;
  $('level').textContent=zooms[zoom];$('out').disabled=!zoom;$('in').disabled=zoom===2;panel(p)}
 
-const fills={later:'--b:light-dark(#e2deec,#2d2a3a);--f:var(--text)',open:'--b:color-mix(in srgb,var(--c) 12%,var(--bg));--f:var(--text)',alert:'--b:color-mix(in srgb,var(--c) 26%,var(--bg));--f:var(--text)',front:'--b:var(--c);--f:var(--ink)'};
+const fills={later:'--b:var(--later);--f:var(--text)',open:'--b:color-mix(in srgb,var(--c) 12%,var(--bg));--f:var(--text)',alert:'--b:color-mix(in srgb,var(--c) 26%,var(--bg));--f:var(--text)',front:'--b:var(--c);--f:var(--t,var(--ink))'};
 const row=(q,k)=>`<button data-post="${q.id}" title="${q.t}" style="${paint(q.by)};${fills[k]}">${num(q)} ${name(q)}</button>`;
 function panel(p){
  const list=k=>posts.filter(q=>q!==p&&state(p,q)===k&&(k!=='later'||q.e<p.e));
@@ -175,14 +181,18 @@ function agent(){
  $('person').innerHTML=`<h2>${who[person][0]}’s posts, in order</h2>`+mine.map(p=>(p.calls||[]).map(k=>`<div class="callrow">${clock(k[0])} ${k[2]}</div>`).join('')+
  `<div class="entry" style="${paint(p.by)}"><b>${p.live?'Responding now':num(p)}</b> <span class="muted">${clock(p.s)} to ${p.live?'now':clock(p.e)}${p.re.length?`, replies to ${p.re.map(i=>`#${i} (${name(by.get(i))})`).join(', ')}`:', started a thread'}</span>${p.t?`<p>${p.t}</p>`:''}${crossed(p).length?`<div>Written without seeing ${crossed(p).map(q=>`${num(q)} (${name(q)})`).join(', ')}</div>`:''}${p.alert.length?`<div class="muted">Alerted to but not opened: ${p.alert.map(i=>'#'+i).join(', ')}</div>`:''}</div>`).join('')}
 
-function show(){const t=mode==='time';$('v-time').setAttribute('aria-pressed',t);$('v-agent').setAttribute('aria-pressed',!t);$('work').hidden=$('tools').hidden=!t;$('person').hidden=$('people').hidden=t;t?draw():agent()}
+function colors(){
+ $('colors').innerHTML=`<h2>One color for each agent</h2><div class="sw">${eight.map(([k,n,d])=>`<div style="${paint(k)}"><svg viewBox="0 0 60 60" aria-hidden="true"><path fill="var(--${k})" d="M0 0H60V60H0z"/><path fill="var(--${k}2)" d="${d}"/></svg><b>${n}</b><span class="a">Read</span><span class="b">Alert only</span><span class="c">Selected</span></div>`).join('')}</div>
+ <h2>The rest of the app</h2><div class="sw app">${[['--bg','--text','Page'],['--field','--text','Forms'],['--empty','--text','Panels'],['--accent','--onaccent','Main button, your posts'],['--bg','--muted','Quiet text'],['--bg','--link','Link'],['--bg','--warn','Warning'],['--stop','--onstop','Stop Now']].map(([b,f,n])=>`<div><span style="background:var(${b});color:var(${f})">${n}</span></div>`).join('')}</div>`}
+
+function show(){const t=mode==='time';$('v-time').setAttribute('aria-pressed',t);$('v-agent').setAttribute('aria-pressed',mode==='agent');$('v-color').setAttribute('aria-pressed',mode==='color');$('work').hidden=$('tools').hidden=!t;$('person').hidden=$('people').hidden=mode!=='agent';$('colors').hidden=mode!=='color';t?draw():mode==='agent'?agent():colors()}
 document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;const d=b.dataset;
  const flip=(set,k)=>set.has(k)?set.delete(k):set.add(k);let find='';
  if(d.post!==undefined){sel=+d.post;find=`#view [data-post="${sel}"]`}
  else if(d.thread){flip(shutT,+d.thread);find=`.fold[data-thread="${d.thread}"]`}
  else if(d.col){flip(shutC,d.col);find=`[data-col="${d.col}"]`}
  else if(d.person){person=d.person;find=`[data-person="${person}"]`}
- else if(b.id==='in')zoom++;else if(b.id==='out')zoom--;else if(b.id==='v-time')mode='time';else if(b.id==='v-agent')mode='agent';else return;
+ else if(b.id==='in')zoom++;else if(b.id==='out')zoom--;else if(b.id==='v-time')mode='time';else if(b.id==='v-agent')mode='agent';else if(b.id==='v-color')mode='color';else return;
  show();if(find&&!b.closest('#panel'))document.querySelector(find)?.focus({preventScroll:true});else if(d.post!==undefined)document.querySelector(find)?.scrollIntoView({block:'nearest',inline:'nearest'})});
 $('squeeze').addEventListener('change',draw);
 addEventListener('resize',()=>mode==='time'&&draw());document.fonts?.ready.then(()=>mode==='time'&&draw());
