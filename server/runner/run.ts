@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import type { AIError, ChatMessage, ContentPart, ToolCall, ToolSchema, Usage } from '@jxburros/ai-nugget';
 import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
-import { Board, BoardError, SYSTEM_ID, USER_ID, type PostView } from '../board.js';
+import { Board, BoardError, SYSTEM_ID, USER_ID, type Notification, type PostView } from '../board.js';
 import type { Capabilities, CapabilityView } from '../capabilities.js';
 import { clockText } from '../clock.js';
 import type { ToldFacts } from '../facts.js';
@@ -16,17 +16,19 @@ import { MAX_OPEN_MEDIA_BYTES, MAX_WHOLE_PDF_PAGES, MEDIA_WORDS, mediaTokens, pr
 import { estimateRequestTokens, partChars, type Ledger } from '../usage.js';
 import type { Folder, PageViewer, Watched, PdfView } from '../viewer.js';
 import { BoundaryError, ConflictError, FileError, resolveInside, Workspace } from '../workspace.js';
-import { changedLines, FileAwareness } from './awareness.js';
+import { changedLines, FileAwareness, type FileNews } from './awareness.js';
 import { RETRY_BASE_MS, type ProviderGate } from './gate.js';
 import type { Conversation } from './cards.js';
 import { recap } from './recap.js';
 import { mergeLimits, type Limits } from './limits.js';
-import { briefing, midTurnUpdate, systemPrompt, type OpeningView, type ReviewRequest } from './prompt.js';
+import { MAX_BOARD_CHARS, newest, Reader } from './reading.js';
+import { briefing, hasBoardNews, midTurnUpdate, NO_BOARD_NEWS, systemPrompt, type BoardNews, type OpeningView, type ReviewRequest } from './prompt.js';
 import { toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
 import { Space } from '../space.js';
 import { MAX_OPEN_REQUESTS, PAGE_CHARS, permissionFor, requestText, WEB_CHOICES, webAddress, WebElsewhere, WebError, webRequests, type WebAccess, type WebPage, type WebReader } from '../web.js';
+import { seenBy } from '../seen.js';
 import { extrasLines, MAX_HANDOFF_BYTES, NO_EXTRAS, readExtras, readHandoff, readShown, shownThing, type HandoffExtras } from '../handoff.js';
 import { FOR_REVIEWING, Leadership, ruleText } from '../leadership.js';
 import { formatPrivate, privateMessagesOf, sendPrivately, type PrivateMessage } from '../private-messages.js';
@@ -66,8 +68,30 @@ export interface Earlier {
 /** `absent`: left out for the whole run. */
 type BlockKind = 'cap' | 'rate' | 'unavailable' | 'agent' | 'context' | 'absent';
 
+/** A post or a file version on its way into an agent's conversation, or in it. */
+interface ContextItem {
+  kind: 'post' | 'file';
+  ref: string;
+  revision: string | null;
+  /** 'alert': the agent was told of it and has not been given what it says. */
+  level: 'full' | 'alert';
+  how: string;
+}
+
+interface HeldItem extends ContextItem {
+  /** The message that holds it. When that goes, so does the item. */
+  message: ChatMessage;
+  /** Its row, once a call has been made with it. */
+  row: number | null;
+}
+
+/** The model call an agent is on, or was on last. */
+interface CallRt { id: number; /** The newest post when it was sent, by its id for good. */ lastPost: number }
+
 interface Turn {
   startedAt: number;
+  /** The turn's briefing has been given. It is put together when the first call can be sent, not before. */
+  briefed: boolean;
   /** A handoff proposal was sent back once so the agent could read new messages first. */
   held: boolean;
   fenced: boolean;
@@ -110,7 +134,7 @@ interface AgentRt extends AgentSeed {
   turns: number;
   calls: number;
   lastTurnEndedAt: number;
-  lastSeenPostId: number;
+  lastSeen: number;
   reviewDuty: number | null;
   reviewAttempts: number;
   blocked: { kind: BlockKind; detail: string } | null;
@@ -136,6 +160,18 @@ interface AgentRt extends AgentSeed {
   spaceMessages: Array<{ text: string; wakes: boolean }>;
   /** Which file versions it has seen and which changes it has been told about. */
   files: FileAwareness;
+  /** It has had its first briefing. */
+  begun: boolean;
+  /** Its conversation was cut, so it needs the board again; the most characters to give of it. */
+  boardRoom: number | null;
+  /** What it has read of the board and wants to be given. */
+  reader: Reader;
+  call: CallRt | null;
+  /** Shown to the agent, but not yet part of a message. */
+  arriving: ContextItem[];
+  context: HeldItem[];
+  /** Rows of items that left the conversation since the last call. */
+  gone: number[];
   /** Private messages that it has not been shown. */
   privately: PrivateMessage[];
   /** Problems with a handoff's pages it has been told about once. If it proposes the same again, it means to. */
@@ -143,7 +179,10 @@ interface AgentRt extends AgentSeed {
 }
 
 interface Review {
+  /** The handoff's number in this run, as everyone calls it. */
   handoffId: number;
+  /** Its id for good. */
+  uid: number;
   proposerId: string;
   pending: Set<string>;
   verdicts: Array<{ agentId: string; name: string; verdict: 'approve' | 'object' | 'abstain'; issue?: string }>;
@@ -170,7 +209,7 @@ interface Opening {
   reminder: string;
   posted: Set<AgentRt>;
   /** First posts that arrived too late, kept for their author's second chance. */
-  held: Map<AgentRt, Record<string, unknown>>;
+  held: Map<AgentRt, { args: Record<string, unknown>; call: CallRt | null }>;
   /** Active run time when the current place began. */
   since: number;
 }
@@ -196,7 +235,11 @@ class Halt extends Error {
   }
 }
 
+const MARK_WORDS: Record<string, string> = { responding: 'is responding to', on_it: 'is on it:', done: 'is done with', none: 'took the mark off' };
+
 const TRIM_OVER_CHARS = 1200;
+/** Most of the board that is given again to an agent whose conversation had to be cut. */
+const MAX_AGAIN_CHARS = 8000;
 /** A managed agent's transcript is left alone until it is about this long (roughly 100,000 tokens). */
 const COMPACT_AT_CHARS = Number(process.env.TOGETHERNESS_COMPACT_AT_CHARS ?? 400_000);
 /** Enough of a provider's error to include its suggested fix. */
@@ -281,6 +324,10 @@ export class RunController {
   /** Null when there is no opening round, or once it is over. */
   private opening: Opening | null = null;
   private hadOpening = false;
+  /** Everyone is given these in full: with them the team begins. */
+  private openingPosts = new Set<number>();
+  /** Agents get alerts for new posts and open them themselves, instead of being handed every post. */
+  private alerts: boolean;
   private callsUsed = 0;
   private accumulatedMs = 0;
   private resumedAt = Date.now();
@@ -325,15 +372,17 @@ export class RunController {
     sharedSpace = false,
     /** Null when the run does not let agents run code. */
     private code: CodeRunner | null = null,
-    options: { privateMessages?: boolean; leaders?: boolean; web?: { access: WebAccess; reader: WebReader } | null } = {},
+    options: { privateMessages?: boolean; leaders?: boolean; alerts?: boolean; web?: { access: WebAccess; reader: WebReader } | null } = {},
   ) {
     // Neither means anything to an agent on its own.
     const privately = options.privateMessages === true && seeds.length > 1;
     const leaders = options.leaders === true && seeds.length > 1;
     const languages = code && Object.fromEntries(code.languages().map((language) => [language, code.libraryNames(language)]));
-    this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace, code: languages, privately, leaders, web: options.web?.access ?? null });
+    this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace, code: languages, privately, leaders, web: options.web?.access ?? null, alerts: options.alerts === true });
+    this.alerts = options.alerts === true;
     this.web = options.web ?? null;
     this.workspace = new Workspace(db, id, folder);
+    this.board = new Board(db, hub, id, seeds.map((seed) => ({ id: seed.id, name: seed.name })));
     this.agents = seeds.map((seed) => {
       const row = this.providers.row(seed.connectionId);
       return {
@@ -350,7 +399,7 @@ export class RunController {
         turns: seed.earlier?.turns ?? 0,
         calls: seed.earlier?.calls ?? 0,
         lastTurnEndedAt: 0,
-        lastSeenPostId: 0,
+        lastSeen: 0,
         reviewDuty: null,
         reviewAttempts: 0,
         blocked: seed.earlier?.absent ? { kind: 'absent', detail: seed.earlier.absent } : null,
@@ -367,11 +416,18 @@ export class RunController {
         told: new Map(),
         spaceMessages: [],
         files: new FileAwareness(this.workspace, seed.id),
+        begun: !!seed.earlier,
+        boardRoom: null,
+        reader: new Reader(db, this.board, seed, seeds.map((other) => other.name)),
+        call: null,
+        arriving: [],
+        context: [],
+        gone: [],
         privately: [],
         toldOf: new Set(),
       };
     });
-    this.board = new Board(db, hub, id, this.agents.map((agent) => ({ id: agent.id, name: agent.name })));
+    for (const agent of this.agents) agent.files.onKnow = (path, revision) => agent.arriving.push({ kind: 'file', ref: path, revision, level: 'full', how: 'opened' });
     this.board.revisionOf = (file) => {
       try { return this.workspace.read(file).revision; } catch { return null; }
     };
@@ -412,7 +468,7 @@ export class RunController {
       const posts = this.board.all();
       for (const post of posts) this.waived.add(post.id);
       for (const agent of this.agents) {
-        agent.lastSeenPostId = this.board.lastPostId();
+        agent.lastSeen = this.board.lastPost();
         agent.files.startHere();
         this.recaps.set(agent, posts);
       }
@@ -599,6 +655,7 @@ export class RunController {
       if (agent.turn) agent.turn.fenced = true;
       if (agent.state === 'working') this.setState(agent, 'ready', null);
     }
+    for (const id of [...this.agents.map((agent) => agent.id), USER_ID]) this.board.stopResponding(id);
     this.stopSignal.abort();
     for (const entry of this.inflight.values()) entry.controller.abort();
     for (const waiter of this.waiters.splice(0)) waiter.reject(new Halt('ended'));
@@ -621,7 +678,7 @@ export class RunController {
     try {
       const post = this.board.respond({ id: USER_ID, name: 'Jeffrey' }, { postId, choice: input.choice, note: input.note });
       const mine = post.responses.find((response) => response.authorId === USER_ID);
-      this.log(null, 'response', `Jeffrey ${mine?.choice ? `answered "${mine.choice}" to` : 'acknowledged'} #${post.id}.`, { post: post.id });
+      this.log(null, 'response', `Jeffrey ${mine?.choice ? `answered "${mine.choice}" to` : 'acknowledged'} #${post.id}.`, { post: post.uid });
       if (this.status === 'paused' && this.pauseReason === 'question') this.resume(true);
       return post;
     } catch (error) {
@@ -634,11 +691,24 @@ export class RunController {
     if (this.status === 'ended') throw new InputError('This run has ended.');
     try {
       const post = this.board.post({ id: USER_ID, name: 'Jeffrey' }, input);
-      this.log(null, 'post', `Jeffrey posted #${post.id}.`, { post: post.id });
+      this.log(null, 'post', `Jeffrey posted #${post.id}.`, { post: post.uid });
       if (this.status === 'paused' && this.pauseReason === 'question') this.resume(true);
       return post;
     } catch (error) {
       if (error instanceof BoardError || error instanceof BoundaryError) throw new InputError(error.message);
+      throw error;
+    }
+  }
+
+  /** The user shows what they are doing about a post. */
+  userMark(postId: unknown, mark: unknown): PostView {
+    if (this.status === 'ended') throw new InputError('This run has ended.');
+    try {
+      const post = this.board.mark({ id: USER_ID, name: 'Jeffrey' }, { postId, mark });
+      this.log(null, 'mark', `Jeffrey ${MARK_WORDS[String(mark)]} #${post.id}.`, { post: post.uid });
+      return post;
+    } catch (error) {
+      if (error instanceof BoardError) throw new InputError(error.message);
       throw error;
     }
   }
@@ -831,7 +901,7 @@ export class RunController {
       const seconds = Math.round(this.limits.secondChanceSeconds);
       const held = opening.held.get(next);
       opening.reminder = held
-        ? `Your first post arrived after your time was up, so it was held and nobody has seen it. This is your second chance: you have ${seconds} seconds. You can post a changed version now. If you do not, the held post is published as you wrote it:\n\n${String(held.body).trim()}`
+        ? `Your first post arrived after your time was up, so it was held and nobody has seen it. This is your second chance: you have ${seconds} seconds. You can post a changed version now. If you do not, the held post is published as you wrote it:\n\n${String(held.args.body).trim()}`
         : `You did not make your first post in time. This is your second chance: you have ${seconds} seconds to make it now.`;
       next.note = next.note ? `${next.note} ${opening.reminder}` : opening.reminder;
       if (!next.inTurn) next.wantsTurn = true;
@@ -874,18 +944,18 @@ export class RunController {
     if (opening.speaker === agent) return null;
     if (opening.secondChance && !opening.queue.includes(agent)) return { ok: false, error: 'Not posted. Your second chance has passed. You can post once the opening round is over; you will be told when it is.' };
     if (opening.held.has(agent)) return { ok: false, error: 'Not posted. Your first post is already being held; you can change it at your second chance.' };
-    opening.held.set(agent, args);
+    opening.held.set(agent, { args, call: agent.call });
     this.log(agent, 'run', `${agent.name}'s first post arrived too late and is held for its second chance.`);
     return { ok: false, held: true, error: 'Not posted yet. Your time to post had passed, so this post is being held and nobody has seen it. You will get a second chance after the other agents have had their turn, and can change it then.' };
   }
 
   /** Publish a held post whose author let its second chance go by. */
   private publishHeld(opening: Opening, agent: AgentRt): boolean {
-    const args = opening.held.get(agent);
-    if (!args) return false;
+    const held = opening.held.get(agent);
+    if (!held) return false;
     opening.held.delete(agent);
     try {
-      this.publish(agent, args, false);
+      this.publish(agent, held.args, false, held.call);
       return true;
     } catch (error) {
       if (!(error instanceof BoardError) && !(error instanceof BoundaryError)) throw error;
@@ -894,13 +964,16 @@ export class RunController {
     }
   }
 
-  private publish(agent: AgentRt, args: Record<string, unknown>, told = true): Record<string, unknown> {
-    const post = this.board.post({ id: agent.id, name: agent.name }, { body: args.body, replyTo: args.reply_to, mentions: args.mentions, files: args.files, ask: args.ask, choices: args.choices });
-    this.log(agent, 'post', `${agent.name} posted #${post.id}${post.replyTo ? ` (reply to #${post.replyTo})` : ''}${post.mentions.length ? ` to ${post.mentions.join(', ')}` : ''}.`, { post: post.id });
+  /** `call` is the one that wrote the post. */
+  private publish(agent: AgentRt, args: Record<string, unknown>, told = true, call = agent.call): Record<string, unknown> {
+    const post = this.board.post({ id: agent.id, name: agent.name }, { body: args.body, replyTo: args.reply_to, thread: args.thread, mentions: args.mentions, files: args.files, ask: args.ask, choices: args.choices }, 'post', {}, call);
+    if (this.opening) this.openingPosts.add(post.id);
+    this.notePosts(agent, [post], 'own');
+    this.log(agent, 'post', `${agent.name} posted #${post.id}${post.repliesTo.length ? ` (reply to ${post.repliesTo.map((id) => `#${id}`).join(', ')})` : ''}${post.mentions.length ? ` to ${post.mentions.join(', ')}` : ''}.`, { post: post.uid });
     const mentioned = this.agents.filter((other) => other !== agent && post.mentions.includes(other.name));
     const unavailable = mentioned.filter((other) => other.blocked || this.blockFor(other)).map((other) => other.name);
     const slow = mentioned.filter((other) => !unavailable.includes(other.name) && this.gate.throttle(other.connectionId)).map((other) => other.name);
-    return { ok: true, post_id: post.id, thread_id: post.threadId, notified: post.mentions, ...this.openingPosted(agent, told), ...(unavailable.length ? { cannot_answer_now: unavailable } : {}), ...(slow.length ? { slow_to_answer: slow } : {}) };
+    return { ok: true, post_id: post.id, thread_id: post.threadId, ...(post.threads.length > 1 ? { also_in_threads: post.threads.slice(1) } : {}), ...(post.unseen.length ? { posted_while_you_were_writing: post.unseen } : {}), notified: post.mentions, ...this.openingPosted(agent, told), ...(unavailable.length ? { cannot_answer_now: unavailable } : {}), ...(slow.length ? { slow_to_answer: slow } : {}) };
   }
 
   private stillToPost(opening: Opening): AgentRt[] {
@@ -1121,6 +1194,7 @@ export class RunController {
   private announceDown(agent: AgentRt, block: { kind: BlockKind; detail: string }): void {
     if (agent.announcedDown || this.status === 'ended') return;
     agent.announcedDown = true;
+    this.board.left(agent.id);
     // A cap can be raised or a provider can recover while the review is open; these two do not fix themselves.
     if ((block.kind === 'agent' || block.kind === 'context') && this.review?.pending.has(agent.id)) this.recordVerdict(agent, agent.id, 'abstain', 'Could not continue.');
     const others = this.agents.filter((other) => other !== agent && !other.blocked);
@@ -1163,18 +1237,96 @@ export class RunController {
 
   /** Add a message from the runner to an agent's conversation. */
   private tell(agent: AgentRt, kind: 'briefing' | 'update' | 'notice', content: string): void {
-    agent.messages.push({ role: 'user', content });
+    const message: ChatMessage = { role: 'user', content };
+    agent.messages.push(message);
+    this.settleItems(agent, message);
     this.record(agent, kind, content);
+  }
+
+  // ---- what an agent has in front of it ----------------------------------
+
+  private notePosts(agent: AgentRt, posts: PostView[], how: string): void {
+    for (const post of posts) {
+      agent.reader.markOpened(post);
+      agent.arriving.push({ kind: 'post', ref: String(post.uid), revision: null, level: 'full', how });
+    }
+  }
+
+  /** Whatever was just shown to the agent is in this message. */
+  private settleItems(agent: AgentRt, message: ChatMessage): void {
+    for (const item of agent.arriving.splice(0)) {
+      const there = agent.context.some((held) => held.kind === item.kind && held.ref === item.ref && held.revision === item.revision && held.level === item.level);
+      if (!there) agent.context.push({ ...item, message, row: null });
+    }
+  }
+
+  /** Messages were cut or emptied, and what they held is no longer in the conversation. */
+  private forgetItems(agent: AgentRt, lost: (message: ChatMessage) => boolean): void {
+    for (const item of agent.context) if (lost(item.message) && item.row !== null) agent.gone.push(item.row);
+    agent.context = agent.context.filter((item) => !lost(item.message));
+  }
+
+  /** Put down what the call that is about to be sent has in it. Everything after this moment came too late for it. */
+  private openCall(agent: AgentRt, requestId: string): void {
+    const lastPost = this.board.lastPostId();
+    this.db.tx(() => {
+      const id = this.db.run('INSERT INTO calls (run_id, agent_id, turn, request_id, gathered_at, last_post_id, last_change_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        this.id, agent.id, agent.turns, requestId, Date.now(), lastPost, this.workspace.lastChangeId()).lastInsertRowid;
+      for (const row of agent.gone.splice(0)) this.db.run('UPDATE context_items SET until_call = ? WHERE id = ?', id, row);
+      for (const item of agent.context) {
+        item.row ??= this.db.run('INSERT INTO context_items (run_id, agent_id, kind, ref, revision, level, how, from_call) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', this.id, agent.id, item.kind, item.ref, item.revision, item.level, item.how, id).lastInsertRowid;
+      }
+      agent.call = { id, lastPost };
+    });
+  }
+
+  /** New posts for an agent that gets alerts, and what others are doing about posts. */
+  private takeBoardNews(agent: AgentRt): BoardNews {
+    const news: BoardNews = { ...NO_BOARD_NEWS };
+    const first = this.alerts && !agent.begun;
+    if (first || agent.boardRoom !== null) {
+      news.soFar = newest(this.board.all(), agent.boardRoom ?? MAX_BOARD_CHARS);
+      this.notePosts(agent, news.soFar.posts, 'first prompt');
+      agent.boardRoom = null;
+      if (this.alerts) agent.lastSeen = this.board.lastPost();
+    } else if (this.alerts) {
+      const { full, alerts } = agent.reader.sort(this.board.after(agent.lastSeen), (id) => this.openingPosts.has(id));
+      agent.lastSeen = this.board.lastPost();
+      this.notePosts(agent, full, 'given');
+      news.posts = full;
+      news.alerts = agent.reader.alertLines(alerts);
+      for (const post of alerts) {
+        agent.reader.told.add(post.id);
+        agent.arriving.push({ kind: 'post', ref: String(post.uid), revision: null, level: 'alert', how: 'alert' });
+      }
+    }
+    news.marks = agent.reader.markNews();
+    return news;
+  }
+
+  /** The agent's inbox. With alerts, posts come another way, and only answers to its own posts are left. */
+  private takeInbox(agent: AgentRt): Notification[] {
+    const inbox = this.board.takeNotifications(agent.id);
+    if (this.alerts) return inbox.filter((notification) => notification.response);
+    for (const notification of inbox) if (!notification.response) this.notePosts(agent, [notification.post, ...notification.context], 'given');
+    return inbox;
+  }
+
+  /** Teammates' file changes, noted as things the agent was told of. */
+  private takeFileNews(agent: AgentRt): FileNews[] {
+    const files = agent.files.takeNews();
+    for (const file of files) if (file.revision && file.standing !== 'current') agent.arriving.push({ kind: 'file', ref: file.path, revision: file.revision, level: 'alert', how: 'alert' });
+    return files;
   }
 
   /** The handoff this agent has to review and has not been shown yet in this turn. */
   private takeReview(agent: AgentRt, turn: Turn): ReviewRequest | null {
     if (!this.review || agent.reviewDuty !== this.review.handoffId || turn.reviewing === this.review.handoffId) return null;
-    const row = this.db.get<{ id: number; proposer_name: string; body: string; outstanding: string; extras: string | null }>('SELECT * FROM handoffs WHERE id = ?', this.review.handoffId);
+    const row = this.db.get<{ id: number; proposer_name: string; body: string; outstanding: string; extras: string | null }>('SELECT * FROM handoffs WHERE id = ?', this.review.uid);
     if (!row) return null;
-    turn.reviewing = row.id;
+    turn.reviewing = this.review.handoffId;
     return {
-      id: row.id,
+      id: this.review.handoffId,
       proposer: row.proposer_name,
       body: row.body,
       outstanding: parseJson<string[]>(row.outstanding, []),
@@ -1185,29 +1337,36 @@ export class RunController {
     };
   }
 
-  /** Hand over what arrived since the agent's last request, without waiting for its next turn. Costs no extra call. */
+  /** Hand over what arrived since the agent's last request, just before the next one is sent. Costs no extra call. */
   private deliverMidTurn(agent: AgentRt, turn: Turn): void {
     // A review needs a call to look at the files and one to give the verdict.
     const review = this.limits.turnSteps - turn.steps >= 2 ? this.takeReview(agent, turn) : null;
-    const notifications = this.board.takeNotifications(agent.id);
+    const notifications = this.takeInbox(agent);
+    const board = this.takeBoardNews(agent);
     const note = agent.note;
     agent.note = null;
     // A reviewer needs to see what changed, not only that it did.
     const reviewing = !!this.review && turn.reviewing === this.review.handoffId;
-    const files = review || !agent.files.hasNews() ? [] : reviewing ? agent.files.takeReviewView(true) : agent.files.takeNews();
+    const files = review || !agent.files.hasNews() ? [] : reviewing ? agent.files.takeReviewView(true) : this.takeFileNews(agent);
     const providers = this.takeProviderNews(agent);
     const messages = this.takeSpaceMessages(agent);
     const privately = this.takePrivate(agent);
-    if (!review && !notifications.length && !note && !files.length && !providers.length && !messages.length && !privately.length) return;
-    this.tell(agent, 'update', midTurnUpdate(notifications, review, note, files, providers, { messages, changes: this.space?.news(agent.name) ?? [] }, privately));
-    if (!review && !notifications.length) return;
-    this.log(agent, 'turn', `${agent.name} was shown ${[review ? `handoff #${review.id} to review` : '', notifications.length ? `${notifications.length} new notification${notifications.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')} mid-turn.`);
+    if (!review && !notifications.length && !note && !files.length && !providers.length && !messages.length && !privately.length && !hasBoardNews(board)) return;
+    this.tell(agent, 'update', midTurnUpdate(notifications, review, note, files, providers, { messages, changes: this.space?.news(agent.name) ?? [] }, privately, board));
+    const got = this.gotWords(notifications.length, board);
+    if (!review && !got) return;
+    this.log(agent, 'turn', `${agent.name} was shown ${[review ? `handoff #${review.id} to review` : '', got].filter(Boolean).join(' and ')} mid-turn.`);
+  }
+
+  private gotWords(notifications: number, board: BoardNews): string {
+    const some = (n: number, word: string) => (n ? `${n} ${word}${n === 1 ? '' : 's'}` : '');
+    return [some(notifications, 'new notification'), some(board.posts.length, 'new post'), some(board.alerts.length, 'alert')].filter(Boolean).join(', ');
   }
 
   // ---- turns -----------------------------------------------------------
 
   private startTurn(agent: AgentRt): void {
-    const turn: Turn = { startedAt: Date.now(), held: false, fenced: false, reviewing: null, approvalReturned: false, steps: 0, nudges: 0, finished: null };
+    const turn: Turn = { startedAt: Date.now(), briefed: false, held: false, fenced: false, reviewing: null, approvalReturned: false, steps: 0, nudges: 0, finished: null };
     agent.inTurn = true;
     agent.wantsTurn = false;
     agent.turn = turn;
@@ -1225,6 +1384,7 @@ export class RunController {
         }
       })
       .finally(() => {
+        this.board.stopResponding(agent.id);
         agent.inTurn = false;
         agent.turn = null;
         agent.retrying = false;
@@ -1240,39 +1400,78 @@ export class RunController {
 
   private async runTurn(agent: AgentRt, turn: Turn): Promise<void> {
     this.compact(agent);
-    const opening = agent.turns === 0 && !this.earlier ? this.openingView(agent) : null;
     agent.turns += 1;
     this.space?.turn(this.agents.reduce((sum, other) => sum + other.turns, 0));
-    const notifications = this.board.takeNotifications(agent.id);
-    const recent = this.limits.boardWindow > 0 ? this.board.recent(this.limits.boardWindow, agent.lastSeenPostId) : [];
-    agent.lastSeenPostId = this.board.lastPostId();
+    try {
+      await this.takeSteps(agent, turn);
+    } catch (error) {
+      if (!(error instanceof Halt)) throw error;
+      if (error.kind === 'ended') return;
+      const block = error.block ?? this.blockFor(agent) ?? { kind: 'cap' as const, detail: 'The provider canceled this agent\'s request.' };
+      agent.blocked = block;
+      // An agent whose context no longer fits cannot be helped by waiting; the rest of the team carries on without it.
+      agent.wantsTurn = block.kind !== 'context';
+      // A turn that never sent anything has not been interrupted, and what it would have been told is still to come.
+      if (turn.briefed) agent.note = 'Your previous turn was interrupted before it finished. Check the board and the files before continuing; an action you intended may not have happened.';
+      this.setState(agent, 'blocked', block.detail);
+      this.log(agent, 'provider', `${agent.name} cannot continue: ${block.detail}`);
+      this.announceDown(agent, block);
+      return;
+    }
+    this.applyFinish(agent, turn);
+  }
+
+  /** Open the turn, with everything there is to tell the agent at this moment. */
+  private brief(agent: AgentRt, turn: Turn): void {
+    turn.briefed = true;
+    const opening = agent.begun ? null : this.openingView(agent);
     const review = this.takeReview(agent, turn);
-    const notified = new Set(notifications.map((notification) => notification.post.id));
+    // The review's file versions come with this briefing.
+    const reviewed = agent.arriving.splice(0);
     this.systemFor(agent);
     const before = this.recaps.get(agent);
     if (before) {
       this.recaps.delete(agent);
-      this.tell(agent, 'briefing', recap(this.db, this.id, agent.id, before, this.workspace, this.earlier!.handoffId, this.space?.objectNames(), {
+      const { text, posts } = recap(this.db, this.id, agent.id, before, this.workspace, this.earlier!.handoffId, this.space?.objectNames(), {
         privately: privateMessagesOf(this.db, this.id).filter((message) => message.fromId === agent.id || message.to.includes(agent.name)).map((message) => formatPrivate(message, agent.name)),
         leading: this.leadership?.lines(),
-      }));
+      });
+      this.notePosts(agent, posts, 'first prompt');
+      this.tell(agent, 'briefing', text);
     }
+    agent.arriving.push(...reviewed);
+    const notifications = this.takeInbox(agent);
+    const notified = new Set(notifications.map((notification) => notification.post.id));
+    let recent: PostView[] = [];
+    if (!this.alerts) {
+      if (this.limits.boardWindow > 0) recent = this.board.recent(this.limits.boardWindow, agent.lastSeen);
+      agent.lastSeen = this.board.lastPost();
+      this.notePosts(agent, recent, 'given');
+    }
+    const board = this.takeBoardNews(agent);
+    agent.begun = true;
+    const given = new Set([...(board.soFar?.posts ?? []), ...board.posts].map((post) => post.id));
+    const owed = this.board.owedBy(agent.id).filter((post) => !notified.has(post.id) && !given.has(post.id));
+    if (!this.alerts) this.notePosts(agent, owed, 'given');
     agent.turnStarts.push(agent.messages.length);
     this.tell(agent, 'briefing', briefing({
       turn: agent.turns,
       notifications,
       recent,
-      files: review ? [] : agent.files.takeNews(),
+      board,
+      files: review ? [] : this.takeFileNews(agent),
       space: { messages: this.takeSpaceMessages(agent), changes: this.space?.news(agent.name) ?? [] },
       privately: this.takePrivate(agent),
       // Who is working or waiting would give away the posting order.
       providers: this.takeProviderNews(agent),
       team: this.opening ? [] : this.teamStatus(agent),
-      owed: this.board.owedBy(agent.id).filter((post) => !notified.has(post.id)),
+      owed,
+      owedInFull: !this.alerts,
       turnSteps: this.limits.turnSteps,
       now: clockText(),
       minutesGone: this.opening ? null : this.activeMs() / 60_000,
-      callsLeft: Math.max(0, this.limits.maxCalls - this.callsUsed),
+      // The call this goes out with has been counted already.
+      callsLeft: Math.max(0, this.limits.maxCalls - this.callsUsed + 1),
       minutesLeft: (this.limits.maxMinutes * 60_000 - this.activeMs()) / 60_000,
       maxFileKb: this.limits.maxFileKb,
       maxPostChars: this.limits.maxPostChars,
@@ -1281,66 +1480,70 @@ export class RunController {
       opening,
     }));
     agent.note = null;
-    this.log(agent, 'turn', `${agent.name} started turn ${agent.turns}${review ? ` (reviewing handoff #${review.id})` : ''}${notifications.length ? ` with ${notifications.length} notification${notifications.length === 1 ? '' : 's'}` : ''}.`);
+    this.log(agent, 'turn', `${agent.name} started turn ${agent.turns}${review ? ` (reviewing handoff #${review.id})` : ''}${this.alerts ? (this.gotWords(notifications.length, board) && ` with ${this.gotWords(notifications.length, board)}`) : notifications.length ? ` with ${notifications.length} notification${notifications.length === 1 ? '' : 's'}` : ''}.`);
+  }
 
-    try {
-      while (turn.steps < this.limits.turnSteps && !turn.finished) {
-        const reply = await this.modelCall(agent, turn);
-        turn.steps += 1;
-        this.record(agent, 'reply', { text: reply.text, reasoning: reply.reasoning || undefined, calls: reply.calls.map((call) => ({ name: call.name, arguments: call.arguments ?? call.raw })), truncated: reply.truncated || undefined });
-        if (turn.fenced || this.status === 'ended') throw new Halt(this.status === 'ended' ? 'ended' : 'fenced');
+  private async takeSteps(agent: AgentRt, turn: Turn): Promise<void> {
+    while (turn.steps < this.limits.turnSteps && !turn.finished) {
+      const reply = await this.modelCall(agent, turn);
+      turn.steps += 1;
+      this.record(agent, 'reply', { text: reply.text, reasoning: reply.reasoning || undefined, calls: reply.calls.map((call) => ({ name: call.name, arguments: call.arguments ?? call.raw })), truncated: reply.truncated || undefined });
+      if (turn.fenced || this.status === 'ended') throw new Halt(this.status === 'ended' ? 'ended' : 'fenced');
 
-        if (reply.truncated) {
-          agent.messages.push({ role: 'assistant', content: reply.text || '(response cut off)' });
-          this.tell(agent, 'notice', 'Your last response hit the output limit and was cut off, so none of its tool calls ran. Send smaller pieces: write large files in sections with write_file followed by edit_file, or split them across files.');
-          this.log(agent, 'error', `${agent.name}'s response was cut off at the output limit; no tool calls ran.`);
-          continue;
-        }
-        if (reply.calls.length === 0) {
-          agent.messages.push({ role: 'assistant', content: reply.text || '(no content)' });
-          turn.nudges += 1;
-          if (turn.nudges >= 2) {
-            turn.finished = { action: 'wait', note: 'Ended the turn without calling finish_turn.' };
-            break;
-          }
-          this.tell(agent, 'notice', 'That reply called no tool, so nobody saw it. Use post_message to tell the team something, and end your turn with finish_turn.');
-          continue;
-        }
-
-        const results: ChatMessage[] = [];
-        const exhibits: Exhibit[] = [];
-        for (const call of reply.calls) {
-          const outcome = await this.executeCall(agent, turn, call, exhibits);
-          results.push({ role: 'tool', toolCallId: call.id, name: call.name, content: JSON.stringify(outcome) });
-        }
-        // The assistant message and all of its results are added together so the transcript is never left half-answered.
-        agent.messages.push(agent.toolMode === 'promptJson'
-          ? { role: 'assistant', content: reply.text }
-          : { role: 'assistant', content: reply.text, providerState: reply.providerState, toolCalls: reply.calls });
-        agent.messages.push(...results);
-        this.record(agent, 'results', results.map((result) => ({ name: result.name, result: result.content })));
-        this.showMedia(agent, exhibits);
-        if (turn.fenced) throw new Halt('fenced');
-        // Nothing more to do until the round is over, and the next agent may need this connection.
-        if (!turn.finished && (this.opening?.posted.has(agent) || (this.opening?.held.has(agent) && this.opening.speaker !== agent))) {
-          turn.finished = { action: 'wait', note: 'Waiting for the opening round to finish.' };
-        }
-        if (!turn.finished && turn.steps < this.limits.turnSteps && this.stillRunning()) this.deliverMidTurn(agent, turn);
+      if (reply.truncated) {
+        agent.messages.push({ role: 'assistant', content: reply.text || '(response cut off)' });
+        this.tell(agent, 'notice', 'Your last response hit the output limit and was cut off, so none of its tool calls ran. Send smaller pieces: write large files in sections with write_file followed by edit_file, or split them across files.');
+        this.log(agent, 'error', `${agent.name}'s response was cut off at the output limit; no tool calls ran.`);
+        continue;
       }
-    } catch (error) {
-      if (!(error instanceof Halt)) throw error;
-      if (error.kind === 'ended') return;
-      const block = error.block ?? this.blockFor(agent) ?? { kind: 'cap' as const, detail: 'The provider canceled this agent\'s request.' };
-      agent.blocked = block;
-      // An agent whose context no longer fits cannot be helped by waiting; the rest of the team carries on without it.
-      agent.wantsTurn = block.kind !== 'context';
-      agent.note = 'Your previous turn was interrupted before it finished. Check the board and the files before continuing; an action you intended may not have happened.';
-      this.setState(agent, 'blocked', block.detail);
-      this.log(agent, 'provider', `${agent.name} cannot continue: ${block.detail}`);
-      this.announceDown(agent, block);
-      return;
+      if (reply.calls.length === 0) {
+        agent.messages.push({ role: 'assistant', content: reply.text || '(no content)' });
+        turn.nudges += 1;
+        if (turn.nudges >= 2) {
+          turn.finished = { action: 'wait', note: 'Ended the turn without calling finish_turn.' };
+          break;
+        }
+        this.tell(agent, 'notice', 'That reply called no tool, so nobody saw it. Use post_message to tell the team something, and end your turn with finish_turn.');
+        continue;
+      }
+
+      const results: ChatMessage[] = [];
+      const exhibits: Exhibit[] = [];
+      for (const call of reply.calls) {
+        const outcome = await this.executeCall(agent, turn, call, exhibits);
+        const result: ChatMessage = { role: 'tool', toolCallId: call.id, name: call.name, content: JSON.stringify(outcome) };
+        results.push(result);
+        this.settleItems(agent, result);
+      }
+      // The assistant message and all of its results are added together so the transcript is never left half-answered.
+      agent.messages.push(agent.toolMode === 'promptJson'
+        ? { role: 'assistant', content: reply.text }
+        : { role: 'assistant', content: reply.text, providerState: reply.providerState, toolCalls: reply.calls });
+      agent.messages.push(...results);
+      this.record(agent, 'results', results.map((result) => ({ name: result.name, result: result.content })));
+      this.showMedia(agent, exhibits);
+      if (turn.fenced) throw new Halt('fenced');
+      // Nothing more to do until the round is over, and the next agent may need this connection.
+      if (!turn.finished && (this.opening?.posted.has(agent) || (this.opening?.held.has(agent) && this.opening.speaker !== agent))) {
+        turn.finished = { action: 'wait', note: 'Waiting for the opening round to finish.' };
+      }
     }
-    this.applyFinish(agent, turn);
+  }
+
+  private markPost(agent: AgentRt, postId: unknown, mark: unknown): PostView {
+    const post = this.board.mark({ id: agent.id, name: agent.name }, { postId, mark });
+    this.log(agent, 'mark', `${agent.name} ${MARK_WORDS[String(mark)]} #${post.id}.`, { post: post.uid });
+    return post;
+  }
+
+  /** For an agent that asks: what a post's author had in front of it. */
+  private seenByAuthor(postId: number): Record<string, unknown> | string {
+    const seen = seenBy(this.db, this.id, postId);
+    if (!seen) return this.board.has(postId) ? `There is no record for #${postId}: it was not written by an agent.` : `There is no post #${postId}.`;
+    return {
+      post: postId, in_front_of_it: seen.full, only_alerted_to: seen.alert, not_alerted_to: seen.available, posted_while_it_was_writing: seen.meanwhile,
+      files_in_front_of_it: seen.files.full.map((file) => `${file.path} (${file.revision})`), files_only_told_of: seen.files.alert, files_changed_while_it_was_writing: seen.files.meanwhile.map((file) => file.path),
+    };
   }
 
   /** Read through a method because awaited work can end the run between two checks. */
@@ -1383,6 +1586,9 @@ export class RunController {
     let retries = 0;
     for (let attempt = 1; ; attempt += 1) {
       await this.requestSlot(agent, turn);
+      // Only now, with nothing left to wait for: what arrived while the agent stood in line goes along.
+      if (turn.briefed) this.deliverMidTurn(agent, turn);
+      else this.brief(agent, turn);
       const sentAt = Date.now();
       let cutOff: Usage | null = null;
       let quotaExhausted = false;
@@ -1412,6 +1618,7 @@ export class RunController {
           inputTokens: estimateRequestTokens(messages, agent.toolMode === 'native' ? tools : null),
           forecast: this.providers.responsesApi(row) ? { maxOutput: model?.max_output_tokens ?? null } : undefined,
         });
+        this.openCall(agent, requestId);
         const controller = new AbortController();
         this.inflight.set(requestId, { controller, connectionId: agent.connectionId, turn });
         this.hub.emit(`run:${this.id}`);
@@ -1675,11 +1882,30 @@ export class RunController {
           return await this.readWeb(agent, turn, args);
         case 'post_message':
           return this.refuseOpeningPost(agent, args) ?? this.publish(agent, args);
+        case 'read_board': {
+          if (args.responding === true && this.opening) return { ok: false, error: 'Nothing was opened. Posts can be marked once the opening round is over; you can open them without responding.' };
+          const { result, opened } = agent.reader.read(args);
+          this.notePosts(agent, opened, 'opened');
+          if (args.responding === true) {
+            const wanted = new Set(Array.isArray(args.posts) ? args.posts.map(Number) : []);
+            if (!wanted.size) return { ...result, note: 'Nothing was marked: responding goes with "posts".' };
+            // Your own posts can be opened together with the ones you answer.
+            for (const post of opened) if (wanted.has(post.id) && post.authorId !== agent.id) this.markPost(agent, post.id, 'responding');
+          }
+          this.log(agent, 'tool', args.next_time !== undefined && !opened.length ? `${agent.name} chose what to be given from the board.` : `${agent.name} opened ${opened.length ? opened.map((post) => `#${post.id}`).join(', ') : 'nothing new'} on the board${args.view ? ` (${String(args.view)})` : ''}.`);
+          return args.seen_by_author_of === undefined ? result : { ...result, seen_by_author: this.seenByAuthor(Number(args.seen_by_author_of)) };
+        }
+        case 'mark_post': {
+          if (this.opening) return { ok: false, error: 'Not marked. Posts can be marked once the opening round is over.' };
+          const post = this.markPost(agent, args.post_id, args.mark);
+          const others = post.marks.filter((mark) => mark.authorId !== agent.id);
+          return { ok: true, post_id: post.id, ...(others.length ? { also_marked: others.map((mark) => `${mark.author}: ${mark.done ? 'done' : mark.kind}, since ${clockText(new Date(mark.at))}`) } : {}) };
+        }
         case 'respond_to_post': {
           if (this.opening && args.note) return { ok: false, error: 'Not recorded. Until the opening round is over you can acknowledge a post or pick an answer, but not add a note.' };
           const post = this.board.respond(author, { postId: args.post_id, choice: args.choice, note: args.note });
           const mine = post.responses.find((response) => response.authorId === agent.id);
-          this.log(agent, 'response', `${agent.name} ${mine?.choice ? `answered "${mine.choice}" to` : 'acknowledged'} #${post.id}${mine?.note ? `: ${mine.note}` : '.'}`, { post: post.id });
+          this.log(agent, 'response', `${agent.name} ${mine?.choice ? `answered "${mine.choice}" to` : 'acknowledged'} #${post.id}${mine?.note ? `: ${mine.note}` : '.'}`, { post: post.uid });
           return { ok: true, post_id: post.id, recorded: mine?.choice ?? 'acknowledged' };
         }
         case 'diary': {
@@ -1899,8 +2125,8 @@ export class RunController {
     if (reason.length > 300) return { ok: false, error: 'Not read, and Jeffrey was not asked. A reason may be at most 300 characters.' };
     if (webRequests(this.db, this.id).filter((request) => request.answer === null).length >= MAX_OPEN_REQUESTS) return { ok: false, error: `Not read, and Jeffrey was not asked: ${MAX_OPEN_REQUESTS} requests from the team are still waiting for an answer.` };
     const post = this.board.post({ id: agent.id, name: agent.name }, { body: requestText(url, agent.name, reason), mentions: ['Jeffrey'], ask: 'choice', choices: Object.values(WEB_CHOICES) });
-    this.db.run('INSERT INTO web_requests (post_id, run_id, agent_id, agent_name, url, host, ts) VALUES (?, ?, ?, ?, ?, ?, ?)', post.id, this.id, agent.id, agent.name, url.href, url.hostname, Date.now());
-    this.log(agent, 'post', `${agent.name} asked Jeffrey in #${post.id} to be allowed to read ${url.href}.`, { post: post.id });
+    this.db.run('INSERT INTO web_requests (post_id, run_id, agent_id, agent_name, url, host, ts) VALUES (?, ?, ?, ?, ?, ?, ?)', post.uid, this.id, agent.id, agent.name, url.href, url.hostname, Date.now());
+    this.log(agent, 'post', `${agent.name} asked Jeffrey in #${post.id} to be allowed to read ${url.href}.`, { post: post.uid });
     return { ok: false, asked_in_post: post.id, error: `Not read yet. Jeffrey has been asked for permission in #${post.id}. You will be told the answer; if it is yes, call read_web with this address again. Go on with other work, or end your turn with "wait".` };
   }
 
@@ -1927,8 +2153,9 @@ export class RunController {
 
   /** Returns the number it can be shown by in a handoff. */
   private keepLook(agent: AgentRt, path: string, screen: string, steps: unknown[], notes: string[], image: Buffer, watched?: Watched): number {
-    return this.db.run('INSERT INTO looks (run_id, agent_id, agent_name, path, screen, steps, notes, image, ts, seconds, sound, clip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      this.id, agent.id, agent.name, path, screen, JSON.stringify(steps), JSON.stringify(notes), image, Date.now(), watched?.seconds ?? null, watched?.sound ? JSON.stringify(watched.sound) : null, watched?.clip ?? null).lastInsertRowid;
+    const id = this.db.run('INSERT INTO looks (run_id, agent_id, agent_name, path, screen, steps, notes, image, ts, seconds, sound, clip, number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM looks WHERE run_id = ?))',
+      this.id, agent.id, agent.name, path, screen, JSON.stringify(steps), JSON.stringify(notes), image, Date.now(), watched?.seconds ?? null, watched?.sound ? JSON.stringify(watched.sound) : null, watched?.clip ?? null, this.id).lastInsertRowid;
+    return this.db.get<{ number: number }>('SELECT number FROM looks WHERE id = ?', id)!.number;
   }
 
   /** What moves and what sounds. The words are for every model; the picture, the sound and the clip for those that take them. */
@@ -2120,7 +2347,7 @@ export class RunController {
     for (const source of shown.sources) {
       const thing = shownThing(source);
       if ('look' in thing) {
-        if (!this.db.get('SELECT 1 FROM looks WHERE run_id = ? AND id = ?', this.id, thing.look)) problems.push(`There is no look:${thing.look}. The number is in the result of look_at_page.`);
+        if (!this.db.get('SELECT 1 FROM looks WHERE run_id = ? AND number = ?', this.id, thing.look)) problems.push(`There is no look:${thing.look}. The number is in the result of look_at_page.`);
         continue;
       }
       try {
@@ -2201,7 +2428,7 @@ export class RunController {
   private startReview(proposer: AgentRt, body: string, outstanding: string[], replaces: Review | null, extras: HandoffExtras, files: string[]): void {
     if (replaces) {
       this.review = null;
-      this.db.run("UPDATE handoffs SET status = 'objected', resolved_at = ? WHERE id = ?", Date.now(), replaces.handoffId);
+      this.db.run("UPDATE handoffs SET status = 'objected', resolved_at = ? WHERE id = ?", Date.now(), replaces.uid);
       for (const agent of this.agents) agent.reviewDuty = null;
     }
     let reviewers = this.agents.filter((agent) => agent.id !== proposer.id && !this.blockFor(agent));
@@ -2210,16 +2437,17 @@ export class RunController {
     const leader = blocked.length ? reviewers.find((agent) => agent.name === this.leadership!.leader) ?? null : null;
     if (leader) reviewers = [leader];
     else if (blocked.length) this.leadership!.unblock();
-    const handoffId = this.db.run(
-      'INSERT INTO handoffs (run_id, proposer_id, proposer_name, body, outstanding, status, created_at, extras) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      this.id, proposer.id, proposer.name, body, JSON.stringify(outstanding), 'in_review', Date.now(), extras.start.length || extras.page ? JSON.stringify(extras) : null,
+    const uid = this.db.run(
+      'INSERT INTO handoffs (run_id, proposer_id, proposer_name, body, outstanding, status, created_at, extras, number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM handoffs WHERE run_id = ?))',
+      this.id, proposer.id, proposer.name, body, JSON.stringify(outstanding), 'in_review', Date.now(), extras.start.length || extras.page ? JSON.stringify(extras) : null, this.id,
     ).lastInsertRowid;
-    this.keepShown(handoffId, files);
-    this.review = { handoffId, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [], reopened: new Set(), leaderFirst: !!leader };
+    const handoffId = this.db.get<{ number: number }>('SELECT number FROM handoffs WHERE id = ?', uid)!.number;
+    this.keepShown(uid, files);
+    this.review = { handoffId, uid, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [], reopened: new Set(), leaderFirst: !!leader };
     this.askToReview(reviewers, handoffId);
     const who = leader ? `Files are blocked from being read, so ${leader.name}, who leads the team, decides first whether to unblock them and pass it on.`
       : `${blocked.length ? `${this.leadership!.leader} cannot decide about the blocked files now, so they were unblocked. ` : ''}${reviewers.length ? `Under review by ${reviewers.map((agent) => agent.name).join(', ')}.` : 'No other agent is available to review it.'}`;
-    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `${proposer.name} proposed handoff #${handoffId}${replaces ? `, replacing #${replaces.handoffId}` : ''}. ${who}` }, 'system', { handoffId });
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `${proposer.name} proposed handoff #${handoffId}${replaces ? `, replacing #${replaces.handoffId}` : ''}. ${who}` }, 'system', { handoffId: uid });
     this.log(proposer, 'handoff', `${proposer.name} proposed handoff #${handoffId}. ${who}`);
   }
 
@@ -2281,7 +2509,7 @@ export class RunController {
       agent.reviewAttempts = 0;
       if (!agent.inTurn) agent.wantsTurn = true;
     }
-    this.db.run('UPDATE handoffs SET reviews = ? WHERE id = ?', JSON.stringify(review.verdicts), review.handoffId);
+    this.db.run('UPDATE handoffs SET reviews = ? WHERE id = ?', JSON.stringify(review.verdicts), review.uid);
     const text = `${author.name} changed ${path} while handoff #${review.handoffId} was under review. Asked to review it again: ${this.namesOf(stale)}.`;
     this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: text }, 'system');
     this.log(author, 'handoff', text);
@@ -2294,7 +2522,7 @@ export class RunController {
     const name = agent?.name ?? agentId;
     if (agent) agent.reviewDuty = null;
     this.review.verdicts.push({ agentId, name, verdict, issue });
-    this.db.run('UPDATE handoffs SET reviews = ? WHERE id = ?', JSON.stringify(this.review.verdicts), this.review.handoffId);
+    this.db.run('UPDATE handoffs SET reviews = ? WHERE id = ?', JSON.stringify(this.review.verdicts), this.review.uid);
     const text = verdict === 'approve' ? 'approved' : verdict === 'object' ? `objected to` : 'did not review';
     this.log(agent, 'handoff', `${name} ${text} handoff #${this.review.handoffId}${issue ? `: ${issue}` : '.'}`);
     // The proposer hears about an objection at once and can fix it while slower reviewers are still reading.
@@ -2319,9 +2547,9 @@ export class RunController {
     const approvals = review.verdicts.filter((entry) => entry.verdict === 'approve').map((entry) => entry.name);
     const abstained = review.verdicts.filter((entry) => entry.verdict === 'abstain').map((entry) => entry.name);
     if (objections.length === 0) {
-      this.db.run("UPDATE handoffs SET status = 'accepted', resolved_at = ? WHERE id = ?", Date.now(), review.handoffId);
+      this.db.run("UPDATE handoffs SET status = 'accepted', resolved_at = ? WHERE id = ?", Date.now(), review.uid);
       // Files may have changed since it was proposed, and the reviewers approved them as they are now.
-      this.keepShown(review.handoffId, this.db.all<{ path: string }>('SELECT path FROM handoff_files WHERE handoff_id = ?', review.handoffId).map((file) => file.path));
+      this.keepShown(review.uid, this.db.all<{ path: string }>('SELECT path FROM handoff_files WHERE handoff_id = ?', review.uid).map((file) => file.path));
       const parts = [`Handoff #${review.handoffId} by ${proposer?.name ?? 'an agent'} was accepted.`];
       parts.push(approvals.length ? `Approved by ${approvals.join(', ')}.` : 'No other agent reviewed it.');
       if (abstained.length) parts.push(`${abstained.join(', ')} did not complete a review.`);
@@ -2329,7 +2557,7 @@ export class RunController {
       this.finish('handoff', parts.join(' '));
       return;
     }
-    this.db.run("UPDATE handoffs SET status = 'objected', resolved_at = ? WHERE id = ?", Date.now(), review.handoffId);
+    this.db.run("UPDATE handoffs SET status = 'objected', resolved_at = ? WHERE id = ?", Date.now(), review.uid);
     const body = `Handoff #${review.handoffId} was returned to work.${review.leaderFirst ? ' The blocked files stay blocked.' : ''} Objections:\n${objections.map((entry) => `- ${entry.name}: ${entry.issue ?? ''}`).join('\n')}`;
     // Everyone hears about the objections, which also wakes agents that were waiting.
     this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body }, 'system', { to: this.agents.map((agent) => agent.id), reason: 'handoff' });
@@ -2359,6 +2587,7 @@ export class RunController {
       const message = agent.messages[i]!;
       if (message.role === 'tool' && typeof message.content === 'string' && message.content.length > TRIM_OVER_CHARS) {
         message.content = JSON.stringify({ trimmed: true, note: 'This older tool result was removed to save context. Call the tool again if you need it.' });
+        this.forgetItems(agent, (holder) => holder === message);
         trimmed = true;
       }
     }
@@ -2388,8 +2617,11 @@ export class RunController {
   private hardCompact(agent: AgentRt): void {
     const start = agent.turnStarts[agent.turnStarts.length - 1] ?? 0;
     const current = agent.messages.slice(start);
+    // Never as much as was dropped, or it would not fit again.
+    agent.boardRoom = Math.min(MAX_AGAIN_CHARS, Math.floor(transcriptChars(agent.messages.slice(0, start)) / 4));
+    this.forgetItems(agent, (message) => !current.includes(message));
     agent.messages = [
-      { role: 'user', content: 'Earlier turns were dropped because the conversation no longer fit the model. Reread files and the board as needed before acting.' },
+      { role: 'user', content: 'Earlier turns were dropped because the conversation no longer fit the model. Reread files as needed before acting; the board follows as far as there is room.' },
       ...current,
     ];
     agent.turnStarts = [1];

@@ -36,7 +36,7 @@ const FIELDS: Record<string, Field> = {
   digestSeconds: { label: 'Unaddressed-post interval (seconds)', hint: 'How long a post with no mentions may wait before waiting agents are woken to read it. 0 wakes them at once.', step: 'any' },
   openingSeconds: { label: 'First-post time (seconds)', hint: 'How long each agent has for its first post before the next one goes.', step: 'any' },
   secondChanceSeconds: { label: 'Second-chance time (seconds)', hint: 'How long an agent that missed its first post has when asked again.', step: 'any' },
-  boardWindow: { label: 'Board posts per briefing', hint: 'Recent posts shown at the start of a turn, besides notifications.' },
+  boardWindow: { label: 'Board posts per briefing', hint: 'Recent posts shown at the start of a turn, besides notifications, when agents get posts in full.' },
   maxFileKb: { label: 'Largest file (KB)', hint: 'Bigger files cannot be read or written by agents.' },
   maxPostChars: { label: 'Longest post (characters)', hint: 'Longer content belongs in a file.' },
   maxListEntries: { label: 'Files listed', hint: 'Most entries list_files returns.' },

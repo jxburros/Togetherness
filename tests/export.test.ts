@@ -113,12 +113,41 @@ describe('exporting an agent', () => {
   });
 });
 
+describe('exporting an agent whose run is not the first', () => {
+  it('uses the numbers of that run for posts, handoffs and pictures, and has all a post answers, marks and prompts', async () => {
+    const [ada, bo] = await team();
+    const first = await run([ada, bo]);
+    const { run: { id }, posts, handoffs } = await run([ada, bo]);
+    expect(handoffs[0].uid).not.toBe(handoffs[0].id);
+    const db = h!.app.db;
+    for (const [runId, image] of [[first.run.id, 'WRONG-PICTURE'], [id, 'RIGHT-PICTURE']]) db.run("INSERT INTO looks (run_id, agent_id, agent_name, path, screen, steps, notes, image, ts, number) VALUES (?, ?, 'Ada', 'index.html', 'phone', '[]', '[]', ?, 1, 1)", runId, ada, Buffer.from(image));
+    const [mine, theirs] = [posts.find((one: any) => one.authorId === ada), posts.filter((one: any) => one.authorId === bo)];
+    db.run('UPDATE posts SET reply_to = ?, replies_to = ? WHERE id = ?', theirs[0].uid, JSON.stringify(theirs.map((one: any) => one.uid)), mine.uid);
+    db.run("INSERT INTO marks (run_id, post_id, author_id, author_name, kind, at, ended_at, ended_why) VALUES (?, ?, ?, 'Ada', 'on_it', 1, 2, 'done')", id, theirs[0].uid, ada);
+
+    const all = await files(`/agents/${ada}/export?run=${id}`);
+    expect(theirs.length).toBeGreaterThan(1);
+    for (const one of theirs) expect(all.get('posts.md')).toContain(`Answering #${one.id} by Bo`);
+    expect(all.get('posts.md')).toContain(`Took on and finished #${theirs[0].id} by Bo`);
+    expect(all.get('handoffs.md')).toContain(`### #${handoffs[0].id} (accepted)`);
+    expect([...all].filter(([name]) => name.startsWith('looks/')).map(([, data]) => data)).toEqual(['RIGHT-PICTURE']);
+    const [data] = JSON.parse(all.get('agent.json')!).runs;
+    expect(data.calls.length).toBeGreaterThan(0);
+    expect(data.inPrompt.every((item: any) => item.agentId === ada)).toBe(true);
+
+    // What was in the prompts goes with the transcripts, in a run's export too.
+    expect(JSON.parse((await files(`/runs/${id}/export`)).get('run.json')!).calls.length).toBeGreaterThan(data.calls.length);
+    expect(await (await get(`/runs/${id}/export?parts=data`)).json()).not.toHaveProperty('inPrompt');
+  });
+});
+
 describe('notes about an agent', () => {
   it('are kept, changed and deleted, and reach no agent and no export that did not ask', async () => {
     const [ada] = await team();
     const { id } = await h!.api('POST', `/agents/${ada}/notes`, { body: '  NOTE-ONE ' });
     await h!.api('POST', `/agents/${ada}/notes`, { body: 'NOTE-TWO' });
     await h!.api('PATCH', `/agent-notes/${id}`, { body: 'NOTE-CHANGED' });
+    h!.app.db.run("INSERT INTO agent_tags (agent_id, tag) VALUES (?, 'NOTE-TAG')", ada);
     expect((await h!.api('GET', `/agents/${ada}`)).notes).toMatchObject([{ body: 'NOTE-TWO', changedAt: null }, { body: 'NOTE-CHANGED', changedAt: expect.any(Number) }]);
     await expect(h!.api('POST', `/agents/${ada}/notes`, { body: ' ' })).rejects.toThrow(/Write something/);
     await expect(h!.api('POST', '/agents/nobody/notes', { body: 'x' })).rejects.toThrow(/Unknown agent/);
@@ -127,8 +156,8 @@ describe('notes about an agent', () => {
     expect(JSON.stringify(h!.fake.requests)).not.toContain('NOTE-');
     expect(text(await files(`/runs/${runId}/export`))).not.toContain('NOTE-');
     expect(text(await files(`/agents/${ada}/export`))).not.toContain('NOTE-');
-    expect((await h!.api('GET', `/agents/${ada}/export/parts`)).at(-1)).toMatchObject({ key: 'notes', count: 2, off: true });
-    expect(await (await get(`/agents/${ada}/export?parts=notes`)).text()).toMatch(/NOTE-CHANGED[\s\S]*NOTE-TWO/);
+    expect((await h!.api('GET', `/agents/${ada}/export/parts`)).at(-1)).toMatchObject({ key: 'notes', count: 3, off: true });
+    expect(await (await get(`/agents/${ada}/export?parts=notes`)).text()).toMatch(/Tags: NOTE-TAG[\s\S]*NOTE-CHANGED[\s\S]*NOTE-TWO/);
 
     await h!.api('DELETE', `/agent-notes/${id}`);
     await expect(h!.api('DELETE', `/agent-notes/${id}`)).rejects.toThrow(/no longer exists/);

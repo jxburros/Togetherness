@@ -114,13 +114,14 @@ function diffHtml(patch: string): string {
 
 export function askLines(post: PostView): string[] {
   const lines: string[] = [];
+  if (post.marks.length) lines.push(...post.marks.map((mark) => `${mark.author} ${mark.done ? 'took this on and finished' : mark.kind === 'on_it' ? 'took this on' : 'was responding'}`));
   if (post.ask) lines.push(`${post.ask.choices.length ? `Question (${post.ask.choices.join(' / ')})` : 'Acknowledgement'} asked of ${post.ask.of.join(', ')}${post.ask.waitingOn.length ? `; no response from ${post.ask.waitingOn.join(', ')}` : ''}`);
   for (const response of post.responses) lines.push(`${response.author}: ${response.choice ?? 'acknowledged'}${response.note ? ` (${response.note})` : ''}`);
   return lines;
 }
 
 export function postHeading(post: PostView): string {
-  return `#${post.id} ${post.author}${post.mentions.length ? ` to ${post.mentions.join(', ')}` : ''}${post.replyTo ? ` (reply to #${post.replyTo})` : ''}`;
+  return `#${post.id} ${post.author}${post.mentions.length ? ` to ${post.mentions.join(', ')}` : ''}${post.repliesTo.length ? ` (reply to ${post.repliesTo.map((id) => `#${id}`).join(', ')})` : ''}${post.unseen.length ? ` (written without seeing ${post.unseen.map((id) => `#${id}`).join(', ')})` : ''}`;
 }
 
 function boardMarkdown(state: State): string {
@@ -264,8 +265,8 @@ function timeline(has: Has, state: State, programs: ProgramRow[], pictures: Pict
 }
 
 const STYLE = `
-:root{color-scheme:light dark;--bg:#f8f9f9;--field:#fff;--panel:#e9eef3;--text:#1b2537;--muted:#566175;--rule:#cfd7e0;--bad:#a3261b;--add:#dcebe0;--del:#f6dedb}
-@media(prefers-color-scheme:dark){:root{--bg:#161d29;--field:#1d2635;--panel:#232d3d;--text:#edf1f6;--muted:#a7b3c4;--rule:#3a475b;--bad:#ff9d8a;--add:#1f4034;--del:#532b2b}}
+:root{color-scheme:light dark;--bg:#f7f0e3;--field:#fffaf0;--panel:#eadfcb;--text:#33241b;--muted:#665344;--rule:#d6c8ae;--bad:#9c1f1f;--add:#dfe3c0;--del:#f3d3c7}
+@media(prefers-color-scheme:dark){:root{--bg:#231c18;--field:#2d2520;--panel:#382e27;--text:#f4e9d7;--muted:#bfae9b;--rule:#4b3e35;--bad:#ff9f8c;--add:#3c4326;--del:#5a2f26}}
 *{box-sizing:border-box}body{margin:0 auto;max-width:60rem;padding:2rem 1.2rem 4rem;background:var(--bg);color:var(--text);font:17px/1.5 system-ui,sans-serif}
 h1{margin:0 0 .3rem;font-size:1.9rem}h2{margin:2.4rem 0 .8rem;border-top:2px solid var(--text);padding-top:1rem}h3{margin:0;font-size:1rem}
 .muted,time{color:var(--muted)}.bad{color:var(--bad)}code,pre{font-family:ui-monospace,Consolas,monospace;font-size:.86em;overflow-wrap:anywhere}
@@ -368,6 +369,17 @@ const README_LINES: Array<[string, string]> = [
   ['looks/', 'The pictures agents saw when they looked at a page, and the recordings of\npages they watched.'],
 ];
 
+/**
+ * Every model call with the moment its prompt was put together, and which posts and file versions were in it: from one
+ * call up to, not including, another. For everyone on the run, or one agent. Part of the transcripts.
+ */
+export function promptRecord(db: Db, runId: string, agentId: string | null = null) {
+  return {
+    calls: db.all('SELECT id, agent_id AS agentId, turn, gathered_at AS gatheredAt, (SELECT number FROM posts WHERE id = last_post_id) AS lastPost FROM calls WHERE run_id = ? AND agent_id = COALESCE(?, agent_id) ORDER BY id', runId, agentId),
+    inPrompt: db.all("SELECT agent_id AS agentId, kind, CASE kind WHEN 'post' THEN (SELECT number FROM posts WHERE id = CAST(ref AS INTEGER)) ELSE ref END AS ref, revision, level, how, from_call AS fromCall, until_call AS untilCall FROM context_items WHERE run_id = ? AND agent_id = COALESCE(?, agent_id) ORDER BY id", runId, agentId),
+  };
+}
+
 /** What this run has to export. Parts it has nothing for are not offered. */
 export function runExportParts(db: Db, runs: RunManager, id: string): Part[] {
   const state = runs.state(id);
@@ -392,7 +404,7 @@ export function runExportParts(db: Db, runs: RunManager, id: string): Part[] {
     { key: 'looks', title: 'What agents saw', note: 'Pictures and recordings of pages', count: looks.n, bytes: looks.bytes ?? 0 },
     { key: 'code', title: 'Programs they ran', count: state.codeRuns.length },
     { key: 'web', title: 'Pages they read online', count: state.web?.reads.length ?? 0 },
-    { key: 'transcripts', title: 'Transcripts', note: 'All each agent was told, said and did, so also what it wrote and read in the other parts', bytes: transcript.bytes ?? 0 },
+    { key: 'transcripts', title: 'Transcripts', note: 'All each agent was told, said and did, so also what it wrote and read in the other parts. The data adds which posts and files each call had in front of it', bytes: transcript.bytes ?? 0 },
     { key: 'log', title: 'Activity log', note: 'A line for each thing that happened, also in parts you leave out' },
   ];
   return parts.filter((part) => part.count !== 0);
@@ -451,7 +463,7 @@ export function buildExport(db: Db, runs: RunManager, id: string, parts?: unknow
     ...(activity.length || has.has('log') ? { activity } : {}),
     ...(has.has('log') ? { requests } : {}),
     ...(has.has('changes') ? { changes } : {}),
-    ...(has.has('transcripts') ? { transcript: transcript.map((row) => ({ ...row, content: parseJson<unknown>(row.content, null) })) } : {}),
+    ...(has.has('transcripts') ? { transcript: transcript.map((row) => ({ ...row, content: parseJson<unknown>(row.content, null) })), ...promptRecord(db, id) } : {}),
   }, null, 2));
   for (const [index, agent] of state.agents.entries()) add(has.has('transcripts'), `transcripts/${pad(index + 1)}-${slug(agent.name)}.md`, () => transcriptMarkdown(agent.name, agent.model, transcript.filter((row) => row.agent_id === agent.id)));
   for (const [index, change] of changes.entries()) add(has.has('changes'), `changes/${pad(index + 1, 4)}-${slug(change.agent_name)}-${slug(change.path)}.patch`, () => patchOf(change));

@@ -4,8 +4,8 @@ import { parseJson, type Db } from '../db.js';
 import type { Workspace } from '../workspace.js';
 import { describeMade } from './awareness.js';
 import { formatPost } from './prompt.js';
+import { MAX_BOARD_CHARS, newest } from './reading.js';
 
-const MAX_BOARD_CHARS = 40_000;
 const MAX_OWN_CHARS = 8000;
 const MAX_DIARY_CHARS = 8000;
 
@@ -46,15 +46,15 @@ const ON_DISK: Record<string, string> = {
  * conversation is not replayed: it may be gone, too long, or refused by a
  * provider that signs its replies.
  */
-export function recap(db: Db, runId: string, agentId: string, posts: PostView[], workspace: Workspace, standing: number | null, space: string[] = [], more: { privately?: string[]; leading?: string[] } = {}): string {
-  const board = latest(posts.map(formatPost), MAX_BOARD_CHARS);
+export function recap(db: Db, runId: string, agentId: string, posts: PostView[], workspace: Workspace, standing: number | null, space: string[] = [], more: { privately?: string[]; leading?: string[] } = {}): { text: string; posts: PostView[] } {
+  const board = newest(posts, MAX_BOARD_CHARS);
   const own = latest(ownActions(db, runId, agentId), MAX_OWN_CHARS);
   const diary = latest(diaryOf(db, runId).filter((entry) => entry.agentId === agentId && !entry.hidden).map((entry) => `Turn ${entry.turn}: ${entry.body}`), MAX_DIARY_CHARS);
   const privately = latest(more.privately ?? [], MAX_OWN_CHARS);
   const files = workspace.changedFiles().map((file) => `- ${file.path}: ${file.deleted ? 'deleted' : file.created ? 'created' : 'edited'} by ${[...new Set(file.changes.map((change) => change.agent_name))].join(', ')}${ON_DISK[file.disk] ? `; ${ON_DISK[file.disk]}` : ''}`);
   files.push(...workspace.made().map((file) => `- ${file.path}: ${describeMade(file).what}${workspace.madeContent(file) ? '' : '; changed since, or no longer there'}`));
   const omitted = (count: number, what: string) => (count ? [`(${count} earlier ${what} left out)`] : []);
-  return [
+  const text = [
     'You worked on this directive with the same team before, and that work had ended. Jeffrey has brought the team back, with a message that follows. Your earlier conversation is not available; this is the record of it. Files may have changed since, so read a file again before you rely on what it says.',
     '',
     standing === null
@@ -69,6 +69,7 @@ export function recap(db: Db, runId: string, agentId: string, posts: PostView[],
     ...(more.leading?.length ? ['', ...more.leading] : []),
     ...(privately.kept.length || privately.dropped ? ['', 'Your private messages:', ...omitted(privately.dropped, 'messages'), ...privately.kept] : []),
     '',
-    'The message board so far:', ...omitted(board.dropped, 'posts'), ...(board.kept.length ? board.kept : ['(empty)']),
+    'The message board so far:', ...omitted(board.omitted.length, 'posts'), ...(board.posts.length ? board.posts.map(formatPost) : ['(empty)']),
   ].join('\n');
+  return { text, posts: board.posts };
 }

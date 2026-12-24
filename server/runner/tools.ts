@@ -7,6 +7,7 @@ import type { WebAccess } from '../web.js';
 import { MAX_START } from '../handoff.js';
 import { LEADER_VERBS, POWERS, RESTRICTIONS } from '../leadership.js';
 import { KEEPABLE_WORDS } from '../media.js';
+import { ORDERS, VIEWS } from './reading.js';
 import { MAX_KEPT_FILES, MAX_STEPS, MAX_WATCH_SECONDS, SCREENS, SHEETS_AT_ONCE, type InspectRequest, type TimedStep, type WatchRequest, type LookRequest, type Region, type Step, type Visit } from '../viewer.js';
 
 /**
@@ -142,7 +143,8 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       type: 'object',
       properties: {
         body: { type: 'string', description: 'The message. Shown as Markdown.' },
-        reply_to: { type: 'integer', description: 'Post number to reply to, to continue its thread.' },
+        reply_to: { type: 'array', items: { type: 'integer' }, description: 'Numbers of the posts this answers. The post joins the thread of each.' },
+        thread: { type: 'integer', description: 'With reply_to, when those posts are in several threads: the only one to join.' },
         mentions: { type: 'array', items: { type: 'string' }, description: 'Names of agents to notify. "all" notifies every agent. "Jeffrey" addresses Jeffrey.' },
         files: { type: 'array', items: { type: 'string' }, description: 'Files the message is about, as relative paths. Point at a place in the file with line numbers: "src/app.js:40" or "src/app.js:40-60".' },
         ask: { type: 'string', enum: ['acknowledge', 'yes_no', 'choice'], description: 'Ask everyone in mentions for a quick response: "acknowledge" (they confirm they have seen it), "yes_no", or "choice" (one of the options in choices). Leave out when you do not need one.' },
@@ -397,6 +399,43 @@ export const GLOBAL_BOARD_TOOLS: ToolSchema[] = [
   },
 ];
 
+/** Offered when agents get alerts instead of every post. They say what they do; whether to use them is up to the agent. */
+export const BOARD_TOOLS: ToolSchema[] = [
+  {
+    name: 'read_board',
+    description: 'Open posts on the message board. With no arguments: what needs you. The parts below can be combined; together they narrow the result.',
+    parameters: {
+      type: 'object',
+      properties: {
+        view: { type: 'string', enum: [...VIEWS], description: 'needs_me: questions waiting for your answer, mentions of you that you have not answered, replies to you that you have not opened, and posts you marked on_it. to_me: every mention of you and reply to you. unread: every post you have not opened.' },
+        posts: { type: 'array', items: { type: 'integer' }, description: 'Particular posts, by number.' },
+        thread: { type: 'integer', description: 'One conversation: the number of any post in it.' },
+        author: { type: 'string', description: 'Posts by this person.' },
+        file: { type: 'string', description: 'Posts that refer to this file.' },
+        search: { type: 'string', description: 'Posts that contain all these words.' },
+        since: { type: 'integer', description: 'Posts after this number.' },
+        order: { type: 'string', enum: [...ORDERS], description: 'Default time.' },
+        responding: { type: 'boolean', description: 'Also mark the posts listed in "posts" as responding.' },
+        next_time: {
+          type: 'object',
+          description: 'What to be given in full from now on without opening it. Replaces what was set before; empty means only alerts.',
+          properties: { views: { type: 'array', items: { type: 'string', enum: [...VIEWS] } }, threads: { type: 'array', items: { type: 'integer' } }, authors: { type: 'array', items: { type: 'string' } } },
+        },
+        seen_by_author_of: { type: 'integer', description: 'A post number: also list which posts and files its author had in front of it when writing it, which it had only been alerted to, and what came later.' },
+      },
+    },
+  },
+  {
+    name: 'mark_post',
+    description: 'Show on a post what you are doing about it. "responding": you are writing a reply; ends when you post it or your turn ends. "on_it": you have taken the work. "done": you finished what you marked on_it. "none": takes your mark off. A mark wakes nobody, does not answer a question and does not stop anyone else.',
+    parameters: {
+      type: 'object',
+      properties: { post_id: { type: 'integer' }, mark: { type: 'string', enum: ['responding', 'on_it', 'done', 'none'] } },
+      required: ['post_id', 'mark'],
+    },
+  },
+];
+
 const words = (name: 'types' | 'tests' | 'verbs' | 'actionVerbs') => ({ type: 'string', enum: [...SPACE_WORDS[name]] });
 const PAIRS = { type: 'array', items: { type: 'object', properties: { field: { type: 'string' }, value: { type: 'string' } }, required: ['field', 'value'] } };
 const CONDITIONS = { type: 'array', items: { type: 'object', properties: { field: { type: 'string' }, is: words('tests'), value: { type: 'string' } }, required: ['field', 'is'] } };
@@ -478,12 +517,12 @@ export const LEADER_TOOL: ToolSchema = {
 };
 
 /** The tools of one run. They are fixed when it starts, because providers cache them. */
-export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean; code?: Languages | null; privately?: boolean; leaders?: boolean; web?: WebAccess | null }): ToolSchema[] {
+export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean; code?: Languages | null; privately?: boolean; leaders?: boolean; web?: WebAccess | null; alerts?: boolean }): ToolSchema[] {
   // With another place to write, posting is no longer the only way to tell anyone anything.
   const base = run.diary || run.globalBoard || run.space || run.privately
     ? TOOL_SCHEMAS.map((tool) => (tool.name === 'post_message' ? { ...tool, description: "Publish a message on your team's message board, for teammates or Jeffrey." } : tool))
     : TOOL_SCHEMAS;
-  return [...base, ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.web ? [webTool(run.web)] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : []), ...(run.privately ? [PRIVATE_TOOL] : []), ...(run.leaders ? [LEADER_TOOL] : [])];
+  return [...base, ...(run.alerts ? BOARD_TOOLS : []), ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.web ? [webTool(run.web)] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : []), ...(run.privately ? [PRIVATE_TOOL] : []), ...(run.leaders ? [LEADER_TOOL] : [])];
 }
 
 type Checked<T> = { ok: true; request: T } | { ok: false; error: string };
@@ -557,13 +596,19 @@ export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHE
     const record = { ...(normalized as Record<string, unknown>) };
     // Only the global board's numbers start with G: elsewhere G12 must not be taken for post #12.
     const numbered = GLOBAL_BOARD_TOOLS.some((tool) => tool.name === call.name) ? /^[#G]?(\d+)$/i : /^#?(\d+)$/;
-    for (const key of ['reply_to', 'post_id', 'thread', 'page']) {
+    for (const key of ['reply_to', 'post_id', 'thread', 'page', 'since', 'seen_by_author_of']) {
       const value = record[key];
       const number = typeof value === 'string' ? numbered.exec(value.trim()) : null;
       if (number) record[key] = Number(number[1]);
     }
+    // One number is as good as a list of one, and numbers may come as text.
+    if (call.name === 'post_message' && record.reply_to !== undefined && record.reply_to !== null && record.reply_to !== '' && !Array.isArray(record.reply_to)) record.reply_to = [record.reply_to];
+    for (const key of ['reply_to', 'posts']) {
+      if (Array.isArray(record[key])) record[key] = record[key].map((value) => (typeof value === 'string' && numbered.test(value.trim()) ? Number(numbered.exec(value.trim())![1]) : value));
+      if (Array.isArray(record[key]) && !record[key].every(Number.isInteger)) return { ok: false, error: `Tool ${call.name}: ${key} takes post numbers, such as 12.` };
+    }
     // Optional arguments some models fill in with nothing. (move_file's required `to` is then reported as missing.)
-    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to', 'open', 'start', 'show_page', 'do', 'agent', 'powers', 'vote', 'what', 'tool', 'agents', 'rule', 'reason']) if (record[key] === null || record[key] === '') delete record[key];
+    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to', 'open', 'start', 'show_page', 'do', 'agent', 'powers', 'vote', 'what', 'tool', 'agents', 'rule', 'reason', 'view', 'posts', 'author', 'file', 'since', 'order', 'responding', 'next_time', 'seen_by_author_of']) if (record[key] === null || record[key] === '') delete record[key];
     if (['search_files', 'check_code', 'run_code'].includes(call.name) && !record.path) delete record.path;
     if (call.name === 'run_code') for (const key of ['code', 'language', 'args']) if (record[key] === null || record[key] === '') delete record[key];
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;
