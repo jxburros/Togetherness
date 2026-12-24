@@ -621,7 +621,7 @@ main:has(.timeline) { max-width: 1760px; }
 .tl-post.alert { background: color-mix(in srgb, var(--c) 26%, var(--bg)); color: var(--text); }
 .tl-post.open { background: color-mix(in srgb, var(--c) 12%, var(--bg)); color: var(--text); }
 .tl-post.later { background: var(--later); color: var(--muted); }
-.tl-post.writing { background: linear-gradient(var(--c), color-mix(in srgb, var(--c) 62%, var(--bg))); }
+.tl-post.writing { background: linear-gradient(var(--c), color-mix(in srgb, var(--c) 62%, var(--bg))); color: var(--t, var(--ink)); }
 .tl-post:focus-visible, .tl-strip:focus-visible, .tl-fold:focus-visible, .tl-head:focus-visible, .tl-refs button:focus-visible { outline: 3px solid var(--cut-2); outline-offset: 1px; z-index: 6; }
 .tl-mark { position: absolute; left: 50px; right: 0; z-index: 4; pointer-events: none; }
 .tl-mark span { position: absolute; left: 0; transform: translateY(-50%); white-space: nowrap; background: var(--text); color: var(--bg); font-size: 14px; font-weight: 700; padding: 2px 8px; }
