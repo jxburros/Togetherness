@@ -4,10 +4,12 @@
 //   node launcher.mjs                in this window; closing it or Ctrl+C stops the app
 //   node launcher.mjs --background   starts it without a window and returns once it is up;
 //                                    it runs until Quit on its Settings page
+//   --server                         with either: lets your other devices in, once they sign in
+//   --new-password                   with --server: forgets the password and signs every device out
 //
 // Updates never replace this file, so what it shares with the app has to stay
 // put: `current.json`, exit code 75, the TOGETHERNESS_* variables below, and
-// the `ready` and `already-running` messages (see server/updates.ts, server/index.ts).
+// the `ready` (with its optional `notes`) and `already-running` messages (see server/updates.ts, server/index.ts).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,6 +30,9 @@ if (major < 22 || (major === 22 && minor < 13)) {
   process.exit(1);
 }
 
+if (process.argv.includes('--server')) process.env.TOGETHERNESS_SERVER = '1';
+if (process.argv.includes('--new-password')) process.env.TOGETHERNESS_NEW_PASSWORD = '1';
+
 if (process.argv.includes('--background') && !detached) startInBackground();
 else run();
 
@@ -37,7 +42,11 @@ function startInBackground() {
   let before = 0;
   try { before = fs.statSync(logFile).size; } catch { /* none yet */ }
   const copy = spawn(process.execPath, [import.meta.filename, '--detached'], { cwd: root, detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
-  copy.on('message', (message) => { if (message?.type === 'up') process.exit(0); });
+  copy.on('message', (message) => {
+    if (message?.type !== 'up') return;
+    if (message.notes) console.log(message.notes);
+    process.exit(0);
+  });
   copy.on('error', (error) => failed(error.message));
   copy.on('exit', (code) => {
     if (code === 0) process.exit(0);
@@ -69,7 +78,7 @@ function run() {
   };
   if (detached) say(`\n${new Date().toISOString()} Starting.`);
   /** Tell the copy that is waiting for this one. */
-  const up = () => { if (process.connected) process.send({ type: 'up' }, () => undefined); };
+  const up = (notes) => { if (process.connected) process.send({ type: 'up', notes }, () => undefined); };
 
   const entry = (version) => path.join(versionsDir, version, 'dist', 'server', 'index.js');
   const usable = (version) => typeof version === 'string' && VERSION.test(version) && fs.existsSync(entry(version));
@@ -107,6 +116,8 @@ function run() {
       windowsHide: detached,
       env: { ...process.env, TOGETHERNESS_BACKGROUND: detached ? '1' : '', TOGETHERNESS_INSTALL_DIR: root, TOGETHERNESS_FAILED_UPDATE: failed ?? '' },
     });
+    // Once only: a restart after an update must not forget the password again.
+    delete process.env.TOGETHERNESS_NEW_PASSWORD;
     if (log !== null) for (const stream of [child.stdout, child.stderr]) stream.on('data', (data) => fs.writeSync(log, data));
     child.on('message', (message) => {
       if (message?.type === 'already-running') {
@@ -122,7 +133,7 @@ function run() {
       // After an update the page that asked for it reloads by itself.
       if (!opened) openBrowser(message.url);
       opened = true;
-      up();
+      up(message.notes);
     });
     // Not 'exit': what it said last may still be on its way.
     child.on('close', (code, signal) => {

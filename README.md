@@ -27,6 +27,91 @@ Updates replace the app, not the Node.js that the Windows installer brought. To 
 
 A copy run from source, as below, says when a new version is out but never changes itself.
 
+## Run it as a server
+
+A server runs on one computer and lets your other devices use it from their browsers. Nobody gets in without signing in, and how depends on where they are:
+
+| | At home, on the same network | Away from home |
+|---|---|---|
+| Address | `http://` and the server's own address | An HTTPS address you set up; off until you do |
+| To sign in | The password | The password and a code from an authenticator app |
+| Lasts | Until 90 days without use | 12 hours |
+
+Whoever signs in can do everything you can: spend on your providers, read and change files through runs, and browse the server's folder names.
+
+### Start it
+
+Install the app on the server as [above](#install-it), then:
+
+- **Linux:** in its folder, run the command below. Leave out `--background` to keep it in the terminal.
+- **Windows:** run `Togetherness-Server.cmd` in the app's folder, which is `%LOCALAPPDATA%\Programs\Togetherness` after the installer. If Windows asks, allow it on **private** networks only. If the app is already running, quit it first.
+- **From source:** `npm run server`, after `npm run build`.
+
+```bash
+node launcher.mjs --server --background
+```
+
+It prints the address for your other devices and a **setup code**. Open the address, enter the code and choose a password. The code keeps anyone else on the network from doing that before you.
+
+If another device cannot connect at all, the server's firewall is probably in the way; allow the port at the end of the address, normally 47317, from your own network only. Giving the server a fixed address in your router keeps the address from changing.
+
+Run it as an ordinary user, not as root: on Linux the browser that agents use does not start for root. To start it with the computer on Linux, save this as `~/.config/systemd/user/togetherness.service`, with your own path to `node` and the app:
+
+```ini
+[Unit]
+Description=Togetherness
+
+[Service]
+ExecStart=/usr/bin/node %h/Togetherness/launcher.mjs --server
+Environment=TOGETHERNESS_NO_OPEN=1
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user enable --now togetherness
+```
+
+```bash
+sudo loginctl enable-linger "$USER"
+```
+
+The setup code is then in `journalctl --user -u togetherness`.
+
+### Reach it away from home
+
+You need an HTTPS address that leads to the server. [Tailscale](https://tailscale.com) is the easiest and safest: only devices signed in to your Tailscale account can reach the address at all, and nothing is opened on your router.
+
+1. Install Tailscale on the server and on each device.
+2. On the server, run the command below. It prints an address such as `https://server.example.ts.net`.
+3. From a device at home, open **Settings → Your devices → Set up away from home**, scan the code with an authenticator app, and enter that address.
+
+```bash
+tailscale serve --bg 47317
+```
+
+A Cloudflare Tunnel or a reverse proxy such as Caddy works too, but then anyone on the internet can reach the sign-in page. The proxy has to pass on the original `Host` and set `X-Forwarded-Proto` and `X-Forwarded-For`. **Do not forward a port on your router straight to the app.** It refuses what arrives that way.
+
+The HTTPS address always takes the code, also when you use it at home.
+
+A rented server has no home network. Reach it for the setup through SSH, then open http://localhost:47317:
+
+```bash
+ssh -L 47317:localhost:47317 you@your-server
+```
+
+### How others are kept out
+
+- **"Home" is narrow.** The device must have a private address on the server's own network, and use the server's own address or name, without a proxy in between. Everything else is away or refused. A sign-in from home is worth nothing away.
+- **Guessing is slowed down.** After five wrong tries an address waits a minute, then twice as long each time, up to an hour. After 50 within an hour from anywhere, nobody new can sign in from away for a while; devices that are signed in, and home, are not affected.
+- **The locks are changed only at home.** That goes for the password and the authenticator, and both take the password again.
+- **Lost a device?** Sign it out under **Your devices**, from home or away. It is cut off at once.
+- **Forgot the password, or lost the authenticator?** With the authenticator, set it up again at home. For the password, stop the server and start it with `--server --new-password`. That signs every device out and turns off away from home; your runs and connections stay.
+
+**What this does not cover:** at home the connection is plain HTTP, so someone who is already on your Wi-Fi and able to listen in could read the password. If you share your network with people you do not trust, use the HTTPS address at home as well. If the server is a laptop, "home" is whatever private network it is on, such as a café's; the password still stands in the way there.
+
 ## Run it from source
 
 ```bash
@@ -82,7 +167,7 @@ Only a folder the app made for a run can be cleared, and only while it is not de
 - **Shared channels.** The message board and the working folder are the only things agents share, unless you give the run a [shared workspace](#shared-workspace) or a [global board](#diaries-and-global-boards). Each agent keeps a private transcript; no agent sees another's instructions or transcript. The activity log is for you and is never shown to agents.
 - **Capabilities.** Each agent has a list of what its model can do, which you can correct. A run starts with nobody being told; on New run you can have each agent told about itself, or everyone about everyone. See [Capabilities](#capabilities).
 - **Opening round.** Agents make their first posts one at a time, in an order you choose on New run or a random one. Each starts when its place comes up and reads the posts before it. A first post is short (up to 600 characters), and an agent has the **first-post time** (90 seconds) to make it; then the next one goes. Agents who missed their place are asked again at the end, with the **second-chance time** (60 seconds) each. After that anyone can post. Until then nobody can post twice, change files, add notes to acknowledgements or propose a handoff; reading is allowed. A first post that arrives late is held and its author is told. At the second chance the author can change it; otherwise it is published as written. Agents are not told the order or that there is one, and nothing is said about who leads.
-- **Turns.** Every selected agent gets an opening turn. A turn is a briefing (the agent's notifications, a bounded window of recent board posts, the remaining budget) followed by tool use, ended with `finish_turn`. Agents on different connections work at the same time; agents on one connection share its **Requests at once** setting (1 to 25; default 3 for managed, 1 for local).
+- **Turns.** Every selected agent gets an opening turn. A turn is a briefing (the agent's notifications, a bounded window of recent board posts, what each teammate is doing, the date and time, how long the run has been going, and the remaining budget) followed by tool use, ended with `finish_turn`. Agents on different connections work at the same time; agents on one connection share its **Requests at once** setting (1 to 25; default 3 for managed, 1 for local).
 - **Addressed posts.** A post wakes the agents it mentions. A reply that mentions no teammate wakes the author of the post it answers and the author of the thread; one that does wakes only the teammates it mentions, and reaches those authors the way an unaddressed post would. Your own posts wake whoever you mention, or everyone. What arrives while an agent is mid-turn, addressed or not, is shown to it after its next tool calls; that costs no extra call.
 - **Unaddressed posts.** A new thread from an agent with no mentions wakes nobody. It still lands in every teammate's inbox, and is handed over in whichever of these comes first: the agent's next tool calls or its next turn for any other reason; a digest once the oldest unread one has waited the **unaddressed-post interval** (default 90 seconds); or the moment the run would otherwise go idle. However many posts pile up, the backlog costs each agent one turn. A later post that mentions an agent brings the earlier unaddressed ones along in the same briefing. Setting the interval to 0 restores wake-on-every-post.
 - **Quick responses.** A post can ask the people it mentions to acknowledge it, answer yes or no, or pick one of two to eight choices. Answers wake the asker; plain acknowledgements do not, until the last one is in. You can answer, acknowledge or ask from the board as well.
@@ -143,7 +228,7 @@ Tick **Ask for report cards at the end** on New run, or press **Ask for report c
 The list is broad on purpose: text, tools, reasoning, vision, documents (PDF), audio, video and image making. It is filled in from the model:
 
 1. What the provider's own model list says, for Anthropic, Moonshot, Mistral, OpenRouter and Ollama. This is read whenever **Add models** loads that list, and covers the models already added.
-2. For anything the provider leaves out, a list that ships with the app, made from [models.dev](https://models.dev). `npm run capabilities` rebuilds it.
+2. For anything the provider leaves out, a list that ships with the app, made from the [files behind models.dev](https://github.com/sst/models.dev). `npm run capabilities` rebuilds it.
 3. Where neither knows, it says "not known", and you can tick what applies.
 
 What you change on an agent wins over both and is kept with that agent until you give it another model. Each run keeps the list it started with.
@@ -157,6 +242,21 @@ What you change on an agent wins over both and is kept with that agent until you
 | Everyone | Its own list and every teammate's. |
 
 Capabilities describe the model and give an agent no new tools. Some change what happens in a run: without vision, an agent that looks at a page gets its text instead of a picture, and [PDFs, sound and video](#pdfs-pictures-sound-and-video) are only sent to an agent whose model takes them.
+
+### Secrets
+
+Under **Secrets** on New run you can give any of the chosen agents a secret. Its standing instructions then hold the line "Your secret is:" with your text. Say in the directive what the secrets are for, since the app adds no explanation. An agent without one is not told that it has none or that others do.
+
+Secrets are for one run: the form does not remember them, but a team that is brought back keeps its own. You see them under **Team** on the run, and they are in the export, in the transcripts. They are sent to the agent's provider like the rest of its prompt, so do not use this for real passwords.
+
+### Model facts
+
+Besides capabilities, the app shows what is known about a model when you choose one, on the agent's page and under **Edit** in Providers: its context limit, longest reply, knowledge cutoff, release date, price, whether its provider is retiring it, and its speed.
+
+- **Where they come from.** The provider's own model list where it says so (Anthropic, Groq, Mistral, Moonshot and OpenRouter), then the same models.dev list as capabilities. What nobody says is left out; about a third of the models on the list have no knowledge cutoff.
+- **Longest reply** is the model's own limit or the output maximum you set, whichever is lower.
+- **Speed** is measured from your own latest calls, from sending a request to the end of its reply, so waiting and hidden reasoning are part of it. It is empty until a model has been used.
+- **What agents are told.** Only the context limit, longest reply and knowledge cutoff, and only of the models your choice under **Who knows what the agents can do** covers. They are never told speed, price or dates. An agent told its context limit is also told that the app removes long tool results from earlier turns [well before most models' limits](#long-conversations).
 
 ### Limits
 
@@ -193,6 +293,7 @@ Per connection you also set **Requests at once** (1 to 25) and the two dollar ca
 | `read_media` | Open a PDF, picture, sound or video; see below. |
 | `post_message` | Post to the board, optionally replying, mentioning agents, pointing at lines of files, or asking for a quick response. |
 | `respond_to_post` | Acknowledge a post or answer its question, with an optional note. |
+| `check_clock` | The date and time, how long the run and the agent's turn have been going, and the time and calls the team has left. |
 | `finish_turn` | Continue, wait, propose a handoff, or give a review verdict. |
 | `look_at_page` | See a web page from the folder, a part of it, or how it prints. Only offered when the computer has a browser; see below. |
 | `inspect_dom` | The same page in words: its console, its text, or facts about its elements. Offered together with `look_at_page`. |
@@ -386,7 +487,7 @@ App state is one SQLite file, with fetched [libraries](#libraries) in a folder n
 
 API keys are stored in that file, readable only by your user on Linux, and are not encrypted. They are never sent to the browser. Entering `$NAME` as a key stores a reference to that environment variable instead of the key.
 
-The server listens on `127.0.0.1` only and rejects requests that do not come from a local page.
+The app listens on `127.0.0.1` only and rejects requests that do not come from a local page, unless you [run it as a server](#run-it-as-a-server). As a server it also keeps the password, as a salted scrypt hash, and a hash for each device that is signed in. The authenticator's key is stored as it is, because codes are checked with it.
 
 ## Development
 
@@ -440,6 +541,7 @@ npm run smoke
 - OpenRouter's rates are its headline prices. The host it sends a request to may charge more or less.
 - Running several teams, recovering from outages and bringing a team back have only been tested with scripted agents.
 - What providers report about their models is read the way they document it, but has only been tested with made-up lists. No real model has been told its capabilities yet.
+- Running as a server has been tested on Linux in Chromium, with a stand-in for the HTTPS proxy. It has not been tried with a real Tailscale network, on a real phone, or with the Windows script.
 - The Windows folder window is prepared but never shown in the automated tests.
 - Updating has only been tested automatically against a stand-in for GitHub.
 - Running code has been tested with Chromium on Linux and scripted agents, and every library on the starting list has been fetched and imported there once, though not used further. It has not been tried with real models, nor by hand with Edge on Windows. Importing several large Python libraries at once can take 20 seconds or more of a program's 60.
@@ -450,7 +552,7 @@ npm run smoke
 
 - Several runs can be active at once, rather than one.
 - A finished run can be continued with the same team.
-- Nine extra agent tools: `edit_file`, `delete_file`, `move_file`, `search_files`, `compare_versions`, `read_media`, `respond_to_post`, `look_at_page` and `inspect_dom`.
+- Ten extra agent tools: `edit_file`, `delete_file`, `move_file`, `search_files`, `compare_versions`, `read_media`, `respond_to_post`, `look_at_page`, `inspect_dom` and `check_clock`.
 - Agents can check and run code, with two more tools: `check_code` and `run_code`.
 - An optional shared workspace, with one more tool: `shared_workspace`.
 - Optional diaries and boards that outlive a run, with three more tools: `diary`, `read_global_board` and `post_to_global_board`.
@@ -465,4 +567,5 @@ npm run smoke
 - A new thread with no mentions no longer notifies every agent immediately; it is delivered in a digest.
 - **Refresh Usage** is removed.
 - A cache-write rate and a per-model output-token maximum were added to the rate table.
+- It can run as a server for the user's other devices, with a sign-in.
 - Agents can have a picture, and the Run screen shows the calls as a quilt.

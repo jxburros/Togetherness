@@ -3,6 +3,7 @@ import { matches } from './AgentPicker';
 import { api, count, day, useAction, useLive } from './api';
 import { AgentIcon, type Look } from './Blocks';
 import { CapabilityFields, type Capabilities } from './Capabilities';
+import { Retiring, factsLine } from './ModelFacts';
 import { squarePicture } from './picture';
 import type { ConnectionView } from './Providers';
 
@@ -17,6 +18,13 @@ export interface AgentView extends Look {
   runs: number;
   lastRunAt: number | null;
   diaryEntries: number;
+}
+
+/** What is known about an agent's model, for the user. */
+export function ModelLine({ connection, model }: { connection: ConnectionView | undefined; model: string }) {
+  const known = connection?.models.find((candidate) => candidate.model === model);
+  if (!known) return null;
+  return <>{factsLine(known.facts, { ...known, currency: connection!.currency }) || 'Nothing more is known about this model.'} <Retiring facts={known.facts} /></>;
 }
 
 export function capabilitiesOf(agent: AgentView, connection: ConnectionView | undefined): Capabilities {
@@ -153,6 +161,7 @@ export function AgentForm({ agent, agents, connections, onDone }: { agent: Agent
             {models.map((candidate) => <option key={candidate.model} value={candidate.model}>{candidate.model}</option>)}
           </select>
         </label>
+        {chosenModel ? <p className="full small muted"><ModelLine connection={connections.find((connection) => connection.id === connectionId)} model={chosenModel} /></p> : null}
         <label className="full">Instructions
           <textarea rows={6} value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Context, role or personality. Only this agent sees it." />
         </label>

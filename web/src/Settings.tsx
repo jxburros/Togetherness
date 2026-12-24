@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { api, useAction, useConnected, useLive } from './api';
+import { DeviceSettings } from './Devices';
 import { FolderSettings } from './Folders';
 import { LibrarySettings } from './Libraries';
+import { useHost, useSession } from './session';
 import { Updates, type UpdateStatus } from './Updates';
 
 interface AppInfo {
@@ -18,6 +20,7 @@ export function Settings({ updates, activeRuns }: { updates: UpdateStatus | null
   return (
     <>
       <h1>Settings</h1>
+      <DeviceSettings />
       <FolderSettings />
       <LibrarySettings canRun={info ? info.browser !== null : true} />
       {info ? <Running info={info} activeRuns={activeRuns} /> : null}
@@ -29,6 +32,8 @@ export function Settings({ updates, activeRuns }: { updates: UpdateStatus | null
 function Running({ info, activeRuns }: { info: AppInfo; activeRuns: number }) {
   const action = useAction();
   const connected = useConnected();
+  const host = useHost();
+  const { server } = useSession();
   const [asking, setAsking] = useState(false);
   const quit = () => action.run(async () => {
     await api('POST', '/quit', { stopRun: activeRuns > 0 });
@@ -37,8 +42,8 @@ function Running({ info, activeRuns }: { info: AppInfo; activeRuns: number }) {
   return (
     <section className="your-data">
       <h2>Your data</h2>
-      <p>Connections, agents and runs are saved on this computer as you make them, in <code>{info.dataDir}</code>. Closing the browser, quitting and updating do not remove them.</p>
-      {info.background ? <p>Togetherness keeps running when you close this page. To come back, {info.platform === 'win32' ? 'open it from the Start menu again' : 'start it again'}.</p> : null}
+      <p>Connections, agents and runs are saved on {host} as you make them, in <code>{info.dataDir}</code>. Closing the browser, quitting and updating do not remove them.</p>
+      {server ? <p>Togetherness keeps running on the server when you close this page. If you quit it, it has to be started there again.</p> : info.background ? <p>Togetherness keeps running when you close this page. To come back, {info.platform === 'win32' ? 'open it from the Start menu again' : 'start it again'}.</p> : null}
       {info.canQuit && connected ? (
         asking ? (
           <div className="row wrap">

@@ -2,7 +2,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it } from 'vitest';
 import { startApp, type RunningApp } from '../server/app.js';
-import { answersOn, claimDataDir, portsToTry, rememberPort } from '../server/instance.js';
+import { claimDataDir, portsToTry, rememberPort, whoAnswers } from '../server/instance.js';
 import { skipDiskFlushes, tempDir } from './helpers.js';
 
 const closers: Array<() => unknown> = [];
@@ -17,9 +17,9 @@ it('moves on when a port is taken, and tells itself from another program', async
   const app: RunningApp = skipDiskFlushes(await startApp({ dataDir, port: [taken, 0], webDir: null }));
   closers.push(() => app.close());
   expect(app.port).not.toBe(taken);
-  expect(await answersOn(app.port, dataDir)).toBe(true);
-  expect(await answersOn(app.port, tempDir('data'))).toBe(false);
-  expect(await answersOn(taken, dataDir)).toBe(false);
+  expect(await whoAnswers(app.port, dataDir)).toEqual({ server: false });
+  expect(await whoAnswers(app.port, tempDir('data'))).toBeNull();
+  expect(await whoAnswers(taken, dataDir)).toBeNull();
 });
 
 it('lets one process at a time use a data folder', () => {

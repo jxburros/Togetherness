@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { Capabilities } from './Capabilities';
+import { Retiring, factsLine, type Facts } from './ModelFacts';
 import { api, dateTime, money, tokens, useAction, useLive } from './api';
+import { useHost } from './session';
 
 interface Meta {
   presets: Array<{ provider: string; label: string; local: boolean; defaultBaseUrl: string | null; needsBaseUrl: boolean; needsKey: boolean }>;
@@ -31,6 +33,9 @@ interface ModelView {
   rateSource: string | null;
   catalogVersion: string | null;
   capabilities: Capabilities;
+  facts: Facts;
+  /** Output tokens a second in its latest calls. */
+  speed: number | null;
   runnable: boolean;
 }
 
@@ -55,6 +60,7 @@ export interface ConnectionView {
 }
 
 export function Providers() {
+  const host = useHost();
   const meta = useLive<Meta>('/meta', ['providers']);
   const connections = useLive<ConnectionView[]>('/connections', ['providers', 'usage']);
   const [adding, setAdding] = useState(false);
@@ -80,7 +86,7 @@ export function Providers() {
       ) : null}
       <details className="page-foot">
         <summary>Price catalog and where keys are kept</summary>
-        <p className="small muted">API keys are stored on this computer in <code>{meta.data?.dataDir ?? '…'}</code> and are never sent to the browser.</p>
+        <p className="small muted">API keys are stored on {host} in <code>{meta.data?.dataDir ?? '…'}</code> and are never sent to the browser.</p>
         {meta.data ? <CatalogSettings url={meta.data.catalogUrl} /> : null}
       </details>
     </section>
@@ -88,6 +94,7 @@ export function Providers() {
 }
 
 function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: ConnectionView; onDone: (id?: string) => void }) {
+  const host = useHost();
   const [provider, setProvider] = useState(existing?.provider ?? 'anthropic');
   const preset = meta.presets.find((candidate) => candidate.provider === provider) ?? meta.presets[0]!;
   const [name, setName] = useState(existing?.name ?? '');
@@ -148,7 +155,7 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
         </label>
         {preset.needsBaseUrl ? baseField : null}
         <label className="wide">API key {existing?.hasKey ? <span className="muted">(a key is stored; leave empty to keep it)</span> : preset.needsKey ? '' : <span className="muted">(optional)</span>}
-          <input type="password" autoComplete="off" value={apiKey} placeholder="Stored on this computer only. $NAME reads an environment variable." onChange={(event) => setApiKey(event.target.value)} />
+          <input type="password" autoComplete="off" value={apiKey} placeholder={`Stored on ${host} only. $NAME reads an environment variable.`} onChange={(event) => setApiKey(event.target.value)} />
         </label>
         <label>No More Requests cap ($)
           <input type="number" min={0} step="0.01" value={capNoMore} onChange={(event) => setCapNoMore(event.target.value)} />
@@ -374,11 +381,16 @@ const SHOWN = 40;
 /** One box that searches the provider's list and also takes an id the list does not have. */
 function AddModels({ connection }: { connection: ConnectionView }) {
   const [available, setAvailable] = useState<string[] | null>(null);
+  const [facts, setFacts] = useState<Record<string, Facts>>({});
   const [query, setQuery] = useState('');
   const action = useAction();
   const listing = useAction();
   const added = new Set(connection.models.map((model) => model.model));
-  const load = () => listing.run(async () => setAvailable((await api('GET', `/connections/${connection.id}/available-models`)).models));
+  const load = () => listing.run(async () => {
+    const listed = await api<{ models: string[]; facts: Record<string, Facts> }>('GET', `/connections/${connection.id}/available-models`);
+    setAvailable(listed.models);
+    setFacts(listed.facts);
+  });
   useEffect(() => { void load(); }, [connection.id, connection.hasKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const wanted = query.trim();
   const words = wanted.toLowerCase().split(/\s+/).filter(Boolean);
@@ -395,7 +407,7 @@ function AddModels({ connection }: { connection: ConnectionView }) {
       {listing.error ? <p className="small error">{listing.error} You can still type a model id. <button className="btn link small" onClick={load}>Try again</button></p> : null}
       <ul className="found">
         {matches.slice(0, SHOWN).map((model) => (
-          <li key={model}><code>{model}</code><button className="btn chipbtn" aria-label={`Add ${model}`} disabled={action.busy} onClick={() => add(model)}>Add</button></li>
+          <li key={model}><span><code>{model}</code> <Retiring facts={facts[model] ?? {}} />{factsLine(facts[model] ?? {}) ? <span className="small muted fact-line">{factsLine(facts[model]!)}</span> : null}</span><button className="btn chipbtn" aria-label={`Add ${model}`} disabled={action.busy} onClick={() => add(model)}>Add</button></li>
         ))}
         {wanted && !exact && !/\s/.test(wanted) ? <li><span>Use <code>{wanted}</code> as typed</span><button className="btn chipbtn" aria-label={`Add ${wanted}`} disabled={action.busy} onClick={() => add(wanted)}>Add</button></li> : null}
       </ul>
@@ -427,13 +439,14 @@ function ModelRow({ connection, model }: { connection: ConnectionView; model: Mo
   return (
     <div className={`model ${model.enabled ? '' : 'off'}`}>
       <div className="model-row">
-        <span><code>{model.model}</code>{model.enabled ? null : <span className="small muted"> off</span>}{model.enabled && !model.runnable ? <span className="error small"> needs a price to run</span> : null}</span>
+        <span><code>{model.model}</code>{model.enabled ? null : <span className="small muted"> off</span>}{model.enabled && !model.runnable ? <span className="error small"> needs a price to run</span> : null} <Retiring facts={model.facts} /></span>
         <span>{price(model.inputRate)}</span>
         <span>{price(model.outputRate)}</span>
         <button className="btn link small" aria-expanded={editing} aria-label={`${editing ? 'Close' : 'Edit'} ${model.model}`} onClick={() => { setDraft(initial()); setEditing(!editing); }}>{editing ? 'Close' : 'Edit'}</button>
       </div>
       {editing ? (
         <div className="panel">
+          {factsLine(model.facts, model) ? <p className="small">{factsLine(model.facts, { maxOutputTokens: model.maxOutputTokens, speed: model.speed })}</p> : null}
           <div className="fields rates">
             {RATE_FIELDS.map(([key, title]) => <label key={key}>{title}<input inputMode="decimal" value={draft[key]} placeholder="not set" onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /></label>)}
           </div>

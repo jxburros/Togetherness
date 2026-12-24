@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { AgentForm, capabilitiesOf, type AgentView } from './Agents';
+import { AgentForm, ModelLine, capabilitiesOf, type AgentView } from './Agents';
 import { api, count, day, money, useAction, useLive } from './api';
 import { AgentIcon, type Look } from './Blocks';
 import { CapabilityList } from './Capabilities';
@@ -79,6 +79,8 @@ export function AgentPage({ id, show, go }: { id: string; show: string; go: (rou
         <aside>
           <div><h2>Instructions</h2><p className="pre">{data.instructions || <span className="muted">None.</span>}</p></div>
           <div><h2>Can do</h2><p><CapabilityList capabilities={capabilitiesOf(data, connections.data?.find((connection) => connection.id === data.connectionId))} /></p></div>
+          {connections.data?.some((connection) => connection.id === data.connectionId && connection.models.some((model) => model.model === data.model))
+            ? <div><h2>Its model</h2><p><ModelLine connection={connections.data.find((connection) => connection.id === data.connectionId)} model={data.model} /></p></div> : null}
           {mates.size ? (
             <div><h2>Worked with</h2>
               <ul className="plain">{[...mates.values()].sort((a, b) => b.runs - a.runs).map((mate) => <li key={mate.id}><a className="face" href={`#/agents/${mate.id}`}><AgentIcon agent={mate} size={26} /> {mate.name}</a><span className="small muted">{count(mate.runs, 'run')}</span></li>)}</ul>

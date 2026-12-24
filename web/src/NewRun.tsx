@@ -8,6 +8,7 @@ import type { GlobalBoardSummary } from './GlobalBoard';
 import type { LibrariesState } from './Libraries';
 import { Place, placeReady, type FoldersState } from './Folders';
 import type { ConnectionView } from './Providers';
+import { useHost } from './session';
 
 interface Meta {
   defaults: DefaultValues;
@@ -20,6 +21,7 @@ const OTHER_LIMITS = RUN_LIMIT_KEYS.filter((key) => key !== 'maxCalls' && key !=
 const STORAGE_KEY = 'togetherness.newRun';
 
 export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarted: (id: string) => void }) {
+  const host = useHost();
   const meta = useLive<Meta>('/meta', ['providers']);
   const agents = useLive<AgentView[]>('/agents', ['agents']);
   const connections = useLive<ConnectionView[]>('/connections', ['providers', 'usage']);
@@ -41,6 +43,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const [runCode, setRunCode] = useState<boolean>(saved.runCode !== false);
   const libraries = useLive<LibrariesState>('/libraries', ['libraries']);
   /** A board's id, '' for none, or 'new'. */
+  /** By agent. Not remembered: a secret left over from the last run would be easy to miss. */
+  const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [board, setBoard] = useState<string>(typeof saved.board === 'string' ? saved.board : '');
   const [boardName, setBoardName] = useState('');
   const openBoards = (boards.data ?? []).filter((candidate) => !candidate.archived);
@@ -68,6 +72,9 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const byId = new Map((connections.data ?? []).map((connection) => [connection.id, connection]));
   const usedConnections = [...new Set((agents.data ?? []).filter((agent) => chosen.includes(agent.id)).map((agent) => agent.connectionId))]
     .map((id) => byId.get(id)).filter((connection): connection is ConnectionView => !!connection);
+
+  const team = chosen.map((id) => agents.data!.find((agent) => agent.id === id)!);
+  const keepers = team.filter((agent) => secrets[agent.id]?.trim());
 
   const placeholders = defaults ? { ...defaults, maxCalls: defaultCalls, maxMinutes: defaults.minutes } : {};
   // What the folded parts are set to, so that they need not be opened to check.
@@ -103,6 +110,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       sharedSpace,
       runCode,
       globalBoardId,
+      secrets: Object.fromEntries(keepers.map((agent) => [agent.id, secrets[agent.id]])),
       ...filled(limits),
     });
     onStarted(result.id);
@@ -120,7 +128,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
         <Place place={place} onPlace={setPlace} folder={folder} onFolder={setFolder} folders={folders.data} />
         <p className="small muted">Agents can only list, read and write text files inside this folder. Links that lead out of it, <code>.git</code> and <code>.env</code> files are off limits to them.</p>
 
-        {meta.data ? <p className="small muted">{meta.data.browser ? `Agents can also look at web pages in the folder. ${meta.data.browser} shows them, hidden and without internet.` : 'Agents cannot see web pages they make, because no Edge or Chrome was found on this computer.'}</p> : null}
+        {meta.data ? <p className="small muted">{meta.data.browser ? `Agents can also look at web pages in the folder. ${meta.data.browser} shows them, hidden and without internet.` : `Agents cannot see web pages they make, because no Edge or Chrome was found on ${host}.`}</p> : null}
 
         <h3>Team</h3>
         {agents.data?.length === 0 ? <p className="muted">No agents yet. <a href="#/agents">Create some</a>.</p> : null}
@@ -144,7 +152,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
         <div className="run-choice">
           <label className="check"><input type="checkbox" checked={runCode} onChange={(event) => setRunCode(event.target.checked)} /> Let agents check and run code</label>
           <span className="muted small">{meta.data?.browser === null
-            ? 'Only checking works here: running needs Edge or Chrome, and neither was found on this computer.'
+            ? `Only checking works here: running needs Edge or Chrome, and neither was found on ${host}.`
             : <>Programs run in a hidden browser on a copy of the folder, without internet. They cannot change your files. {libraries.data ? (libraries.data.python.have ? 'JavaScript and Python are ready' : 'JavaScript is ready; Python is not fetched yet') : ''}{libraries.data ? <>, with {libraries.data.items.filter((item) => item.have).length} libraries to import. <a href="#/settings">Change that in Settings</a></> : null}.</>}</span>
         </div>
 
@@ -177,6 +185,15 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
           </label>
         </div>
         </details>
+        {team.length ? (
+          <details className="fold">
+            <summary><strong>Secrets</strong> <span className="muted">{keepers.length ? `For ${keepers.map((agent) => agent.name).join(', ')}` : 'None'}</span></summary>
+            <p className="small muted">An agent with a secret starts with “Your secret is:” and what you enter here. Say in the directive what secrets are for. Leave a field empty and that agent is told nothing about having one. Teammates only learn a secret if its owner shares it.</p>
+            <div className="fields">
+              {team.map((agent) => <label key={agent.id}>{agent.name}<textarea rows={2} maxLength={2000} value={secrets[agent.id] ?? ''} placeholder="No secret" onChange={(event) => setSecrets({ ...secrets, [agent.id]: event.target.value })} /></label>)}
+            </div>
+          </details>
+        ) : null}
         <details className="fold">
           <summary><strong>Fine-tuning</strong> <span className="muted">{tuned}</span></summary>
         {chosen.length > 1 ? (

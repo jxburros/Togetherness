@@ -3,6 +3,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { Access, isLoopback, type Network } from './access.js';
 import { CodeRunner } from './code.js';
 import { cleanCapabilities, storedCapabilities } from './capabilities.js';
 import { Db, newId } from './db.js';
@@ -13,6 +14,7 @@ import { agentTotals, deletedAgents } from './history.js';
 import { archiveBoard, boardState, createBoard, deleteGlobalPost, hideGlobalPost, listBoards } from './global-board.js';
 import { Libraries } from './libraries.js';
 import { nextLook, prunePictures, readPicture, savePicture } from './pictures.js';
+import { instanceId } from './instance.js';
 import { ensureDataDir, resolveDataDir } from './paths.js';
 import { InputError, presets, Providers } from './providers.js';
 import { openCommand, openFolder } from './open-folder.js';
@@ -46,6 +48,13 @@ export interface AppOptions {
   libraryFetch?: Fetch;
   /** It runs without a window of its own. */
   background?: boolean;
+  /** Let the user's other devices in, once they sign in. Left out, only this computer is answered. */
+  server?: {
+    /** Forget the password and every signed-in device first. */
+    resetSignIn?: boolean;
+    /** The networks that count as home; tests bring their own. */
+    networks?: () => Network[];
+  };
 }
 
 export interface RunningApp {
@@ -57,6 +66,8 @@ export interface RunningApp {
   providers: Providers;
   runs: RunManager;
   recovered: number;
+  /** Who may come in, when this is a server. */
+  access: Access | null;
   close(): Promise<void>;
 }
 
@@ -131,14 +142,32 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   if (options.updates) updater.start();
 
   const app = express();
+  let port = 0;
   app.disable('x-powered-by');
-  app.use(localOnly(options.devOrigins ?? ['http://127.0.0.1:5173', 'http://localhost:5173']));
+  const access = options.server ? new Access(db, hub, () => port, options.server.networks) : null;
+  if (options.server?.resetSignIn) access?.reset();
+  app.use(access ? access.door : localOnly(options.devOrigins ?? ['http://127.0.0.1:5173', 'http://localhost:5173']));
+  /** Whether the browser is on the computer the app runs on, so that a window opened here is seen. */
+  const isHere = (req: Request) => !access || (req.res?.locals.place === 'home' && isLoopback(req.socket.remoteAddress ?? ''));
+  // For a second copy that wants to know whether this one has its data folder.
+  app.get('/api/instance', (req, res) => {
+    if (isHere(req)) res.json({ instance: instanceId(dataDir), server: access !== null });
+    else res.status(404).json({ error: 'Not found.' });
+  });
+  if (access) {
+    app.use('/api', access.signIn());
+    app.use('/api', access.signedIn);
+  } else app.get('/api/session', (_req, res) => { res.json({ server: false, place: 'home', signedIn: true, needsSetup: false }); });
   app.use(express.json({ limit: '2mb' }));
   const api = express.Router();
   let latest: Response | null = null;
 
-  api.get('/events', (_req, res) => hub.attach(res));
-  api.get('/meta', wrap(() => ({
+  if (access) api.use('/access', access.settings());
+  api.get('/events', (_req, res) => {
+    hub.attach(res);
+    access?.follow(res);
+  });
+  api.get('/meta', wrap((req) => ({
     presets: presets(),
     dataDir,
     defaults: runs.defaults(),
@@ -147,7 +176,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     platform: process.platform,
     browser: viewer?.name ?? null,
     background: options.background ?? false,
-    canOpenFolders: options.openFolder !== undefined || openCommand('') !== null,
+    canOpenFolders: isHere(req) && (options.openFolder !== undefined || openCommand('') !== null),
     canQuit: options.quit !== undefined,
   })));
   api.post('/quit', wrap((req) => {
@@ -201,7 +230,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
   api.get('/connections/:id/available-models', wrap(async (req) => {
     try {
-      return { models: await providers.availableModels(param(req, 'id')) };
+      const models = await providers.availableModels(param(req, 'id'));
+      return { models, facts: providers.factsAbout(param(req, 'id'), models) };
     } catch (error) {
       if (error instanceof InputError) throw error;
       throw new InputError(`Could not list models: ${error instanceof Error ? error.message : 'request failed'}`);
@@ -310,6 +340,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   // ---- folder picker ----
   const folderDialog = options.folderDialog ?? new FolderDialog();
   api.post('/fs/pick', wrap((req, res) => {
+    if (!isHere(req)) return { unavailable: true };
     // Leaving the page closes the window; nobody is waiting for its answer.
     res.on('close', () => { if (!res.writableFinished && latest === res) folderDialog.close(); });
     latest = res;
@@ -341,13 +372,17 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
 
   // ---- where runs work ----
   // Only folders the app already knows can be opened, so these take no path.
-  const open = options.openFolder ?? ((folder: string) => openFolder(folder));
+  const show = options.openFolder ?? ((folder: string) => openFolder(folder));
+  const open = (req: Request, folder: string) => {
+    if (!isHere(req)) throw new InputError('Folders open on the computer the app runs on, not on this device.');
+    return show(folder);
+  };
   api.get('/folders', wrap(() => ({ ...runs.folders.state(), leftovers: runs.leftoverCount() })));
   api.get('/folders/leftovers', wrap(() => runs.leftovers()));
   api.post('/folders/leftovers/clear', wrap((req) => ({ results: runs.clearMany(req.body?.runs) })));
-  api.post('/folders/home/open', wrap(() => open(runs.folders.home() ?? '')));
-  api.post('/folders/:id/open', wrap((req) => open(runs.folders.pathOf(param(req, 'id')))));
-  api.post('/runs/:id/open', wrap((req) => open(runs.folderOf(param(req, 'id')))));
+  api.post('/folders/home/open', wrap((req) => open(req, runs.folders.home() ?? '')));
+  api.post('/folders/:id/open', wrap((req) => open(req, runs.folders.pathOf(param(req, 'id')))));
+  api.post('/runs/:id/open', wrap((req) => open(req, runs.folderOf(param(req, 'id')))));
   api.put('/folders/home', wrap((req) => runs.folders.setHome(req.body?.path)));
   api.post('/folders', wrap((req) => ({ id: runs.folders.add(req.body ?? {}) })));
   api.patch('/folders/:id', wrap((req) => runs.folders.change(param(req, 'id'), req.body ?? {})));
@@ -416,18 +451,26 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     app.get(/.*/, (_req, res) => res.sendFile(path.join(webDir, 'index.html')));
   }
 
+  // Express would answer with a stack trace.
+  app.use((error: { status?: number }, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) return next(error);
+    const status = error.status ?? 500;
+    if (status >= 500) console.error('[app]', error);
+    res.status(status).json({ error: status === 413 ? 'That is too large.' : status < 500 ? 'The request could not be read.' : 'Something went wrong.' });
+  });
+
   const server = http.createServer(app);
   const listen = (wanted: number) => new Promise<number>((resolve, reject) => {
     server.once('error', reject);
-    // Loopback only: the app is never reachable from another machine.
-    server.listen(wanted, '127.0.0.1', () => {
+    // Loopback only, unless it is a server: then every IPv4 network. Not IPv6, whose addresses often have no
+    // router between them and the internet.
+    server.listen(wanted, access ? '0.0.0.0' : '127.0.0.1', () => {
       server.off('error', reject);
       const address = server.address();
       resolve(typeof address === 'object' && address ? address.port : 0);
     });
   });
   const wanted = [options.port ?? 0].flat();
-  let port = 0;
   for (const [index, candidate] of wanted.entries()) {
     try {
       port = await listen(candidate);
@@ -448,6 +491,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     providers,
     runs,
     recovered,
+    access,
     async close() {
       updater.close();
       folderDialog.close();

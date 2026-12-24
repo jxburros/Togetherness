@@ -3,6 +3,8 @@ import type { AIError, ChatMessage, ContentPart, ToolCall, ToolSchema, Usage } f
 import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
 import { Board, BoardError, SYSTEM_ID, USER_ID, type PostView } from '../board.js';
 import type { Capabilities, CapabilityView } from '../capabilities.js';
+import { clockText } from '../clock.js';
+import type { ToldFacts } from '../facts.js';
 import type { CodeRunner } from '../code.js';
 import type { Db } from '../db.js';
 import { parseJson } from '../db.js';
@@ -39,8 +41,12 @@ export interface AgentSeed {
   connectionName: string;
   model: string;
   instructions: string;
+  /** Known only to this agent and the user. */
+  secret: string | null;
   /** What its model can do, with the user's corrections, as it was when the run started. */
   capabilities: Capabilities;
+  /** Its model's limits and knowledge cutoff, as they were then. */
+  facts: ToldFacts;
   /** Set when a team is brought back: how far the agent had got, and why it cannot take part this time, if so. */
   earlier?: { turns: number; calls: number; absent: string | null };
 }
@@ -1207,6 +1213,8 @@ export class RunController {
       team: this.opening ? [] : this.teamStatus(agent),
       owed: this.board.owedBy(agent.id).filter((post) => !notified.has(post.id)),
       turnSteps: this.limits.turnSteps,
+      now: clockText(),
+      minutesGone: this.opening ? null : this.activeMs() / 60_000,
       callsLeft: Math.max(0, this.limits.maxCalls - this.callsUsed),
       minutesLeft: (this.limits.maxMinutes * 60_000 - this.activeMs()) / 60_000,
       maxFileKb: this.limits.maxFileKb,
@@ -1518,6 +1526,18 @@ export class RunController {
           const listing = this.workspace.list();
           this.log(agent, 'tool', `${agent.name} listed files (${listing.files.length}).`);
           return { ok: true, files: listing.files, truncated: listing.truncated, not_listed: listing.skipped };
+        }
+        case 'check_clock': {
+          this.log(agent, 'tool', `${agent.name} checked the clock.`);
+          if (this.opening) return { ok: true, now: clockText(), note: 'The run\'s own times are shown once the opening round is over.' };
+          return {
+            ok: true,
+            now: clockText(),
+            run_minutes: Math.floor(this.activeMs() / 60_000),
+            this_turn_minutes: Math.floor((Date.now() - turn.startedAt) / 60_000),
+            team_minutes_left: Math.max(0, Math.round((this.limits.maxMinutes * 60_000 - this.activeMs()) / 60_000)),
+            team_calls_left: Math.max(0, this.limits.maxCalls - this.callsUsed),
+          };
         }
         case 'read_file': {
           const file = this.workspace.read(args.path);

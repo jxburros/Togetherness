@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api, useAction, useLive } from './api';
+import { useHost } from './session';
 
 type Language = 'javascript' | 'python';
 
@@ -17,6 +18,7 @@ const SECTIONS: Array<[Language, string]> = [['javascript', 'JavaScript'], ['pyt
 
 /** The libraries agents' programs can use. */
 export function LibrarySettings({ canRun }: { canRun: boolean }) {
+  const host = useHost();
   const { data } = useLive<LibrariesState>('/libraries', ['libraries']);
   const action = useAction();
   const [language, setLanguage] = useState<Language>('javascript');
@@ -29,11 +31,11 @@ export function LibrarySettings({ canRun }: { canRun: boolean }) {
   return (
     <section className="library-settings">
       <h2>Libraries for agents' code</h2>
-      <p>Agents can run programs, but never download anything. They can use the libraries on this list once you have fetched them. The whole starting list takes about 850 MB of disk; remove what you do not want first if that is too much.{canRun ? '' : ' Running code needs Edge or Chrome, and neither was found on this computer.'}</p>
+      <p>Agents can run programs, but never download anything. They can use the libraries on this list once you have fetched them. The whole starting list takes about 850 MB of disk; remove what you do not want first if that is too much.{canRun ? '' : ` Running code needs Edge or Chrome, and neither was found on ${host}.`}</p>
       <div className="row wrap">
         <button className="btn primary" disabled={busy || data.missing === 0} onClick={() => action.run(() => api('POST', '/libraries/fetch'))}>{data.missing ? `Fetch what is missing (${data.missing})` : 'Everything is fetched'}</button>
         <button className="btn" disabled={busy || data.bytes === 0} onClick={() => action.run(() => api('POST', '/libraries/fetch', { newer: true }))}>Get newer versions</button>
-        <span className="small muted">{fetching ? <span role="status">Fetching {fetching.what}… {fetching.done} of {fetching.total}</span> : data.bytes ? `${Math.round(data.bytes / 1e6)} MB on this computer` : null}</span>
+        <span className="small muted">{fetching ? <span role="status">Fetching {fetching.what}… {fetching.done} of {fetching.total}</span> : data.bytes ? `${Math.round(data.bytes / 1e6)} MB on ${host}` : null}</span>
       </div>
       {action.error ? <p className="error">{action.error}</p> : null}
       {errors.length ? <ul className="plain error">{errors.map((entry) => <li key={entry.name}><strong>{entry.name}</strong>: {entry.error}</li>)}</ul> : null}

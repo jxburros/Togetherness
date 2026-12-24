@@ -1,12 +1,18 @@
 import type { ToolSchema } from '@jxburros/ai-nugget';
 import { formatFileRef, type Notification, type PostView } from '../board.js';
 import { describeCapabilities, type Capabilities, type CapabilityView } from '../capabilities.js';
+import { describeFacts, type ToldFacts } from '../facts.js';
 import type { FileNews } from './awareness.js';
 
 export interface PromptAgent {
   name: string;
   instructions: string;
+  /** What the user gave this agent alone for this run. The directive says what it is for. */
+  secret?: string | null;
   capabilities: Capabilities;
+  facts: ToldFacts;
+  /** Conversation length in characters past which old tool results are removed. 0: at every turn. */
+  compactAt: number;
 }
 
 export interface PromptRun {
@@ -15,7 +21,7 @@ export interface PromptRun {
   toolMode: 'native' | 'promptJson';
   tools: ToolSchema[];
   capabilityView: CapabilityView;
-  teammates: Array<{ name: string; capabilities: Capabilities }>;
+  teammates: Array<{ name: string; capabilities: Capabilities; facts: ToldFacts }>;
 }
 
 /**
@@ -53,6 +59,7 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     '- If every agent is waiting and nothing is pending, the run ends. If a post that asks Jeffrey something (Jeffrey in mentions, with ask) is still unanswered then, the run pauses for the answer instead.',
   ];
   if (run.capabilityView !== 'hidden') lines.push(...capabilityLines(agent, run));
+  if (agent.secret) lines.push('', '## Your secret', `Your secret is: ${agent.secret}`);
   if (agent.instructions.trim()) {
     lines.push('', '## Your instructions', agent.instructions.trim());
   }
@@ -71,10 +78,13 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
 
 /** Says who has been told what, and nothing about whether to share it or what to do with it. */
 function capabilityLines(agent: PromptAgent, run: PromptRun): string[] {
-  const lines = ['', '## Capabilities', `- Your model: ${describeCapabilities(agent.capabilities)}.`];
+  const about = (who: { capabilities: Capabilities; facts: ToldFacts }) => [`${describeCapabilities(who.capabilities)}.`, describeFacts(who.facts)].filter(Boolean).join(' ');
+  const lines = ['', '## Capabilities', `- Your model: ${about(agent)}`];
+  // Without this the context limit would promise more than an agent gets.
+  if (agent.facts.context) lines.push(`- Whatever your context limit, long tool results from your earlier turns are removed ${agent.compactAt > 0 ? `once your conversation passes about ${agent.compactAt.toLocaleString('en-US')} characters` : 'when a new turn starts'}. You can call the tool again.`);
   if (run.teammates.length && run.capabilityView === 'own') lines.push('- Each agent has been told only its own capabilities. Your teammates have not been told yours.');
   if (run.teammates.length && run.capabilityView === 'all') {
-    for (const mate of run.teammates) lines.push(`- ${mate.name}'s model: ${describeCapabilities(mate.capabilities)}.`);
+    for (const mate of run.teammates) lines.push(`- ${mate.name}'s model: ${about(mate)}`);
     lines.push('- Every agent has been given this list.');
   }
   lines.push('- What an agent can do here also depends on the tools it has.');
@@ -208,6 +218,10 @@ export interface Briefing {
   owed: PostView[];
   /** Model responses allowed in this turn. */
   turnSteps: number;
+  /** The date and time, in words. */
+  now: string;
+  /** Null during the opening round, where it would show who came before. */
+  minutesGone: number | null;
   callsLeft: number;
   minutesLeft: number;
   maxFileKb: number;
@@ -242,6 +256,8 @@ function openingText(view: OpeningView): string {
   return `Every agent on the team has been given the same directive and will have an opportunity to make one opening post on the board, one at a time, capped at ${view.maxChars} characters. No agent will be able to make a second post, change files, or propose a handoff until every agent on the team has had an opportunity to post. You may read the existing files. It is now your turn to post: you have ${view.seconds} seconds${view.secondChanceSeconds === null ? '' : `, with one ${view.secondChanceSeconds}-second second chance later`}.`;
 }
 
+const minutes = (value: number) => (value < 1 ? 'less than a minute' : `${Math.floor(value)} minute${Math.floor(value) === 1 ? '' : 's'}`);
+
 export function briefing(input: Briefing): string {
   const lines: string[] = [`Turn ${input.turn}.`];
   if (input.note) lines.push('', input.note);
@@ -266,6 +282,7 @@ export function briefing(input: Briefing): string {
     for (const post of others) lines.push('', formatPost(post));
   }
   if (input.team.length) lines.push('', 'Your teammates right now:', ...input.team.map((line) => `- ${line}`));
-  lines.push('', `This turn allows up to ${input.turnSteps} model responses. Budget left for the whole team: ${input.callsLeft} model calls, about ${Math.max(0, Math.round(input.minutesLeft))} minutes. A file can be up to ${input.maxFileKb} KB and a post up to ${input.maxPostChars} characters.`);
+  lines.push('', `It is ${input.now}.${input.minutesGone === null ? '' : ` The run has been going for ${minutes(input.minutesGone)}.`}`);
+  lines.push(`This turn allows up to ${input.turnSteps} model responses. Budget left for the whole team: ${input.callsLeft} model calls, about ${Math.max(0, Math.round(input.minutesLeft))} minutes. A file can be up to ${input.maxFileKb} KB and a post up to ${input.maxPostChars} characters.`);
   return lines.join('\n');
 }

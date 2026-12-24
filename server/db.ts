@@ -32,6 +32,16 @@ CREATE TABLE IF NOT EXISTS connections (
 -- Credentials stay in this file and are never returned by the API.
 CREATE TABLE IF NOT EXISTS secrets (connection_id TEXT PRIMARY KEY, api_key TEXT NOT NULL);
 
+-- Browsers signed in to a copy that runs as a server. Only a hash of each one's token is kept.
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  place TEXT NOT NULL,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS models (
   connection_id TEXT NOT NULL,
   model TEXT NOT NULL,
@@ -86,6 +96,7 @@ CREATE TABLE IF NOT EXISTS requests (
 );
 CREATE INDEX IF NOT EXISTS requests_cycle ON requests (cycle_id);
 CREATE INDEX IF NOT EXISTS requests_run ON requests (run_id);
+CREATE INDEX IF NOT EXISTS requests_model ON requests (connection_id, model);
 
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY,
@@ -424,6 +435,8 @@ export class Db {
     if (!has('run_agents', 'look')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN look INTEGER');
     if (!has('run_agents', 'picture')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN picture TEXT');
     for (const table of ['models', 'agents', 'run_agents']) if (!has(table, 'capabilities')) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN capabilities TEXT`);
+    for (const table of ['models', 'run_agents']) if (!has(table, 'facts')) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN facts TEXT`);
+    if (!has('run_agents', 'secret')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN secret TEXT');
     if (!has('runs', 'capability_view')) this.raw.exec('ALTER TABLE runs ADD COLUMN capability_view TEXT');
     if (!has('runs', 'report_cards')) this.raw.exec('ALTER TABLE runs ADD COLUMN report_cards INTEGER NOT NULL DEFAULT 0');
     // Null for the run's own calls; 'card' for report cards, which do not count towards its call limit.
