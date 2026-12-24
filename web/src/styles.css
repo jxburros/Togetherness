@@ -406,6 +406,14 @@ a.btn.chipbtn.on { color: var(--accent-text); }
 .bit h3 { margin: 0; }
 .bit .entries { margin: 0; }
 .bit .entry:first-child { padding-top: .2rem; }
+/* Choosing what to export. */
+.export-head { margin-top: 1.1rem; }
+.export-head h3 { margin: 0; }
+.part { align-items: flex-start; padding: .3rem 0; }
+.part input { margin-top: .15rem; }
+.part-note { display: block; line-height: 1.3; }
+.notes .composer { margin: 1rem 0 0; }
+
 .changed { background: var(--empty); padding: .5rem .9rem; margin: 1rem 0 0; }
 
 /* New run */

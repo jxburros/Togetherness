@@ -105,7 +105,7 @@ describe('what a handoff shows', () => {
     expect((await file('a.svg')).headers.get('content-security-policy')).toMatch(/default-src 'none'/);
     expect((await file('index.html')).status).toBe(404);
 
-    const zip = buildExport(h!.app.db, h!.app.runs, id).zip.toString('latin1');
+    const zip = buildExport(h!.app.db, h!.app.runs, id).data.toString('latin1');
     expect(zip).toContain(`handoff/${handoff.id}/art/my dot.png`);
   });
 

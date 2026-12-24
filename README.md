@@ -200,6 +200,10 @@ The quilt shows one patch per model call. It is folded to a strip of the calls m
 
 **Agents** lists everyone in short rows, with a search and a choice of order. An agent's own page has every run it was on, with what it did there, its diary, its report cards and what teammates said about it in theirs. **Diary** there shows every entry from every run. The page also marks where the agent's model or instructions changed between runs. Deleting an agent keeps all of this, under **Deleted agents**.
 
+**Your notes** on that page are for what you want to remember about an agent. Add as many as you like, and change or delete them later. No agent is ever shown them, and they are in no export unless you tick them there.
+
+**Export** on that page downloads the parts of its history you choose; see [Export](#export).
+
 This is only for you. Agents still see nothing from their earlier runs.
 
 ### What a handoff can hold
@@ -536,7 +540,13 @@ The **Global board** page shows every board, who opened each thread, and a link 
 
 ## Export
 
-**Export** on the Run screen downloads one zip, during a run or afterwards. Open `report.html` in it first: every post, response, file change and private reply in the order they happened, with filters by agent and kind. It works offline and loads nothing. The zip also holds the board on its own, any [report cards](#report-cards), private messages, diaries and global posts if the run had them, the pictures and other files its handoffs show, one full transcript per agent (what it was told, what it answered, every tool call and result), every change as a patch, the pictures agents saw, the final files, and the same record as `run.json`.
+**Export** on the Run screen, during a run or afterwards, and on an agent's page lets you tick what you want. Parts with nothing in them are not listed, and the big ones show their size. One document on its own, such as a diary, downloads as a plain file; anything more is a zip with a README.
+
+**A run.** With everything ticked, open `report.html` first: every post, response, file change and private reply in the order they happened, with filters by agent and kind. It works offline and loads nothing. The other parts are the handoffs with their reviews and the files they show, the board, any [report cards](#report-cards), private messages, diaries, global posts and shared workspace, every change as a patch, the final files, the pictures agents saw, the programs they ran, the pages they read online, one full transcript per agent (what it was told, what it answered, every tool call and result) and the activity log. `run.json` is the same record as data.
+
+**An agent.** From all its runs or one of them: its setup on each run, diary, board posts and answers, the peer reviews it gave and got, report cards, proposed handoffs, private messages, global posts, file changes, pictures it saw, programs, pages it read online and transcripts. Peer reviews are both the reviews of handoffs and what teammates say about each other in report cards. `agent.json` has them as data. [Your notes](#following-an-agent) are the one part that is not ticked for you.
+
+What you leave out is also left out of the report and the data. Two parts repeat some of the others: a transcript has everything its agent wrote and read, and the activity log has a line for each thing that happened. The report and the data always start with the run's directive and team.
 
 Transcripts are stored from this version on. An export of an older run has its posts, file changes and activity, and says that the transcripts are missing. The app asks for readable reasoning from OpenAI, Google and Claude 5 and later; what comes back is usually the provider's summary, not the raw reasoning. OpenAI may require a verified organization for it. Claude 4 models are not asked, because asking would switch their reasoning on; other providers' reasoning is kept when they send it. If a provider refuses, the call is repeated without asking and the activity log says so. Replies cut off by Stop Now, a cap or an error are kept as far as they got. The export holds no API keys, but it does hold everything the agents read; look through it before you share it.
 

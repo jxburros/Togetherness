@@ -6,6 +6,7 @@ import { factsLine, type Facts } from './ModelFacts';
 import { CapabilityList, type Capabilities, type CapabilityView } from './Capabilities';
 import { Diff } from './Diff';
 import { DiaryPanel, GlobalPostsPanel, type DiaryEntry, type GlobalPost } from './Entries';
+import { ExportPanel } from './Export';
 import { FileViewer } from './FileViewer';
 import { HandoffPage, HandoffText, StartButtons, type Extras } from './Handoff';
 import { LeaderPanel, PrivatePanel, type LeadershipView, type PrivateMessage } from './Private';
@@ -169,6 +170,7 @@ function RunTitle({ run }: { run: RunState['run'] }) {
 function Controls({ state }: { state: RunState }) {
   const { run } = state;
   const [returning, setReturning] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const action = useAction();
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState(false);
@@ -201,7 +203,7 @@ function Controls({ state }: { state: RunState }) {
           </p>
         </div>
         <div className="row wrap">
-          <a className="btn" href={`/api/runs/${run.id}/export`} download>Export</a>
+          <button className="btn" aria-expanded={exporting} onClick={() => setExporting(!exporting)}>Export</button>
           {run.status === 'ended' ? <button className="btn primary" aria-expanded={returning} onClick={() => setReturning(!returning)}>Bring the team back</button> : <>
             {run.status === 'running'
               ? <button className="btn" disabled={action.busy} onClick={() => post('pause')}>Pause</button>
@@ -213,6 +215,7 @@ function Controls({ state }: { state: RunState }) {
       </div>
       {/* An accepted handoff says who approved it by itself. */}
       {run.reason && !/^Handoff #\d+ by .* was accepted/.test(run.reason) ? <p className="reason">{run.reason}</p> : null}
+      {exporting ? <ExportPanel path={`/runs/${run.id}/export`} title={`Export ${runName(run)}`} onClose={() => setExporting(false)} /> : null}
       {returning && run.status === 'ended' ? <BringBack state={state} onClose={() => setReturning(false)} /> : null}
       {run.status !== 'ended' && (editing || (run.status === 'paused' && atLimit)) ? (
         <div className="limits-editor">

@@ -112,6 +112,16 @@ CREATE TABLE IF NOT EXISTS agents (
   deleted_at INTEGER
 );
 
+-- The user's own notes about an agent. Never given to agents.
+CREATE TABLE IF NOT EXISTS agent_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  changed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS agent_notes_agent ON agent_notes (agent_id, id);
+
 -- Agent pictures, by the hash of their bytes. Past runs keep the one they started with.
 CREATE TABLE IF NOT EXISTS pictures (
   id TEXT PRIMARY KEY,

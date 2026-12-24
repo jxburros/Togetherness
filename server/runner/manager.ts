@@ -396,6 +396,13 @@ export class RunManager {
     return this.active.get(id)?.workspace ?? new Workspace(this.db, id, this.row(id).folder);
   }
 
+  /** What is on the run's message board. */
+  posts(id: string) {
+    const board = this.active.get(id)?.board
+      ?? new Board(this.db, this.hub, id, this.db.all<{ id: string; name: string }>('SELECT agent_id AS id, name FROM run_agents WHERE run_id = ? ORDER BY position', id));
+    return board.all();
+  }
+
   /** Everything the Run and Run Summary screens show, for a live or a finished run. */
   state(id: string) {
     const row = this.row(id);
@@ -403,7 +410,7 @@ export class RunManager {
     const agentRows = this.db.all<RunAgentRow>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', id);
     const liveAgents = new Map((live?.liveAgents() ?? []).map((agent) => [agent.id, agent]));
     const counters = live?.liveCounters();
-    const board = live?.board ?? new Board(this.db, this.hub, id, agentRows.map((agent) => ({ id: agent.agent_id, name: agent.name })));
+    const posts = this.posts(id);
     const handoffs = this.db.all<HandoffRow>('SELECT * FROM handoffs WHERE run_id = ? ORDER BY id DESC', id).map((handoff) => ({
       id: handoff.id,
       proposerId: handoff.proposer_id,
@@ -442,7 +449,7 @@ export class RunManager {
     } else if (row.status === 'ended') {
       unresolved.push('No handoff was proposed.');
     }
-    if (row.status === 'ended') for (const post of board.all()) if (post.ask?.choices.length && post.ask.waitingOn.length) unresolved.push(`Question #${post.id} from ${post.author} was not answered by ${post.ask.waitingOn.join(', ')}.`);
+    if (row.status === 'ended') for (const post of posts) if (post.ask?.choices.length && post.ask.waitingOn.length) unresolved.push(`Question #${post.id} from ${post.author} was not answered by ${post.ask.waitingOn.join(', ')}.`);
     for (const agent of agentRows) if (agent.state === 'blocked' && agent.state_detail) unresolved.push(`${agent.name} was blocked: ${agent.state_detail}`);
     for (const file of files) if (file.disk === 'changed_outside') unresolved.push(`${file.path} was changed outside the run after the run last touched it.`);
 
@@ -499,7 +506,7 @@ export class RunManager {
         turnMs: liveAgents.get(agent.agent_id)?.turnMs ?? null,
       })),
       quilt: this.quilt(id, limits.maxCalls),
-      posts: board.all(),
+      posts,
       activity: this.db.all<{ id: number; ts: number; agent_name: string | null; kind: string; summary: string }>(
         'SELECT id, ts, agent_name, kind, summary FROM (SELECT * FROM activity WHERE run_id = ? ORDER BY id DESC LIMIT 500) ORDER BY id', id,
       ).map((entry) => ({ id: entry.id, at: entry.ts, agent: entry.agent_name, kind: entry.kind, summary: entry.summary })),

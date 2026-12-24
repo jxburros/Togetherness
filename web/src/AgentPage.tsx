@@ -5,7 +5,9 @@ import { AgentIcon, type Look } from './Blocks';
 import { CapabilityList } from './Capabilities';
 import { Diff } from './Diff';
 import { DiaryCard, type DiaryEntry } from './Entries';
+import { ExportPanel } from './Export';
 import { Markdown } from './Markdown';
+import { NotesPanel, type Note } from './Notes';
 import type { ConnectionView } from './Providers';
 import { RunStatus, duration, runName } from './Runs';
 
@@ -19,9 +21,9 @@ interface Stint {
   said: Array<{ by: string; byId: string; at: number; assessment: string }>;
 }
 
-type Profile = AgentView & { connectionName: string | null; deletedAt: number | null; history: Stint[] };
+type Profile = AgentView & { connectionName: string | null; deletedAt: number | null; notes: Note[]; history: Stint[] };
 
-const VIEWS = ['', 'diary', 'cards', 'said'] as const;
+const VIEWS = ['', 'diary', 'cards', 'said', 'notes'] as const;
 type View = (typeof VIEWS)[number];
 
 /** One agent: what it is now, and everything it did, wrote and heard about itself across runs. */
@@ -30,14 +32,17 @@ export function AgentPage({ id, show, go }: { id: string; show: string; go: (rou
   const connections = useLive<ConnectionView[]>('/connections', ['providers']);
   const agents = useLive<AgentView[]>('/agents', ['agents']);
   const [editing, setEditing] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  /** The run to export from, or none for all of them. */
+  const [from, setFrom] = useState('');
   const action = useAction();
   if (!data) return error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>;
   const view: View = VIEWS.find((candidate) => candidate === show) ?? '';
   const { history } = data;
   const total = (pick: (stint: Stint) => number) => history.reduce((sum, stint) => sum + pick(stint), 0);
-  const counts: Record<View, number> = { '': history.length, diary: total((stint) => stint.diary.length), cards: total((stint) => stint.cards.length), said: total((stint) => stint.said.length) };
-  const labels: Record<View, string> = { '': 'All runs', diary: 'Diary', cards: 'Report cards', said: 'What teammates said' };
-  const shown = history.filter((stint) => view === '' || stint[view].length > 0);
+  const counts: Record<View, number> = { '': history.length, diary: total((stint) => stint.diary.length), cards: total((stint) => stint.cards.length), said: total((stint) => stint.said.length), notes: data.notes.length };
+  const labels: Record<View, string> = { '': 'All runs', diary: 'Diary', cards: 'Report cards', said: 'What teammates said', notes: 'Your notes' };
+  const shown = view === 'notes' ? [] : history.filter((stint) => view === '' || stint[view].length > 0);
   const mates = new Map<string, Look & { id: string; name: string; runs: number }>();
   for (const stint of history) for (const mate of stint.teammates) mates.set(mate.id, { ...(mates.get(mate.id) ?? mate), runs: (mates.get(mate.id)?.runs ?? 0) + 1 });
   const currencies = [...new Set(history.map((stint) => stint.currency))];
@@ -55,15 +60,28 @@ export function AgentPage({ id, show, go }: { id: string; show: string; go: (rou
             {data.deletedAt ? <p className="muted">Deleted {day(data.deletedAt)}. Its history is kept.</p> : null}
           </div>
         </div>
-        {data.deletedAt ? null : (
-          <div className="row">
+        <div className="row wrap">
+          {history.length || data.notes.length ? <button className="btn" aria-expanded={exporting} onClick={() => setExporting(!exporting)}>Export</button> : null}
+          {data.deletedAt ? null : <>
             <button className="btn" aria-expanded={editing} onClick={() => setEditing(!editing)}>Edit</button>
-            <button className="btn danger" disabled={action.busy} onClick={() => { if (window.confirm(`Delete ${data.name}? Its past runs and diary are kept.`)) void action.run(async () => { await api('DELETE', `/agents/${id}`); go('/agents'); }); }}>Delete</button>
-          </div>
-        )}
+            <button className="btn danger" disabled={action.busy} onClick={() => { if (window.confirm(`Delete ${data.name}? Its past runs, its diary and your notes are kept.`)) void action.run(async () => { await api('DELETE', `/agents/${id}`); go('/agents'); }); }}>Delete</button>
+          </>}
+        </div>
       </div>
       {action.error ? <p className="error">{action.error}</p> : null}
       {editing && connections.data ? <AgentForm agent={data} agents={agents.data ?? []} connections={connections.data} onDone={() => setEditing(false)} /> : null}
+      {exporting ? (
+        <ExportPanel path={`/agents/${id}/export`} title={`Export ${data.name}'s history`} query={from && `run=${from}`} onClose={() => setExporting(false)}>
+          {history.length > 1 ? (
+            <label className="place">From
+              <select value={from} onChange={(event) => setFrom(event.target.value)}>
+                <option value="">All {history.length} runs</option>
+                {history.map((stint) => <option key={stint.runId} value={stint.runId}>{runName(stint)}, {day(stint.startedAt)}</option>)}
+              </select>
+            </label>
+          ) : null}
+        </ExportPanel>
+      ) : null}
       <div className="with-aside">
         <div>
           <nav className="row wrap" aria-label={`Parts of ${data.name}'s history`}>
@@ -74,7 +92,8 @@ export function AgentPage({ id, show, go }: { id: string; show: string; go: (rou
             const before = history[history.indexOf(stint) + 1];
             return <Fragment key={stint.runId}><StintCard stint={stint} view={view} />{view === '' && before ? <Changed from={before} to={stint} /> : null}</Fragment>;
           })}
-          {shown.length === 0 ? <div className="empty">{{ '': `${data.name} has not been on a run yet.`, diary: `${data.name} has not written in a diary yet. Diaries are turned on under “What agents get” on New run.`, cards: 'No report cards yet.', said: 'No teammate has said anything yet. They can when a run asks for report cards.' }[view]}</div> : null}
+          {view === 'notes' ? <NotesPanel agentId={id} name={data.name} notes={data.notes} /> : null}
+          {view !== 'notes' && shown.length === 0 ? <div className="empty">{{ '': `${data.name} has not been on a run yet.`, diary: `${data.name} has not written in a diary yet. Diaries are turned on under “What agents get” on New run.`, cards: 'No report cards yet.', said: 'No teammate has said anything yet. They can when a run asks for report cards.' }[view as Exclude<View, 'notes'>]}</div> : null}
         </div>
         <aside>
           <div><h2>Instructions</h2><p className="pre">{data.instructions || <span className="muted">None.</span>}</p></div>

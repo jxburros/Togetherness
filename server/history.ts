@@ -20,12 +20,13 @@ export function agentTotals(db: Db): Map<string, AgentTotals> {
   return totals;
 }
 
-/** Deleted agents that were on a run, so that their history can still be found. */
+/** Deleted agents that were on a run or that the user wrote notes about, so that their history can still be found. */
 export function deletedAgents(db: Db) {
   const totals = agentTotals(db);
+  const noted = new Set(db.all<{ agent_id: string }>('SELECT DISTINCT agent_id FROM agent_notes').map((row) => row.agent_id));
   return db.all<{ id: string; name: string; model: string; look: number; picture: string | null; deleted_at: number }>('SELECT id, name, model, look, picture, deleted_at FROM agents WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC')
-    .filter((row) => totals.has(row.id))
-    .map((row) => ({ id: row.id, name: row.name, model: row.model, look: row.look, picture: row.picture, deletedAt: row.deleted_at, ...totals.get(row.id)! }));
+    .filter((row) => totals.has(row.id) || noted.has(row.id))
+    .map((row) => ({ id: row.id, name: row.name, model: row.model, look: row.look, picture: row.picture, deletedAt: row.deleted_at, ...(totals.get(row.id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0 }) }));
 }
 
 interface StintRow {
