@@ -100,6 +100,7 @@ interface RunAgentRow {
 
 interface HandoffRow {
   id: number;
+  number: number;
   proposer_id: string;
   proposer_name: string;
   body: string;
@@ -333,7 +334,7 @@ export class RunManager {
 
     const more = mergeLimits(limitsFromDefaults(this.defaults()), { maxCalls: input.maxCalls, maxMinutes: input.maxMinutes });
     const limits = { ...storedLimits(row), maxCalls: row.calls_used + more.maxCalls, maxMinutes: Math.ceil(row.active_ms / 60_000) + more.maxMinutes };
-    const handoff = row.outcome === 'handoff' ? this.db.get<{ id: number }>("SELECT id FROM handoffs WHERE run_id = ? AND status = 'accepted' ORDER BY id DESC LIMIT 1", id) : undefined;
+    const handoff = row.outcome === 'handoff' ? this.db.get<{ number: number }>("SELECT number FROM handoffs WHERE run_id = ? AND status = 'accepted' ORDER BY id DESC LIMIT 1", id) : undefined;
     // A cleared folder is made again from the run's records, under a new name if its old one is taken.
     const folder = cleared ? this.folders.makeForRun(row.number) : place;
     const giveUp = (error: unknown): never => {
@@ -344,7 +345,7 @@ export class RunManager {
     // Undelivered messages are in the recap.
     this.db.run('UPDATE notifications SET delivered_at = ? WHERE run_id = ? AND delivered_at IS NULL', Date.now(), id);
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
-      { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.id ?? null },
+      { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.number ?? null },
       row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)), alerts: row.posts_as === 'alerts' });
     // A message the board refuses leaves the run as it was.
     try { controller.userPost({ body: input.body, mentions: asked }); } catch (error) { giveUp(error); }
@@ -411,7 +412,9 @@ export class RunManager {
     const counters = live?.liveCounters();
     const board = live?.board ?? new Board(this.db, this.hub, id, agentRows.map((agent) => ({ id: agent.agent_id, name: agent.name })));
     const handoffs = this.db.all<HandoffRow>('SELECT * FROM handoffs WHERE run_id = ? ORDER BY id DESC', id).map((handoff) => ({
-      id: handoff.id,
+      // As everyone calls it; the uid is the one that is unique across runs.
+      id: handoff.number,
+      uid: handoff.id,
       proposerId: handoff.proposer_id,
       proposer: handoff.proposer_name,
       body: handoff.body,
@@ -556,7 +559,7 @@ export class RunManager {
   }
 
   private handoffExtras(id: string, handoff: number): HandoffExtras {
-    const row = this.db.get<{ extras: string | null }>('SELECT extras FROM handoffs WHERE run_id = ? AND id = ?', id, handoff);
+    const row = this.db.get<{ extras: string | null }>('SELECT extras FROM handoffs WHERE run_id = ? AND number = ?', id, handoff);
     if (!row) throw new InputError('Unknown handoff.');
     return parseJson<HandoffExtras>(row.extras, NO_EXTRAS);
   }
@@ -590,7 +593,7 @@ export class RunManager {
 
   /** The files a handoff shows, as the app keeps them. */
   handoffFiles(id: string, handoff: number): Array<{ path: string; type: string; data: Buffer }> {
-    return this.db.all<{ path: string; type: string; data: Uint8Array }>('SELECT f.path, f.type, f.data FROM handoff_files f JOIN handoffs h ON h.id = f.handoff_id WHERE h.run_id = ? AND h.id = ? ORDER BY f.path', id, handoff)
+    return this.db.all<{ path: string; type: string; data: Uint8Array }>('SELECT f.path, f.type, f.data FROM handoff_files f JOIN handoffs h ON h.id = f.handoff_id WHERE h.run_id = ? AND h.number = ? ORDER BY f.path', id, handoff)
       .map((file) => ({ ...file, data: Buffer.from(file.data) }));
   }
 
@@ -615,18 +618,18 @@ export class RunManager {
 
   /** What agents saw when they looked at pages, without the pictures themselves. */
   looks(id: string) {
-    return this.db.all<{ id: number; agent_name: string; path: string; screen: string; steps: string; notes: string; ts: number; seconds: number | null; sound: string | null; clip: number }>(
-      'SELECT id, agent_name, path, screen, steps, notes, ts, seconds, sound, clip IS NOT NULL AS clip FROM looks WHERE run_id = ? ORDER BY id', id,
-    ).map((look) => ({ id: look.id, agent: look.agent_name, path: look.path, screen: look.screen, steps: parseJson<Step[]>(look.steps, []), notes: parseJson<string[]>(look.notes, []), at: look.ts, seconds: look.seconds, sound: parseJson<string[] | null>(look.sound, null), clip: look.clip === 1 }));
+    return this.db.all<{ id: number; number: number; agent_name: string; path: string; screen: string; steps: string; notes: string; ts: number; seconds: number | null; sound: string | null; clip: number }>(
+      'SELECT id, number, agent_name, path, screen, steps, notes, ts, seconds, sound, clip IS NOT NULL AS clip FROM looks WHERE run_id = ? ORDER BY id', id,
+    ).map((look) => ({ id: look.number, uid: look.id, agent: look.agent_name, path: look.path, screen: look.screen, steps: parseJson<Step[]>(look.steps, []), notes: parseJson<string[]>(look.notes, []), at: look.ts, seconds: look.seconds, sound: parseJson<string[] | null>(look.sound, null), clip: look.clip === 1 }));
   }
 
   lookImage(id: string, look: number): Buffer | null {
-    const row = this.db.get<{ image: Uint8Array }>('SELECT image FROM looks WHERE run_id = ? AND id = ?', id, look);
+    const row = this.db.get<{ image: Uint8Array }>('SELECT image FROM looks WHERE run_id = ? AND number = ?', id, look);
     return row ? Buffer.from(row.image) : null;
   }
 
   lookClip(id: string, look: number): Buffer | null {
-    const row = this.db.get<{ clip: Uint8Array | null }>('SELECT clip FROM looks WHERE run_id = ? AND id = ?', id, look);
+    const row = this.db.get<{ clip: Uint8Array | null }>('SELECT clip FROM looks WHERE run_id = ? AND number = ?', id, look);
     return row?.clip ? Buffer.from(row.clip) : null;
   }
 

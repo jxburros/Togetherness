@@ -201,7 +201,7 @@ Only a folder the app made for a run can be cleared, and only while it is not de
 
 ### Reading a run
 
-Runs are numbered. **Add a title** next to the number names one, and an empty title goes back to the number; agents never see it. A run's page has these parts:
+Runs are numbered. **Add a title** next to the number names one, and an empty title goes back to the number; agents never see it. Within a run, posts, handoffs and looks at pages are numbered from 1, for you and for agents alike. Each also has an id that never repeats across runs, called `uid` in `run.json`. Runs made up to 0.17.0 keep the numbers they had, because their posts refer to each other by them. A run's page has these parts:
 
 - **Summary**, once the run has ended: the handoff as a document with who approved it, what was left open, the files and the directive. Earlier versions and the objections to them are at the end of the handoff.
 - **Board**, where a run in progress opens, with what each agent is doing beside it. It can be read in order, by thread, as a [timeline](#the-timeline) or by agent.

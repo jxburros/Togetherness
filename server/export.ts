@@ -363,8 +363,8 @@ export function buildExport(db: Db, runs: RunManager, id: string): { name: strin
       data: JSON.stringify({
         format: 'togetherness-run', version: 1, ...rest, activity, requests,
         // Every model call with the moment its prompt was put together, and which posts and file versions were in it: from one call up to, not including, another.
-        calls: db.all('SELECT id, agent_id AS agentId, turn, gathered_at AS gatheredAt, last_post_id AS lastPost FROM calls WHERE run_id = ? ORDER BY id', id),
-        inPrompt: db.all('SELECT agent_id AS agentId, kind, ref, revision, level, how, from_call AS fromCall, until_call AS untilCall FROM context_items WHERE run_id = ? ORDER BY id', id),
+        calls: db.all('SELECT id, agent_id AS agentId, turn, gathered_at AS gatheredAt, (SELECT number FROM posts WHERE id = last_post_id) AS lastPost FROM calls WHERE run_id = ? ORDER BY id', id),
+        inPrompt: db.all("SELECT agent_id AS agentId, kind, CASE kind WHEN 'post' THEN (SELECT number FROM posts WHERE id = CAST(ref AS INTEGER)) ELSE ref END AS ref, revision, level, how, from_call AS fromCall, until_call AS untilCall FROM context_items WHERE run_id = ? ORDER BY id", id),
         looks: state.looks.map((look, index) => ({ ...look, file: pictures[index]!.name, clip: look.clip ? clipName(pictures[index]!.name) : null })),
         codeRuns: programs.map((program) => ({ ...program, args: parseJson<string[]>(program.args, []) })),
         changes,

@@ -298,3 +298,48 @@ describe('marks', () => {
     expect(has(ended, 'Help?').marks).toEqual([]);
   });
 });
+
+describe('numbers', () => {
+  it('start at 1 in every run, for agents and in every address, over ids that never repeat', async () => {
+    let answer: Brain = () => wait;
+    h = await harness({ brain: (request) => answer(request) });
+    const conn = await h.addConnection('Fake', { maxConcurrent: 6 });
+    const ids = [await h.addAgent('Ada', conn), await h.addAgent('Bo', conn)];
+    const uids: Record<string, number[]> = { posts: [], handoffs: [] };
+    for (const round of [1, 2]) {
+      const brain = script({
+        Ada: [does(post(`Shall we? ${round}`, { mentions: ['Bo'], ask: 'yes_no' }), finish('wait')), does(call('finish_turn', { action: 'propose_handoff', handoff: `Done ${round}.` })), wait],
+        Bo: [(request) => (text(request).includes('Shall we') ? does(call('respond_to_post', { post_id: 1, choice: 'Yes' }), post('On it.', { reply_to: 1 }), finish('wait')) : wait), (request) => (text(request).includes('HANDOFF REVIEW: Ada proposed handoff #1.') ? does(call('finish_turn', { action: 'approve_handoff' })) : does(call('respond_to_post', { post_id: 1, choice: 'Yes' }), post('On it.', { reply_to: 1 }), finish('wait'))), does(call('finish_turn', { action: 'approve_handoff' }))],
+      });
+      const offered = h.fake.requests.length;
+      answer = brain;
+      const { id } = await h.api('POST', '/runs', { directive: 'Build.', agentIds: ids, folder: h.folder, postsAs: 'alerts' });
+      const ended = await runEnded(h, id);
+      expect(ended.run.outcome).toBe('handoff');
+      expect(ended.posts.map((one: any) => one.id)).toEqual(ended.posts.map((_one: any, index: number) => index + 1));
+      expect(has(ended, 'On it.')).toMatchObject({ repliesTo: [1], threads: [1], replyTo: 1, threadId: 1 });
+      expect(has(ended, `Shall we? ${round}`).responses).toHaveLength(1);
+      expect(ended.handoffs.map((one: any) => one.id)).toEqual([1]);
+      expect(ended.posts.find((one: any) => one.handoffId !== null).handoffId).toBe(1);
+      expect((await seen(id, has(ended, 'On it.').id)).full).toContain(1);
+      expect(ended.run.reason).toContain('Handoff #1 by Ada');
+      expect(h.fake.requests.slice(offered).map(text).join('\n')).toContain('#1 Ada');
+      uids.posts!.push(...ended.posts.map((one: any) => one.uid));
+      uids.handoffs!.push(...ended.handoffs.map((one: any) => one.uid));
+    }
+    for (const list of Object.values(uids)) expect(new Set(list).size).toBe(list.length);
+  });
+
+  it('stay as they were on runs from before', async () => {
+    h = await harness({ brain: script({ Ada: [does(post('One'), post('Two', { reply_to: 1 }), finish('wait'))] }) });
+    const id = await start(['Ada']);
+    await runEnded(h, id);
+    // As an older version left it: ids that began long before this run, and no numbers.
+    const dataDir = h.dataDir;
+    h.app.db.raw.exec(`DROP INDEX posts_number; ALTER TABLE posts DROP COLUMN number; UPDATE posts SET id = id + 40, thread_id = thread_id + 40, reply_to = reply_to + 40`);
+    await h.close();
+    h = await harness({ dataDir });
+    const { posts } = await h.api('GET', `/runs/${id}`);
+    expect(posts.map((one: any) => [one.id, one.uid, one.repliesTo])).toEqual([[41, 41, []], [42, 42, [41]]]);
+  });
+});

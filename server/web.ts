@@ -97,7 +97,7 @@ export const WEB_CHOICES = { page: 'Just this page', site: 'This site for the ru
 
 export type Permission = { state: 'allowed'; by: 'site' | 'page' } | { state: 'refused' | 'waiting'; post: number } | { state: 'unasked' };
 
-interface RequestRow { post_id: number; agent_name: string; url: string; host: string; ts: number; choice: string | null }
+interface RequestRow { /** The post's number in the run. */ post: number; agent_name: string; url: string; host: string; ts: number; choice: string | null }
 
 /**
  * Every request, with the user's answer as it is on the board now. Nothing else
@@ -105,8 +105,8 @@ interface RequestRow { post_id: number; agent_name: string; url: string; host: s
  */
 export function webRequests(db: Db, runId: string) {
   return db.all<RequestRow>(
-    'SELECT q.post_id, q.agent_name, q.url, q.host, q.ts, r.choice FROM web_requests q LEFT JOIN responses r ON r.post_id = q.post_id AND r.author_id = ? WHERE q.run_id = ? ORDER BY q.post_id', USER_ID, runId,
-  ).map((row) => ({ post: row.post_id, agent: row.agent_name, url: row.url, host: row.host, at: row.ts, answer: (Object.keys(WEB_CHOICES) as Array<keyof typeof WEB_CHOICES>).find((key) => WEB_CHOICES[key] === row.choice) ?? null }));
+    'SELECT p.number AS post, q.agent_name, q.url, q.host, q.ts, r.choice FROM web_requests q JOIN posts p ON p.id = q.post_id LEFT JOIN responses r ON r.post_id = q.post_id AND r.author_id = ? WHERE q.run_id = ? ORDER BY q.post_id', USER_ID, runId,
+  ).map((row) => ({ post: row.post, agent: row.agent_name, url: row.url, host: row.host, at: row.ts, answer: (Object.keys(WEB_CHOICES) as Array<keyof typeof WEB_CHOICES>).find((key) => WEB_CHOICES[key] === row.choice) ?? null }));
 }
 
 export function permissionFor(db: Db, runId: string, access: WebAccess, url: URL): Permission {

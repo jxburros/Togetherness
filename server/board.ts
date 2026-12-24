@@ -15,7 +15,10 @@ export interface Participant {
 }
 
 export interface PostRow {
+  /** For good, and unique across runs. Other tables and the lists below refer to posts by it. */
   id: number;
+  /** What the post is called in its run: 1 for the first. */
+  number: number;
   run_id: string;
   author_id: string;
   author_name: string;
@@ -87,7 +90,10 @@ interface ResponseRow {
 }
 
 export interface PostView {
+  /** Its number in the run. Every other post number in a view is one too. */
   id: number;
+  /** Its id for good, unique across runs. */
+  uid: number;
   authorId: string;
   author: string;
   kind: string;
@@ -108,7 +114,7 @@ export interface PostView {
   at: number;
   ask: { choices: string[]; of: string[]; waitingOn: string[] } | null;
   responses: ResponseView[];
-  /** Set on the runner's announcement of a handoff. */
+  /** Set on the runner's announcement of a handoff: the handoff's number in the run. */
   handoffId: number | null;
 }
 
@@ -165,22 +171,23 @@ function responseView(row: ResponseRow): ResponseView {
 const threadsOf = (row: PostRow): number[] => parseJson<number[] | null>(row.threads, null) ?? [row.thread_id ?? row.id];
 const parentsOf = (row: PostRow): number[] => parseJson<number[] | null>(row.replies_to, null) ?? (row.reply_to === null ? [] : [row.reply_to]);
 
-function toView(row: PostRow, names: Map<string, string>, responses: ResponseRow[], marks: MarkRow[], startedAt: number | null): PostView {
+function toView(row: PostRow, names: Map<string, string>, responses: ResponseRow[], marks: MarkRow[], startedAt: number | null, numberOf: (id: number) => number, handoff: number | null): PostView {
   const ask = parseJson<Ask | null>(row.ask, null);
   const nameOf = (id: string) => names.get(id) ?? id;
   const responded = new Set(responses.map((response) => response.author_id));
   return {
-    id: row.id,
+    id: row.number,
+    uid: row.id,
     authorId: row.author_id,
     author: row.author_name,
     kind: row.kind,
-    threadId: row.thread_id ?? row.id,
-    threads: threadsOf(row),
-    replyTo: row.reply_to,
-    repliesTo: parentsOf(row),
-    unseen: parseJson<number[]>(row.written_unseen, []),
+    threadId: numberOf(row.thread_id ?? row.id),
+    threads: threadsOf(row).map(numberOf),
+    replyTo: row.reply_to === null ? null : numberOf(row.reply_to),
+    repliesTo: parentsOf(row).map(numberOf),
+    unseen: parseJson<number[]>(row.written_unseen, []).map(numberOf),
     startedAt,
-    marks: marks.map((mark) => ({ id: mark.id, postId: mark.post_id, authorId: mark.author_id, author: mark.author_name, kind: mark.kind, at: mark.at, done: mark.ended_why === 'done' })),
+    marks: marks.map((mark) => ({ id: mark.id, postId: row.number, authorId: mark.author_id, author: mark.author_name, kind: mark.kind, at: mark.at, done: mark.ended_why === 'done' })),
     body: row.body,
     mentions: parseJson<string[]>(row.mentions, []).map(nameOf),
     // Runs from before line references stored plain paths.
@@ -188,7 +195,7 @@ function toView(row: PostRow, names: Map<string, string>, responses: ResponseRow
     at: row.created_at,
     ask: ask ? { choices: ask.choices, of: ask.of.map(nameOf), waitingOn: ask.of.filter((id) => !responded.has(id)).map(nameOf) } : null,
     responses: responses.map(responseView),
-    handoffId: row.handoff_id,
+    handoffId: handoff,
   };
 }
 
@@ -297,11 +304,12 @@ export class Board {
   private view(row: PostRow, names = this.names()): PostView {
     const marks = this.db.all<MarkRow>("SELECT * FROM marks WHERE post_id = ? AND (ended_at IS NULL OR ended_why = 'done') ORDER BY id", row.id);
     const started = row.call_id === null ? null : this.db.get<{ at: number }>('SELECT gathered_at AS at FROM calls WHERE id = ?', row.call_id)?.at ?? null;
-    return toView(row, names, this.responsesTo(row.id), marks, started);
+    return toView(row, names, this.responsesTo(row.id), marks, started, this.numberOf, this.handoffNumber(row.handoff_id));
   }
 
   /** The same for many posts, without asking the database about each. */
   private views(rows: PostRow[]): PostView[] {
+    for (const row of rows) this.numbers.set(row.id, row.number);
     const names = this.names();
     const by = <T extends { post_id: number }>(found: T[]) => {
       const map = new Map<number, T[]>();
@@ -311,34 +319,62 @@ export class Board {
     const responses = by(this.db.all<ResponseRow>('SELECT * FROM responses WHERE run_id = ? ORDER BY id', this.runId));
     const marks = by(this.db.all<MarkRow>("SELECT * FROM marks WHERE run_id = ? AND (ended_at IS NULL OR ended_why = 'done') ORDER BY id", this.runId));
     const started = new Map(this.db.all<{ id: number; at: number }>('SELECT p.id, c.gathered_at AS at FROM posts p JOIN calls c ON c.id = p.call_id WHERE p.run_id = ?', this.runId).map((row) => [row.id, row.at]));
-    return rows.map((row) => toView(row, names, responses.get(row.id) ?? [], marks.get(row.id) ?? [], started.get(row.id) ?? null));
+    return rows.map((row) => toView(row, names, responses.get(row.id) ?? [], marks.get(row.id) ?? [], started.get(row.id) ?? null, this.numberOf, this.handoffNumber(row.handoff_id)));
   }
 
+  /** By number. None of this ever changes. */
   private authors = new Map<number, { id: string; name: string }>();
-  private author(id: number): { id: string; name: string } | null {
-    const known = this.authors.get(id);
+  private author(number: number): { id: string; name: string } | null {
+    const known = this.authors.get(number);
     if (known) return known;
-    const row = this.row(id);
+    const row = this.row(number);
     if (!row) return null;
     const author = { id: row.author_id, name: row.author_name };
-    this.authors.set(id, author);
+    this.authors.set(number, author);
     return author;
   }
 
-  authorOf(id: number): string | null {
-    return this.author(id)?.id ?? null;
+  private numbers = new Map<number, number>();
+  /** What the post with this id is called in the run. */
+  readonly numberOf = (id: number): number => {
+    let number = this.numbers.get(id);
+    if (number === undefined) {
+      number = this.byId(id)?.number ?? id;
+      this.numbers.set(id, number);
+    }
+    return number;
+  };
+
+  private handoffs = new Map<number, number>();
+  private handoffNumber(id: number | null): number | null {
+    if (id === null) return null;
+    let number = this.handoffs.get(id);
+    if (number === undefined) {
+      number = this.db.get<{ number: number }>('SELECT number FROM handoffs WHERE id = ?', id)?.number ?? id;
+      this.handoffs.set(id, number);
+    }
+    return number;
   }
 
-  authorName(id: number): string {
-    return this.author(id)?.name ?? 'somebody';
+  private byId(id: number): PostRow | undefined {
+    return this.db.get<PostRow>('SELECT * FROM posts WHERE id = ?', id);
   }
 
-  private row(id: unknown): PostRow | undefined {
-    const number = Number(id);
-    return this.db.get<PostRow>('SELECT * FROM posts WHERE run_id = ? AND id = ?', this.runId, Number.isInteger(number) ? number : -1);
+  authorOf(number: number): string | null {
+    return this.author(number)?.id ?? null;
   }
 
-  /** The posts a new one answers, and the threads that puts it in. */
+  authorName(number: number): string {
+    return this.author(number)?.name ?? 'somebody';
+  }
+
+  /** A post by its number, as people and agents name it. */
+  private row(given: unknown): PostRow | undefined {
+    const number = Number(given);
+    return this.db.get<PostRow>('SELECT * FROM posts WHERE run_id = ? AND number = ?', this.runId, Number.isInteger(number) ? number : -1);
+  }
+
+  /** The posts a new one answers, and the threads that puts it in, by id. */
   private resolveParents(input: NewPost): { parents: PostRow[]; threads: number[] } {
     const given = (Array.isArray(input.replyTo) ? input.replyTo : [input.replyTo]).filter((id) => id !== undefined && id !== null && id !== '');
     if (given.length > MAX_REPLIES) throw new BoardError(`A post may answer at most ${MAX_REPLIES} others.`);
@@ -350,14 +386,14 @@ export class Board {
     }
     let threads = [...new Set(parents.flatMap(threadsOf))];
     if (input.thread !== undefined && input.thread !== null && input.thread !== '') {
-      const only = Number(input.thread);
-      if (!threads.includes(only)) throw new BoardError(threads.length ? `The posts you are replying to are in thread ${threads.map((id) => `#${id}`).join(' and ')}, not #${String(input.thread)}.` : 'thread goes with reply_to.');
+      const only = this.row(input.thread)?.id ?? -1;
+      if (!threads.includes(only)) throw new BoardError(threads.length ? `The posts you are replying to are in thread ${threads.map((id) => `#${this.numberOf(id)}`).join(' and ')}, not #${String(input.thread)}.` : 'thread goes with reply_to.');
       threads = [only];
     }
     return { parents, threads };
   }
 
-  post(author: Participant, input: NewPost, kind: 'post' | 'system' = 'post', system: { to?: string[]; reason?: 'handoff' | 'runner' | 'broadcast'; handoffId?: number } = {}, call: { id: number; lastPost: number } | null = null): PostView {
+  post(author: Participant, input: NewPost, kind: 'post' | 'system' = 'post', /** Both by id, not number. */ system: { to?: string[]; reason?: 'handoff' | 'runner' | 'broadcast'; handoffId?: number } = {}, call: { id: number; lastPost: number } | null = null): PostView {
     const body = typeof input.body === 'string' ? input.body.trim() : '';
     if (!body) throw new BoardError('A post needs a body.');
     if (body.length > this.maxPostChars) throw new BoardError(`A post may be at most ${this.maxPostChars} characters. Put long content in a file and reference it.`);
@@ -379,7 +415,7 @@ export class Board {
         // A reply that names teammates is for them. Waking everyone behind a long thread as well makes its first author pay for every post in it.
         const reason = mentions.some((id) => id !== USER_ID) ? 'broadcast' : 'reply';
         for (const parent of parents) add(parent.author_id, reason);
-        for (const thread of threads) add(this.row(thread)?.author_id ?? '', reason);
+        for (const thread of threads) add(this.byId(thread)?.author_id ?? '', reason);
       }
       if (author.id === USER_ID && mentions.length === 0) for (const agent of this.agents) add(agent.id, 'user');
       if (author.id !== USER_ID && !parents.length && mentions.length === 0) for (const agent of this.agents) add(agent.id, 'broadcast');
@@ -391,9 +427,9 @@ export class Board {
     const now = Date.now();
     const id = this.db.tx(() => {
       const inserted = this.db.run(
-        'INSERT INTO posts (run_id, author_id, author_name, kind, thread_id, reply_to, body, mentions, file_refs, created_at, ask, handoff_id, threads, replies_to, written_unseen, call_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO posts (run_id, author_id, author_name, kind, thread_id, reply_to, body, mentions, file_refs, created_at, ask, handoff_id, threads, replies_to, written_unseen, call_id, number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM posts WHERE run_id = ?))',
         this.runId, author.id, author.name, kind, threads[0] ?? null, parents[0]?.id ?? null, body, JSON.stringify(mentions), JSON.stringify(files), now, ask ? JSON.stringify(ask) : null, system.handoffId ?? null,
-        threads.length > 1 ? JSON.stringify(threads) : null, parents.length > 1 ? JSON.stringify(parents.map((parent) => parent.id)) : null, unseen.length ? JSON.stringify(unseen) : null, call?.id ?? null,
+        threads.length > 1 ? JSON.stringify(threads) : null, parents.length > 1 ? JSON.stringify(parents.map((parent) => parent.id)) : null, unseen.length ? JSON.stringify(unseen) : null, call?.id ?? null, this.runId,
       ).lastInsertRowid;
       for (const parent of parents) this.endMarks(author.id, 'responding', 'posted', parent.id);
       for (const [agentId, reason] of recipients) {
@@ -404,13 +440,12 @@ export class Board {
     this.hub.emit(`run:${this.runId}`);
     // Only addressed posts wake anyone; unaddressed ones wait for the digest.
     for (const [agentId, reason] of recipients) if (reason !== 'broadcast' || this.unaddressedWakes) this.onNotify(agentId);
-    return this.view(this.db.get<PostRow>('SELECT * FROM posts WHERE id = ?', id)!);
+    return this.view(this.byId(id)!);
   }
 
   /** Acknowledge a post, or answer the question it asks. Responding again replaces the earlier response. */
   respond(author: Participant, input: { postId: unknown; choice?: unknown; note?: unknown }): PostView {
-    const postId = Number(input.postId);
-    const row = this.db.get<PostRow>('SELECT * FROM posts WHERE run_id = ? AND id = ?', this.runId, Number.isInteger(postId) ? postId : -1);
+    const row = this.row(input.postId);
     if (!row) throw new BoardError(`There is no post #${String(input.postId)} to respond to.`);
     if (row.author_id === author.id) throw new BoardError('That is your own post.');
     const ask = parseJson<Ask | null>(row.ask, null);
@@ -418,9 +453,9 @@ export class Board {
     let choice: string | null = null;
     if (ask?.choices.length) {
       choice = ask.choices.find((candidate) => candidate.toLowerCase() === given.toLowerCase()) ?? null;
-      if (!choice) throw new BoardError(`Post #${row.id} asks for one of: ${ask.choices.join(', ')}. Pass one of them as choice.`);
+      if (!choice) throw new BoardError(`Post #${row.number} asks for one of: ${ask.choices.join(', ')}. Pass one of them as choice.`);
     } else if (given && !/^(ok|okay|ack|acknowledged?)$/i.test(given)) {
-      throw new BoardError(`Post #${row.id} is not a question with choices. Leave choice out to acknowledge it, or reply with post_message.`);
+      throw new BoardError(`Post #${row.number} is not a question with choices. Leave choice out to acknowledge it, or reply with post_message.`);
     }
     const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim() : null;
     if (note && note.length > MAX_NOTE_CHARS) throw new BoardError(`A note may be at most ${MAX_NOTE_CHARS} characters; use post_message to say more.`);
@@ -464,10 +499,10 @@ export class Board {
       const already = this.db.get('SELECT 1 FROM marks WHERE post_id = ? AND author_id = ? AND kind = ? AND ended_at IS NULL', row.id, author.id, mark);
       if (!already) this.db.run('INSERT INTO marks (run_id, post_id, author_id, author_name, kind, at) VALUES (?, ?, ?, ?, ?, ?)', this.runId, row.id, author.id, author.name, mark, Date.now());
     } else if (mark === 'done') {
-      if (!this.endMarks(author.id, 'on_it', 'done', row.id)) throw new BoardError(`You have not marked #${row.id} as on_it.`);
+      if (!this.endMarks(author.id, 'on_it', 'done', row.id)) throw new BoardError(`You have not marked #${row.number} as on_it.`);
     } else if (mark === 'none') {
       const ended = this.endMarks(author.id, 'on_it', 'dropped', row.id) + this.endMarks(author.id, 'responding', 'dropped', row.id);
-      if (!ended) throw new BoardError(`You have no mark on #${row.id}.`);
+      if (!ended) throw new BoardError(`You have no mark on #${row.number}.`);
     } else throw new BoardError('mark must be responding, on_it, done or none.');
     this.hub.emit(`run:${this.runId}`);
     return this.view(row);
@@ -487,7 +522,7 @@ export class Board {
   /** Marks as they stand, by everyone, oldest first: under way, or work that was finished. */
   marks(): MarkView[] {
     return this.db.all<MarkRow>("SELECT * FROM marks WHERE run_id = ? AND (ended_at IS NULL OR ended_why = 'done') ORDER BY id", this.runId)
-      .map((mark) => ({ id: mark.id, postId: mark.post_id, authorId: mark.author_id, author: mark.author_name, kind: mark.kind, at: mark.at, done: mark.ended_why === 'done' }));
+      .map((mark) => ({ id: mark.id, postId: this.numberOf(mark.post_id), authorId: mark.author_id, author: mark.author_name, kind: mark.kind, at: mark.at, done: mark.ended_why === 'done' }));
   }
 
   /** Posts that still wait for a response from this person, oldest first. */
@@ -526,7 +561,7 @@ export class Board {
     const now = Date.now();
     const result: Notification[] = [];
     for (const row of rows) {
-      const post = this.db.get<PostRow>('SELECT * FROM posts WHERE id = ?', row.post_id);
+      const post = this.byId(row.post_id);
       if (!post) continue;
       if (row.response_id !== null) {
         const response = this.db.get<ResponseRow>('SELECT * FROM responses WHERE id = ?', row.response_id);
@@ -536,7 +571,7 @@ export class Board {
       }
       const around = new Set([...threadsOf(post), ...parentsOf(post)]);
       around.delete(post.id);
-      const context = [...around].map((id) => this.row(id)).filter((other): other is PostRow => !!other).map((other) => this.view(other, names));
+      const context = [...around].map((id) => this.byId(id)).filter((other): other is PostRow => !!other).map((other) => this.view(other, names));
       result.push({ id: row.id, reason: row.reason, post: this.view(post, names), context });
       this.db.run('UPDATE notifications SET delivered_at = ? WHERE id = ?', now, row.id);
     }
@@ -544,23 +579,29 @@ export class Board {
   }
 
   /** A bounded window of the most recent posts, oldest first. */
-  recent(limit: number, afterId = 0): PostView[] {
-    return this.views(this.db.all<PostRow>('SELECT * FROM posts WHERE run_id = ? AND id > ? ORDER BY id DESC LIMIT ?', this.runId, afterId, limit).reverse());
+  recent(limit: number, after = 0): PostView[] {
+    return this.views(this.db.all<PostRow>('SELECT * FROM posts WHERE run_id = ? AND number > ? ORDER BY number DESC LIMIT ?', this.runId, after, limit).reverse());
   }
 
   all(): PostView[] {
     return this.views(this.db.all<PostRow>('SELECT * FROM posts WHERE run_id = ? ORDER BY id', this.runId));
   }
 
-  /** Posts made after the given one, oldest first. */
-  after(id: number): PostView[] {
-    return this.recent(-1, id);
+  /** Posts made after the one with this number, oldest first. */
+  after(number: number): PostView[] {
+    return this.recent(-1, number);
   }
 
-  has(id: number): boolean {
-    return !!this.db.get('SELECT 1 AS present FROM posts WHERE run_id = ? AND id = ?', this.runId, id);
+  has(number: number): boolean {
+    return this.row(number) !== undefined;
   }
 
+  /** The number of the newest post. */
+  lastPost(): number {
+    return this.db.get<{ number: number | null }>('SELECT MAX(number) AS number FROM posts WHERE run_id = ?', this.runId)?.number ?? 0;
+  }
+
+  /** The id of the newest post. */
   lastPostId(): number {
     return this.db.get<{ id: number | null }>('SELECT MAX(id) AS id FROM posts WHERE run_id = ?', this.runId)?.id ?? 0;
   }

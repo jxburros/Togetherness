@@ -28,9 +28,9 @@ export interface Seen {
 
 const MAX_EARLIER = 40;
 
-/** Null for posts by the user or the runner, and on runs from before calls were recorded. */
-export function seenBy(db: Db, runId: string, postId: number): Seen | null {
-  const post = db.get<{ author_id: string; call_id: number | null; created_at: number }>('SELECT author_id, call_id, created_at FROM posts WHERE run_id = ? AND id = ?', runId, postId);
+/** The post, and every post in the answer, by its number in the run. Null for posts by the user or the runner, and on runs from before calls were recorded. */
+export function seenBy(db: Db, runId: string, number: number): Seen | null {
+  const post = db.get<{ id: number; author_id: string; call_id: number | null; created_at: number }>('SELECT id, author_id, call_id, created_at FROM posts WHERE run_id = ? AND number = ?', runId, number);
   if (!post || post.call_id === null) return null;
   const call = db.get<{ id: number; turn: number; gathered_at: number; last_post_id: number; last_change_id: number }>('SELECT * FROM calls WHERE id = ?', post.call_id);
   if (!call) return null;
@@ -39,20 +39,21 @@ export function seenBy(db: Db, runId: string, postId: number): Seen | null {
   );
   const level = (kind: string, wanted: string) => new Set(items.filter((item) => item.kind === kind && item.level === wanted).map((item) => item.ref));
   const [full, alert] = [level('post', 'full'), level('post', 'alert')];
-  const others = db.all<{ id: number }>('SELECT id FROM posts WHERE run_id = ? AND id != ? ORDER BY id', runId, postId).map((row) => row.id);
-  const before = others.filter((id) => id <= call.last_post_id);
+  const others = db.all<{ id: number; number: number }>('SELECT id, number FROM posts WHERE run_id = ? AND id != ? ORDER BY id', runId, post.id);
+  const before = others.filter((other) => other.id <= call.last_post_id);
+  const those = (posts: typeof others, which: (id: number) => boolean) => posts.filter((other) => which(other.id)).map((other) => other.number);
   const versions = new Map(items.filter((item) => item.kind === 'file' && item.level === 'full').map((item) => [item.ref, item.revision ?? '']));
   const changes = db.all<{ path: string; agent_name: string }>('SELECT DISTINCT path, agent_name FROM file_changes WHERE run_id = ? AND id > ? AND ts <= ? AND agent_id != ? ORDER BY id', runId, call.last_change_id, post.created_at, post.author_id);
   const begun = db.get<{ at: number }>('SELECT MIN(gathered_at) AS at FROM calls WHERE run_id = ? AND agent_id = ? AND turn = ?', runId, post.author_id, call.turn)!.at;
   return {
-    postId,
+    postId: number,
     gatheredAt: call.gathered_at,
     turn: call.turn,
-    full: before.filter((id) => full.has(String(id))),
-    alert: before.filter((id) => !full.has(String(id)) && alert.has(String(id))),
-    available: before.filter((id) => !full.has(String(id)) && !alert.has(String(id))),
-    meanwhile: others.filter((id) => id > call.last_post_id && id < postId),
-    after: others.filter((id) => id > postId).length,
+    full: those(before, (id) => full.has(String(id))),
+    alert: those(before, (id) => !full.has(String(id)) && alert.has(String(id))),
+    available: those(before, (id) => !full.has(String(id)) && !alert.has(String(id))),
+    meanwhile: those(others, (id) => id > call.last_post_id && id < post.id),
+    after: those(others, (id) => id > post.id).length,
     files: {
       full: [...versions].map(([path, revision]) => ({ path, revision })),
       alert: [...level('file', 'alert')].filter((path) => !versions.has(path)),

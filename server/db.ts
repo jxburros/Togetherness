@@ -595,6 +595,15 @@ export class Db {
     // Lists for a post that answers several; thread_id and reply_to then hold the first of each.
     // written_unseen: posts in its threads that went up while it was being written. call_id: the call that wrote it.
     for (const [column, type] of [['threads', 'TEXT'], ['replies_to', 'TEXT'], ['written_unseen', 'TEXT'], ['call_id', 'INTEGER']] as const) if (!has('posts', column)) this.raw.exec(`ALTER TABLE posts ADD COLUMN ${column} ${type}`);
+    // What people and agents call a post, a handoff or a look: it starts at 1 in every run. The id is for good and unique
+    // in the whole database. Runs from before this keep their ids as numbers, since their posts name each other by them.
+    for (const table of ['posts', 'handoffs', 'looks']) {
+      if (!has(table, 'number')) {
+        this.raw.exec(`ALTER TABLE ${table} ADD COLUMN number INTEGER`);
+        this.raw.exec(`UPDATE ${table} SET number = id`);
+      }
+      this.raw.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${table}_number ON ${table} (run_id, number)`);
+    }
     // 'alerts', or null for runs whose agents are given posts in full.
     if (!has('runs', 'posts_as')) this.raw.exec('ALTER TABLE runs ADD COLUMN posts_as TEXT');
     // 'random' or a list of agent ids. Null when everyone started at once, and on older runs, which did not keep it.

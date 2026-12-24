@@ -107,7 +107,7 @@ export class Reader {
       this.marksTold.delete(id);
       const over = this.db.get<{ author_name: string; post_id: number; kind: string }>('SELECT author_name, post_id, kind FROM marks WHERE id = ?', id);
       // The reply says for itself that the responding is over.
-      if (over?.kind === 'on_it') lines.push(`- ${over.author_name} is no longer on #${over.post_id}.`);
+      if (over?.kind === 'on_it') lines.push(`- ${over.author_name} is no longer on #${this.board.numberOf(over.post_id)}.`);
     }
     return lines;
   }
