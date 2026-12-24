@@ -1,6 +1,6 @@
 {
   "name": "togetherness",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "private": true,
   "type": "module",
   "description": "Local workspace where a small team of AI agents shares one directive, one folder and one message board.",
@@ -26,6 +26,7 @@
     "@jxburros/ai-nugget": "^0.8.2",
     "diff": "^9.0.0",
     "express": "^5.3.0",
+    "parse5": "^8.1.1",
     "pdfjs-dist": "^6.5.438",
     "playwright-core": "^1.66.1",
     "react": "^19.3.1",

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startApp, type RunningApp } from '../server/app.js';
+import type { Ask } from '../server/web.js';
 import { startFakeProvider, type Brain, type FakeProvider } from '../server/fake-provider.js';
 
 export function tempDir(prefix: string): string {
@@ -32,11 +33,11 @@ export interface Harness {
   close(): Promise<void>;
 }
 
-export async function harness(options: { brain?: Brain; chunkDelayMs?: number; dataDir?: string; folder?: string; browser?: string | null } = {}): Promise<Harness> {
+export async function harness(options: { brain?: Brain; chunkDelayMs?: number; dataDir?: string; folder?: string; browser?: string | null; askSite?: Ask } = {}): Promise<Harness> {
   const dataDir = options.dataDir ?? tempDir('data');
   const folder = options.folder ?? tempDir('work');
   const fake = await startFakeProvider({ brain: options.brain, chunkDelayMs: options.chunkDelayMs });
-  const app = skipDiskFlushes(await startApp({ dataDir, port: 0, webDir: null, browser: options.browser ?? null }));
+  const app = skipDiskFlushes(await startApp({ dataDir, port: 0, webDir: null, browser: options.browser ?? null, askSite: options.askSite }));
 
   const api = async <T,>(method: string, route: string, body?: unknown): Promise<T> => {
     const response = await fetch(`${app.url}/api${route}`, {

@@ -12,6 +12,7 @@ export interface LimitValues {
   maxFileKb: number;
   maxPostChars: number;
   maxListEntries: number;
+  maxWebPages: number;
 }
 
 export interface DefaultValues extends Omit<LimitValues, 'maxCalls' | 'maxMinutes'> {
@@ -39,10 +40,11 @@ const FIELDS: Record<string, Field> = {
   maxFileKb: { label: 'Largest file (KB)', hint: 'Bigger files cannot be read or written by agents.' },
   maxPostChars: { label: 'Longest post (characters)', hint: 'Longer content belongs in a file.' },
   maxListEntries: { label: 'Files listed', hint: 'Most entries list_files returns.' },
+  maxWebPages: { label: 'Internet pages', hint: 'Most pages the team may read online, on runs that allow it.' },
 };
 
-export const RUN_LIMIT_KEYS = ['maxCalls', 'maxMinutes', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries'] as const;
-export const DEFAULT_KEYS = ['calls', 'minutes', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries'] as const;
+export const RUN_LIMIT_KEYS = ['maxCalls', 'maxMinutes', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries', 'maxWebPages'] as const;
+export const DEFAULT_KEYS = ['calls', 'minutes', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries', 'maxWebPages'] as const;
 
 /** Number inputs for a set of limits. Empty means "leave as it is" and shows the current value as a placeholder. */
 export function LimitFields({ keys, values, placeholders, onChange }: {

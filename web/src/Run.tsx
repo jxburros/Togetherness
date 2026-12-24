@@ -9,6 +9,7 @@ import { DiaryPanel, GlobalPostsPanel, type DiaryEntry, type GlobalPost } from '
 import { FileViewer } from './FileViewer';
 import { HandoffPage, HandoffText, StartButtons, type Extras } from './Handoff';
 import { LeaderPanel, PrivatePanel, type LeadershipView, type PrivateMessage } from './Private';
+import { InternetPanel, type WebState } from './Internet';
 import { OpenFolder, RunFolder, type RunPlace } from './Folders';
 import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits';
 import { Markdown, type FileRef } from './Markdown';
@@ -61,6 +62,8 @@ interface RunState {
   /** Null when the run has no shared workspace. */
   space: SpaceState | null;
   globalPosts: GlobalPost[];
+  /** Null when agents may not read on the internet. */
+  web: WebState | null;
   unresolved: string[];
 }
 
@@ -98,6 +101,7 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
     ...(run.privateMessages ? [['private', 'Private messages', data.privateMessages.length] as [string, string, number]] : []),
     ...(run.diary ? [['diaries', 'Diaries', data.diary.length] as [string, string, number]] : []),
     ...(run.globalBoard ? [['global', 'Global board', data.globalPosts.filter((post) => !post.deleted).length] as [string, string, number]] : []),
+    ...(data.web ? [['internet', 'Internet', data.web.reads.length] as [string, string, number]] : []),
     ['usage', 'Usage and log'],
   ];
   // Without a choice, a run is followed on its board and read in its summary.
@@ -135,6 +139,7 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
       {shown === 'private' ? <PrivatePanel messages={data.privateMessages} /> : null}
       {shown === 'diaries' ? <DiaryPanel entries={data.diary} /> : null}
       {shown === 'global' && run.globalBoard ? <GlobalPostsPanel board={run.globalBoard} posts={data.globalPosts} /> : null}
+      {shown === 'internet' && data.web ? <InternetPanel runId={run.id} web={data.web} live={!ended} /> : null}
       {shown === 'usage' ? <div className="halves"><UsagePanel state={data} /><ActivityPanel state={data} /></div> : null}
       {viewing ? <FileViewer key={`${viewing.path}:${viewing.start}:${viewing.revision}`} runId={run.id} target={viewing} onClose={() => setViewing(null)} /> : null}
     </section>

@@ -170,10 +170,10 @@ describe('adjustable limits', () => {
     const agent = await h.addAgent('Ada', conn);
     const { id } = await h.api('POST', '/runs', {
       directive: 'Work.', agentIds: [agent], folder: h.folder,
-      maxCalls: 50, maxMinutes: 7, turnSteps: 3, retries: 0, boardWindow: 4, digestSeconds: 5, openingSeconds: 60, secondChanceSeconds: 30, maxFileKb: 64, maxPostChars: 200, maxListEntries: 25,
+      maxCalls: 50, maxMinutes: 7, turnSteps: 3, retries: 0, boardWindow: 4, digestSeconds: 5, openingSeconds: 60, secondChanceSeconds: 30, maxFileKb: 64, maxPostChars: 200, maxListEntries: 25, maxWebPages: 9,
     });
     const started = await state(id);
-    expect(started.run.limits).toEqual({ maxCalls: 50, maxMinutes: 7, turnSteps: 3, retries: 0, boardWindow: 4, digestSeconds: 5, openingSeconds: 60, secondChanceSeconds: 30, maxFileKb: 64, maxPostChars: 200, maxListEntries: 25 });
+    expect(started.run.limits).toEqual({ maxCalls: 50, maxMinutes: 7, turnSteps: 3, retries: 0, boardWindow: 4, digestSeconds: 5, openingSeconds: 60, secondChanceSeconds: 30, maxFileKb: 64, maxPostChars: 200, maxListEntries: 25, maxWebPages: 9 });
     // The 300-character post is over this run's 200-character limit.
     const ended = await runEnded(h, id);
     expect(ended.posts).toHaveLength(0);

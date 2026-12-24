@@ -441,6 +441,34 @@ CREATE TABLE IF NOT EXISTS code_runs (
   ts INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS code_runs_run ON code_runs (run_id, id);
+
+-- Pages on the internet that agents asked the user for, each with the post that asks. The answer is the user's
+-- response to that post and is stored nowhere else.
+CREATE TABLE IF NOT EXISTS web_requests (
+  post_id INTEGER PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  host TEXT NOT NULL,
+  ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS web_requests_run ON web_requests (run_id, post_id);
+
+-- Every page the app fetched for an agent, or tried to. What it said is in the transcript.
+CREATE TABLE IF NOT EXISTS web_reads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  -- Where it was found, if the site sent the request on.
+  final_url TEXT,
+  title TEXT,
+  error TEXT,
+  ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS web_reads_run ON web_reads (run_id, id);
 `;
 
 export type Row = Record<string, unknown>;
@@ -494,6 +522,8 @@ export class Db {
     // Start buttons and a page to show. Null for none.
     if (!has('handoffs', 'extras')) this.raw.exec('ALTER TABLE handoffs ADD COLUMN extras TEXT');
     if (!has('runs', 'run_code')) this.raw.exec('ALTER TABLE runs ADD COLUMN run_code INTEGER NOT NULL DEFAULT 0');
+    // What agents may read on the internet. Null for nothing.
+    if (!has('runs', 'web')) this.raw.exec('ALTER TABLE runs ADD COLUMN web TEXT');
     if (!has('runs', 'number')) {
       this.raw.exec('ALTER TABLE runs ADD COLUMN number INTEGER');
       this.all<{ id: string }>('SELECT id FROM runs ORDER BY started_at, rowid').forEach((run, index) => this.run('UPDATE runs SET number = ? WHERE id = ?', index + 1, run.id));

@@ -3,6 +3,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { WebReader, type Ask } from './web.js';
 import { Access, isLoopback, type Network } from './access.js';
 import { CodeRunner } from './code.js';
 import { cleanCapabilities, storedCapabilities } from './capabilities.js';
@@ -47,6 +48,8 @@ export interface AppOptions {
   openFolder?: (folder: string) => Promise<void>;
   /** Downloads libraries; tests bring their own. */
   libraryFetch?: Fetch;
+  /** Asks sites for the pages agents read; tests bring their own. */
+  askSite?: Ask;
   /** It runs without a window of its own. */
   background?: boolean;
   /** Let the user's other devices in, once they sign in. Left out, only this computer is answered. */
@@ -138,7 +141,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   const browser = options.browser === undefined ? findBrowser() : options.browser;
   const viewer = browser ? new PageViewer(browser) : null;
   const libraries = new Libraries(db, hub, dataDir, () => runs.busy(), options.libraryFetch);
-  const runs: RunManager = new RunManager(db, hub, providers, ledger, dataDir, viewer, new CodeRunner(libraries, viewer));
+  const runs: RunManager = new RunManager(db, hub, providers, ledger, dataDir, viewer, new CodeRunner(libraries, viewer), new WebReader(options.askSite));
   const recovered = runs.recover();
   const updater = new Updater(db, hub, () => runs.busy(), options.updates ?? { installDir: null, restart: () => undefined });
   if (options.updates) updater.start();
