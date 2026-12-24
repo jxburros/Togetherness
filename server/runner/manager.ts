@@ -8,6 +8,7 @@ import { NO_EXTRAS, type HandoffExtras } from '../handoff.js';
 import { leadershipOf, ruleText } from '../leadership.js';
 import { privateMessagesOf } from '../private-messages.js';
 import { spaceOf } from '../space.js';
+import { readWebAccess, storedWebAccess, webReads, webRequests, WebReader, type WebAccess } from '../web.js';
 import { agentRuns } from '../history.js';
 import { boardForRun, boardName, GlobalBoard, globalPostsOf, newestGlobalPost } from '../global-board.js';
 import { newId, parseJson, type Db } from '../db.js';
@@ -56,6 +57,8 @@ interface RunRow {
   run_code: number;
   private_messages: number;
   leaders: number;
+  /** Null when agents may not read on the internet. */
+  web: string | null;
   global_board_id: string | null;
   global_seen: number;
   number: number;
@@ -130,7 +133,7 @@ export class RunManager {
   private closed = false;
   readonly folders: Folders;
 
-  constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, dataDir: string, private viewer: PageViewer | null = null, private code: CodeRunner | null = null) {
+  constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, dataDir: string, private viewer: PageViewer | null = null, private code: CodeRunner | null = null, private webReader = new WebReader()) {
     this.folders = new Folders(db, hub, dataDir);
     this.cards = new ReportCards(db, hub, providers, ledger, this.gate);
   }
@@ -203,7 +206,7 @@ export class RunManager {
     return run;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; globalBoardId?: unknown; secrets?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; web?: unknown; globalBoardId?: unknown; secrets?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
@@ -217,7 +220,8 @@ export class RunManager {
     const diary = input.diary === true;
     const sharedSpace = input.sharedSpace === true;
     const runCode = input.runCode === true;
-    const teamwork = { privateMessages: input.privateMessages === true, leaders: input.leaders === true };
+    const web = readWebAccess(input.web);
+    const teamwork = { privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web) };
     const globalBoardId = boardForRun(this.db, input.globalBoardId);
     const globalSeen = newestGlobalPost(this.db);
 
@@ -255,8 +259,8 @@ export class RunManager {
     // The run keeps its own copy of the directive, roster and instructions; later edits to agents do not change it.
     this.db.tx(() => {
       this.db.run(
-        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, shared_space, run_code, global_board_id, global_seen, started_at, number, own_folder, private_messages, leaders) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, sharedSpace ? 1 : 0, runCode ? 1 : 0, globalBoardId, globalSeen, Date.now(), number, ownFolder ? 1 : 0, teamwork.privateMessages ? 1 : 0, teamwork.leaders ? 1 : 0,
+        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, shared_space, run_code, global_board_id, global_seen, started_at, number, own_folder, private_messages, leaders, web) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, sharedSpace ? 1 : 0, runCode ? 1 : 0, globalBoardId, globalSeen, Date.now(), number, ownFolder ? 1 : 0, teamwork.privateMessages ? 1 : 0, teamwork.leaders ? 1 : 0, web && JSON.stringify(web),
       );
       for (const seed of seeds) {
         this.db.run(
@@ -274,6 +278,10 @@ export class RunManager {
     return id;
   }
 
+  private webFor(access: WebAccess | null) {
+    return access && { access, reader: this.webReader };
+  }
+
   /** Two teams in one folder would undo each other's work without being able to talk about it. */
   private checkFree(folder: string, onlyAround = false): void {
     if (this.activeRuns().some((run) => isInside(run.folder, folder) || (!onlyAround && isInside(folder, run.folder)))) {
@@ -288,7 +296,7 @@ export class RunManager {
     const model = this.providers.models(conn.id).find((candidate) => candidate.model === modelId);
     if (!model || !model.enabled) return `${name} uses ${modelId}, which is not enabled on ${conn.name}.`;
     const online = reachesInternet(conn.provider, modelId, conn.base_url);
-    if (online) return `${name} cannot run: ${online} Agents may not reach the internet.`;
+    if (online) return `${name} cannot run: ${online} Agents may not reach the internet by themselves.`;
     if (!this.ledger.ratesFor(conn.id, modelId)) return `${modelId} on ${conn.name} needs an input and output rate before it can run against the dollar caps.`;
     const needsKey = presets().find((preset) => preset.provider === conn.provider)?.needsKey;
     return needsKey && !this.providers.hasKey(conn.id) ? `${conn.name} has no API key.` : null;
@@ -331,7 +339,7 @@ export class RunManager {
     this.db.run('UPDATE notifications SET delivered_at = ? WHERE run_id = ? AND delivered_at IS NULL', Date.now(), id);
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
       { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.id ?? null },
-      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1 });
+      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)) });
     // A message the board refuses leaves the run as it was.
     try { controller.userPost({ body: input.body, mentions: asked }); } catch (error) { giveUp(error); }
     this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, folder = ?, cleared_at = NULL, max_calls = ?, max_minutes = ? WHERE id = ?", folder, limits.maxCalls, limits.maxMinutes, id);
@@ -502,6 +510,7 @@ export class RunManager {
       looks: this.looks(id),
       made: this.made(id),
       codeRuns: this.codeRuns(id),
+      web: this.web(row),
       cards: this.cards.list(id),
       diary: diaryOf(this.db, id),
       privateMessages: privateMessagesOf(this.db, id),
@@ -570,6 +579,12 @@ export class RunManager {
   handoffFiles(id: string, handoff: number): Array<{ path: string; type: string; data: Buffer }> {
     return this.db.all<{ path: string; type: string; data: Uint8Array }>('SELECT f.path, f.type, f.data FROM handoff_files f JOIN handoffs h ON h.id = f.handoff_id WHERE h.run_id = ? AND h.id = ? ORDER BY f.path', id, handoff)
       .map((file) => ({ ...file, data: Buffer.from(file.data) }));
+  }
+
+  /** What the run's agents may read on the internet, what they asked for and what they read. Null when it is off. */
+  private web(row: RunRow) {
+    const access = storedWebAccess(row.web);
+    return access && { ...access, requests: webRequests(this.db, row.id), reads: webReads(this.db, row.id) };
   }
 
   /** The programs agents ran, without what they printed. */

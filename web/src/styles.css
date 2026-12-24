@@ -553,3 +553,6 @@ a.btn.chipbtn.on { color: var(--accent-text); }
 .handoff-page iframe { display: block; width: 100%; height: min(80vh, 60rem); border: 1px solid var(--rule); background: #fff; }
 .in-words > summary { cursor: pointer; }
 @media (max-width: 40rem) { .start-with, .handoff-page { padding-left: 1.1rem; padding-right: 1.1rem; } }
+.web-list li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .7rem .4rem; border-bottom: 1px solid var(--rule); }
+.web-list li > div { min-width: 0; overflow-wrap: anywhere; }
+.web-list .btn { flex-shrink: 0; }

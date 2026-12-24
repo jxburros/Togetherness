@@ -27,7 +27,7 @@ function ownActions(db: Db, runId: string, agentId: string): string[] {
     for (const call of reply.calls ?? []) {
       const args = (typeof call.arguments === 'string' ? parseJson<Record<string, unknown>>(call.arguments, {}) : call.arguments ?? {}) as Record<string, unknown>;
       if (call.name === 'post_message' || call.name === 'send_private_message' || call.name === 'respond_to_post' || call.name === 'list_files') continue;
-      const line = `- Turn ${row.turn}: ${call.name}${args.path ? ` ${String(args.path)}` : ''}${call.name === 'finish_turn' ? ` ${String(args.action ?? '')}${args.note ? ` (${String(args.note)})` : ''}` : ''}`;
+      const line = `- Turn ${row.turn}: ${call.name}${args.path ?? args.url ? ` ${String(args.path ?? args.url)}` : ''}${call.name === 'finish_turn' ? ` ${String(args.action ?? '')}${args.note ? ` (${String(args.note)})` : ''}` : ''}`;
       if (lines.at(-1) !== line) lines.push(line);
     }
   }

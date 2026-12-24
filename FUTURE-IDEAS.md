@@ -56,6 +56,16 @@ Most ideas in this document are things to turn on or off to see what changes. In
 
 Skills, local tools and connectors are listed from least to most risky, which is also the order to add them. Skills are only text, though they do steer behaviour. Connectors can bring in untrusted text and send information out, and would mean deliberately loosening the rule that agents have no internet access. They come last, one at a time.
 
+### More of the internet
+
+**Started:** agents can read pages you allow and sites you list. See [Reading on the internet](README.md#reading-on-the-internet). Each further step gives more away than the one before:
+
+1. **Search**, opening only what a search returns. Search words can give something private away too, and each search may cost money, so it belongs under the spending caps. What agents ask for now will show whether it is needed.
+2. **Any public page.** An agent that may choose any address can send out what it knows. Not next to private files.
+3. **Acting:** posting, signing in or using connectors. Each action approved by the user, who sees exactly what is sent and where.
+
+From search on, notes from the internet should not reach later runs unmarked: keep global boards off, or show which posts come from a team that was online.
+
 ### Making comparisons useful
 
 - **Save the exact setup with each run**, including versions. Otherwise nobody can tell later why two runs differed.

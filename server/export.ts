@@ -194,7 +194,7 @@ function transcriptMarkdown(name: string, model: string, rows: TranscriptRow[]):
   return parts.join('\n\n') + '\n';
 }
 
-interface Item { at: number; order: number; who: string; kind: 'post' | 'private' | 'diary' | 'global' | 'space' | 'file' | 'look' | 'code' | 'thought' | 'event'; html: string }
+interface Item { at: number; order: number; who: string; kind: 'post' | 'private' | 'diary' | 'global' | 'space' | 'file' | 'look' | 'code' | 'web' | 'thought' | 'event'; html: string }
 
 interface Picture { id: number; name: string; data: Buffer }
 
@@ -235,6 +235,7 @@ function timeline(state: State, programs: ProgramRow[], pictures: Picture[], cha
     add(program.ts, program.agent_name, 'code', block(`${program.agent_name} ran ${program.path ?? `some ${program.language === 'python' ? 'Python' : 'JavaScript'}`}${args.length ? ` with ${args.join(' ')}` : ''} (${(program.ms / 1000).toFixed(1)} s, ${program.error === null ? 'finished' : 'failed'})`,
       `${program.code === null ? '' : `<pre>${escape(clip(program.code))}</pre>`}<pre>${escape(clip(program.output)) || '(it printed nothing)'}</pre>${program.error === null ? '' : `<pre class="bad">${escape(clip(program.error))}</pre>`}`));
   }
+  for (const read of state.web?.reads ?? []) add(read.at, read.agent, 'web', `<span class="${read.error === null ? '' : 'bad'}">${escape(read.agent)} ${read.error === null ? 'read' : 'tried to read'} <code>${escape(read.url)}</code>${read.finalUrl ? `, which led to <code>${escape(read.finalUrl)}</code>` : ''}${read.title ? ` (${escape(read.title)})` : ''}${read.error === null ? '' : `: ${escape(read.error)}`}</span>`);
   for (const post of state.posts) {
     const extra = askLines(post);
     add(post.at, post.author, 'post', `<article id="post-${post.id}"><h3>${escape(postHeading(post))}</h3><div class="md">${markdown(post.body)}</div>`
@@ -246,7 +247,7 @@ function timeline(state: State, programs: ProgramRow[], pictures: Picture[], cha
   for (const post of state.globalPosts) add(post.at, post.agent, 'global', `<article><h3>Global board: ${escape(globalHeading(post))}</h3><div class="md">${markdown(post.body)}</div></article>`);
   // Posts and writes are above in full; everything else the log noted goes in as one line.
   for (const entry of activity) {
-    if (['post', 'private', 'look', 'code', 'diary', 'global_post'].includes(entry.kind) || (entry.kind === 'file' && !entry.summary.includes('(no change)'))) continue;
+    if (['post', 'private', 'look', 'code', 'web', 'diary', 'global_post'].includes(entry.kind) || (entry.kind === 'file' && !entry.summary.includes('(no change)'))) continue;
     add(entry.ts, entry.agent_name ?? 'Runner', entry.kind === 'space' ? 'space' : 'event', `<span class="${['error', 'conflict', 'boundary'].includes(entry.kind) ? 'bad' : ''}">${escape(entry.summary)}</span>`);
   }
   return items.sort((a, b) => a.at - b.at || a.order - b.order);
@@ -279,7 +280,7 @@ function page(state: State, items: Item[], hasTranscript: boolean, files: Handof
   const { run } = state;
   const hash = crypto.createHash('sha256').update(SCRIPT).digest('base64');
   const people = [...new Set(items.map((item) => item.who))];
-  const kinds: Array<[Item['kind'], string, boolean]> = [['post', 'Posts', true], ...(run.privateMessages ? [['private', 'Private messages', true] as [Item['kind'], string, boolean]] : []), ...(run.diary ? [['diary', 'Diaries', true] as [Item['kind'], string, boolean]] : []), ...(run.globalBoard ? [['global', 'Global board posts', true] as [Item['kind'], string, boolean]] : []), ...(run.sharedSpace ? [['space', 'Shared workspace', true] as [Item['kind'], string, boolean]] : []), ['file', 'File changes', true], ['look', 'What agents saw', true], ...(run.runCode ? [['code', 'Programs they ran', true] as [Item['kind'], string, boolean]] : []), ['thought', 'Private reasoning', true], ['event', 'Everything else', false]];
+  const kinds: Array<[Item['kind'], string, boolean]> = [['post', 'Posts', true], ...(run.privateMessages ? [['private', 'Private messages', true] as [Item['kind'], string, boolean]] : []), ...(run.diary ? [['diary', 'Diaries', true] as [Item['kind'], string, boolean]] : []), ...(run.globalBoard ? [['global', 'Global board posts', true] as [Item['kind'], string, boolean]] : []), ...(run.sharedSpace ? [['space', 'Shared workspace', true] as [Item['kind'], string, boolean]] : []), ['file', 'File changes', true], ['look', 'What agents saw', true], ...(run.runCode ? [['code', 'Programs they ran', true] as [Item['kind'], string, boolean]] : []), ...(state.web ? [['web', 'Pages they read online', true] as [Item['kind'], string, boolean]] : []), ['thought', 'Private reasoning', true], ['event', 'Everything else', false]];
   const total = state.usage.reduce((sum, entry) => sum + entry.usage.capTally, 0);
   const reviews = (handoff: State['handoffs'][number]) => handoff.reviews.map((review) => `${review.name}: ${review.verdict}${review.issue ? ` (${review.issue})` : ''}`);
   const latest = state.handoffs[0];
@@ -293,7 +294,7 @@ ${run.reason ? `<p>${escape(run.reason)}</p>` : ''}
 <h2>Directive</h2><div class="quote md">${markdown(run.directive)}</div>
 <h2>Team</h2><div class="scroll"><table><tr><th>Agent</th><th>Model</th><th>Can do</th><th>Turns</th><th>Calls</th><th>Ended</th></tr>
 ${state.agents.map((agent) => `<tr><td>${escape(agent.name)}</td><td>${escape(agent.connectionName)} · ${escape(agent.model)}</td><td>${agent.capabilities ? escape([describeCapabilities(agent.capabilities), describeFacts(agent.facts)].filter(Boolean).join('. ')) : 'not recorded'}</td><td>${agent.turns}</td><td>${agent.calls}</td><td class="${agent.state === 'blocked' ? 'bad' : ''}">${escape(agent.state)}${agent.detail ? `: ${escape(agent.detail)}` : ''}</td></tr>`).join('\n')}</table></div>
-<p class="muted">${TOLD_CAPABILITIES[run.capabilityView]}${run.diary ? ' Every agent had a diary.' : ''}${run.globalBoard ? ` The team could use the global board "${escape(run.globalBoard.name)}".` : ''}${run.sharedSpace ? ' The team had a shared workspace.' : ''}${run.runCode ? ' Agents could check and run code.' : ''}${run.privateMessages ? ' Agents could message each other privately.' : ''}${run.leaders ? ` The team could name a leader${state.leadership.leader ? `; ${escape(state.leadership.leader)} led it at the end` : ''}.` : ''}</p>
+<p class="muted">${TOLD_CAPABILITIES[run.capabilityView]}${run.diary ? ' Every agent had a diary.' : ''}${run.globalBoard ? ` The team could use the global board "${escape(run.globalBoard.name)}".` : ''}${run.sharedSpace ? ' The team had a shared workspace.' : ''}${run.runCode ? ' Agents could check and run code.' : ''}${state.web ? ` Agents could read on the internet: ${state.web.level === 'sites' ? `${escape(state.web.sites.join(', '))}, and other pages you allowed` : 'only pages you allowed'}.` : ''}${run.privateMessages ? ' Agents could message each other privately.' : ''}${run.leaders ? ` The team could name a leader${state.leadership.leader ? `; ${escape(state.leadership.leader)} led it at the end` : ''}.` : ''}</p>
 <h2>Handoff</h2>${latest ? `<p class="muted">#${latest.id} by ${escape(latest.proposer)} · ${escape(latest.status)}</p><ul>${reviews(latest).map((line) => `<li>${escape(line)}</li>`).join('')}</ul>${handoffHtml(latest, files, pictures)}` : '<p>None was proposed.</p>'}
 ${state.handoffs.slice(1).map((handoff) => block(`Earlier proposal #${handoff.id} by ${handoff.proposer} (${handoff.status})`, `<ul>${reviews(handoff).map((line) => `<li>${escape(line)}</li>`).join('')}</ul>${handoffHtml(handoff, files, pictures)}`)).join('')}
 <h2>Unresolved</h2>${state.unresolved.length ? `<ul>${state.unresolved.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : '<p>Nothing was left open.</p>'}

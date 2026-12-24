@@ -130,10 +130,10 @@ export function reachesInternet(provider: string, model: string, baseUrl?: strin
 export const offlinePolicy: GovernancePolicy = {
   checkModel(provider, model) {
     const reason = reachesInternet(provider, model);
-    return reason ? { allowed: false, reason: `${reason} Agents may not reach the internet.` } : { allowed: true };
+    return reason ? { allowed: false, reason: `${reason} Agents may not reach the internet by themselves.` } : { allowed: true };
   },
   checkMcpServer() {
-    return { allowed: false, reason: 'Provider-hosted tools are not allowed: agents may not reach the internet.' };
+    return { allowed: false, reason: 'Provider-hosted tools are not allowed: agents may not reach the internet by themselves.' };
   },
 };
 
@@ -457,7 +457,7 @@ export class Providers {
     const name = model.trim();
     if (!name) throw new InputError('A model id is required.');
     const blocked = reachesInternet(row.provider, name, row.base_url);
-    if (blocked) throw new InputError(`${blocked} Agents may not reach the internet, so it cannot be added.`);
+    if (blocked) throw new InputError(`${blocked} Agents may not reach the internet by themselves, so it cannot be added.`);
     const existing = this.db.get<ModelRow>('SELECT * FROM models WHERE connection_id = ? AND model = ?', id, name);
     if (!existing) {
       const seeded = seedRate(row.provider, name);

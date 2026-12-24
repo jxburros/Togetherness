@@ -24,6 +24,8 @@ export interface Limits {
   maxPostChars: number;
   /** Most files list_files will return. */
   maxListEntries: number;
+  /** Most pages the team may read on the internet, on runs that allow it. */
+  maxWebPages: number;
 }
 
 export type RunOptions = Omit<Limits, 'maxCalls' | 'maxMinutes' | 'turnSteps'>;
@@ -47,6 +49,7 @@ export const FACTORY_DEFAULTS: RunDefaults = {
   maxFileKb: 512,
   maxPostChars: 8000,
   maxListEntries: 500,
+  maxWebPages: 100,
 };
 
 interface Rule {
@@ -72,6 +75,7 @@ const RULES: Record<keyof Limits | 'calls' | 'minutes', Rule> = {
   maxFileKb: { label: 'Largest file (KB)', integer: true, min: 1, max: 102_400 },
   maxPostChars: { label: 'Longest post', integer: true, min: 100, max: 1_000_000 },
   maxListEntries: { label: 'Files listed', integer: true, min: 1, max: 100_000 },
+  maxWebPages: { label: 'Internet pages', integer: true, min: 0, max: 100_000 },
 };
 
 export function readLimit(key: keyof typeof RULES, value: unknown): number {

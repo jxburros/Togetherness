@@ -5,6 +5,7 @@ import { CAPABILITY_VIEWS, type CapabilityView } from './Capabilities';
 import { api, count, money, useAction, useLive } from './api';
 import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
 import type { GlobalBoardSummary } from './GlobalBoard';
+import { siteList, WEB_LEVELS, type WebLevel } from './Internet';
 import type { LibrariesState } from './Libraries';
 import { Place, placeReady, type FoldersState } from './Folders';
 import type { ConnectionView } from './Providers';
@@ -43,6 +44,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const [privateMessages, setPrivateMessages] = useState<boolean>(saved.privateMessages === true);
   const [leaders, setLeaders] = useState<boolean>(saved.leaders === true);
   const [runCode, setRunCode] = useState<boolean>(saved.runCode !== false);
+  const [webLevel, setWebLevel] = useState<WebLevel>(WEB_LEVELS.some(([level]) => level === saved.webLevel) ? saved.webLevel : 'off');
+  const [webSites, setWebSites] = useState<string>(typeof saved.webSites === 'string' ? saved.webSites : '');
   const libraries = useLive<LibrariesState>('/libraries', ['libraries']);
   /** A board's id, '' for none, or 'new'. */
   /** By agent. Not remembered: a secret left over from the last run would be easy to miss. */
@@ -58,8 +61,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const defaultsAction = useAction();
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, place: wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, runCode, privateMessages, leaders, board: board === 'new' ? '' : board }));
-  }, [directive, selected, wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, runCode, privateMessages, leaders, board]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, place: wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, runCode, privateMessages, leaders, webLevel, webSites, board: board === 'new' ? '' : board }));
+  }, [directive, selected, wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, runCode, privateMessages, leaders, webLevel, webSites, board]);
 
   const known = new Set((agents.data ?? []).map((agent) => agent.id));
   const chosen = selected.filter((id) => known.has(id));
@@ -82,6 +85,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   // What the folded parts are set to, so that they need not be opened to check.
   const gets = [
     runCode ? meta.data?.browser === null ? 'Can check code' : 'Can check and run code' : 'Cannot run code',
+    { off: 'no internet', ask: 'asks you before reading online', sites: `reads ${count(siteList(webSites).length, 'site')} online and asks for others` }[webLevel],
     sharedSpace ? 'a shared workspace' : 'no shared workspace',
     diary ? 'a diary' : 'no diary',
     privateMessages ? 'private messages' : 'no private messages',
@@ -92,7 +96,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   ].join(', ');
   const changed = Object.keys(filled(limits)).filter((key) => (OTHER_LIMITS as readonly string[]).includes(key)).length;
   const tuned = `${ordering === 'chosen' ? 'First posts in your order' : 'First posts in random order'}, ${changed ? `${count(changed, 'limit')} changed` : 'other limits at their defaults'}`;
-  const needs = [...(directive.trim() ? [] : ['a directive']), ...(placeReady(place, folder, folders.data) ? [] : ['a folder']), ...(chosen.length ? [] : ['at least one agent'])];
+  const needs = [...(directive.trim() ? [] : ['a directive']), ...(placeReady(place, folder, folders.data) ? [] : ['a folder']), ...(chosen.length ? [] : ['at least one agent']), ...(webLevel !== 'sites' || siteList(webSites).length ? [] : ['a site agents may read'])];
   const missing = needs.length ? `Still needs ${needs.length > 1 ? `${needs.slice(0, -1).join(', ')} and ${needs.at(-1)}` : needs[0]}.` : '';
 
   const start = () => action.run(async () => {
@@ -115,6 +119,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       runCode,
       privateMessages,
       leaders,
+      web: { level: webLevel, sites: siteList(webSites) },
       globalBoardId,
       secrets: Object.fromEntries(keepers.map((agent) => [agent.id, secrets[agent.id]])),
       ...filled(limits),
@@ -160,6 +165,20 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
           <span className="muted small">{meta.data?.browser === null
             ? `Only checking works here: running needs Edge or Chrome, and neither was found on ${host}.`
             : <>Programs run in a hidden browser on a copy of the folder, without internet. They cannot change your files. {libraries.data ? (libraries.data.python.have ? 'JavaScript and Python are ready' : 'JavaScript is ready; Python is not fetched yet') : ''}{libraries.data ? <>, with {libraries.data.items.filter((item) => item.have).length} libraries to import. <a href="#/settings">Change that in Settings</a></> : null}.</>}</span>
+        </div>
+
+        <div className="run-choice">
+          <label>What agents may read on the internet
+            <select value={webLevel} onChange={(event) => setWebLevel(event.target.value as WebLevel)}>
+              {WEB_LEVELS.map(([level, title]) => <option key={level} value={level}>{title}</option>)}
+            </select>
+          </label>
+          {webLevel === 'sites' ? (
+            <label>Sites, one per line
+              <textarea rows={3} value={webSites} placeholder={'developer.mozilla.org\ndocs.python.org'} onChange={(event) => setWebSites(event.target.value)} />
+            </label>
+          ) : null}
+          <span className="muted small">{WEB_LEVELS.find(([level]) => level === webLevel)![2]}{webLevel === 'off' ? '' : ' A page can carry instructions meant to mislead agents, and a site sees every address they ask it for. Take care with a folder that holds anything private.'}{webLevel === 'sites' ? ' Each name counts exactly as written: example.com does not include www.example.com.' : ''}</span>
         </div>
 
         <div className="run-choice">
