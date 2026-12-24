@@ -22,7 +22,7 @@ import { BoundaryError, FileError, Workspace } from '../workspace.js';
 import { seenBy } from '../seen.js';
 import { ReportCards } from './cards.js';
 import { ProviderGate } from './gate.js';
-import { FACTORY_DEFAULTS, limitsFromDefaults, mergeDefaults, mergeLimits, type Limits, type RunDefaults, type RunOptions } from './limits.js';
+import { FACTORY_DEFAULTS, limitsFromDefaults, mergeDefaults, mergeLimits, readLimit, type Limits, type RunDefaults, type RunOptions } from './limits.js';
 import { RunController, type AgentSeed } from './run.js';
 
 const MAX_TITLE_CHARS = 80;
@@ -314,7 +314,7 @@ export class RunManager {
    * same agents as they were in that run, on the same board and folder. The
    * call and time limits are what they may use on top of what the run has used.
    */
-  reassemble(id: string, input: { body?: unknown; mentions?: unknown; maxCalls?: unknown; maxMinutes?: unknown }): void {
+  reassemble(id: string, input: { body?: unknown; mentions?: unknown; maxCalls?: unknown; maxMinutes?: unknown; costSoft?: unknown; costHard?: unknown }): void {
     const row = this.row(id);
     if (this.active.has(id) || row.status !== 'ended') throw new InputError('This run is still going. Post on its board instead.');
     const cleared = row.cleared_at !== null;
@@ -334,6 +334,16 @@ export class RunManager {
 
     const more = mergeLimits(limitsFromDefaults(this.defaults()), { maxCalls: input.maxCalls, maxMinutes: input.maxMinutes });
     const limits = { ...storedLimits(row), maxCalls: row.calls_used + more.maxCalls, maxMinutes: Math.ceil(row.active_ms / 60_000) + more.maxMinutes };
+    // Cost limits that are not given stay as they were, for the run as a whole.
+    const spent = Math.max(0, ...this.ledger.spentOn(id).map((entry) => entry.cost));
+    for (const key of ['costSoft', 'costHard'] as const) {
+      const asked = String(input[key] ?? '').trim();
+      const allowed = asked ? readLimit(key, input[key]) : null;
+      if (allowed !== null) limits[key] = allowed && Math.round((spent + allowed) * 10_000) / 10_000;
+    }
+    mergeLimits(limits, {});
+    const reached = [limits.costSoft, limits.costHard].filter((limit) => limit > 0 && spent >= limit);
+    if (reached.length) throw new InputError(`This run has used up its cost limit (${reached[0]}). Say what this may cost, as a soft and a hard limit, or 0 for no limit.`);
     const handoff = row.outcome === 'handoff' ? this.db.get<{ number: number }>("SELECT number FROM handoffs WHERE run_id = ? AND status = 'accepted' ORDER BY id DESC LIMIT 1", id) : undefined;
     // A cleared folder is made again from the run's records, under a new name if its old one is taken.
     const folder = cleared ? this.folders.makeForRun(row.number) : place;
@@ -347,9 +357,10 @@ export class RunManager {
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
       { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.number ?? null },
       row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)), alerts: row.posts_as === 'alerts' });
+    const { maxCalls: _calls, maxMinutes: _minutes, turnSteps: _steps, ...options } = limits;
     // A message the board refuses leaves the run as it was.
     try { controller.userPost({ body: input.body, mentions: asked }); } catch (error) { giveUp(error); }
-    this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, folder = ?, cleared_at = NULL, max_calls = ?, max_minutes = ? WHERE id = ?", folder, limits.maxCalls, limits.maxMinutes, id);
+    this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, folder = ?, cleared_at = NULL, max_calls = ?, max_minutes = ?, options = ? WHERE id = ?", folder, limits.maxCalls, limits.maxMinutes, JSON.stringify(options), id);
     for (const seed of seeds) this.db.run('UPDATE run_agents SET state = ?, state_detail = ? WHERE run_id = ? AND agent_id = ?', seed.earlier!.absent ? 'blocked' : 'ready', seed.earlier!.absent, id, seed.id);
     this.active.set(id, controller);
     controller.start(() => this.ended(controller));
@@ -363,7 +374,9 @@ export class RunManager {
 
   /** The newest runs, and any older one whose team is back at work. */
   list(limit = 100) {
-    return this.db.all<RunRow>("SELECT * FROM runs WHERE status != 'ended' OR id IN (SELECT id FROM runs ORDER BY started_at DESC LIMIT ?) ORDER BY started_at DESC", limit).map((row) => ({
+    const rows = this.db.all<RunRow>("SELECT * FROM runs WHERE status != 'ended' OR id IN (SELECT id FROM runs ORDER BY started_at DESC LIMIT ?) ORDER BY started_at DESC", limit);
+    return rows.map((row) => ({
+      spent: this.ledger.spentOn(row.id),
       id: row.id,
       directive: row.directive,
       folder: row.folder,
@@ -523,6 +536,7 @@ export class RunManager {
       handoffs,
       files,
       usage: this.ledger.runUsage(id),
+      spent: this.ledger.spentOn(id),
       connections,
       looks: this.looks(id),
       made: this.made(id),

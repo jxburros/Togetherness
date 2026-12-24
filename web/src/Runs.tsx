@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react';
-import { clock, count, dateTime, useLive } from './api';
+import { clock, count, dateTime, spending, useLive, type Spent } from './api';
 import { AgentIcon, type Look } from './Blocks';
 
 export interface RunList {
-  runs: Array<{ id: string; number: number; title: string | null; directive: string; folder: string; status: string; outcome: string | null; startedAt: number; agents: Array<Look & { id: string; name: string }> }>;
+  runs: Array<{ id: string; number: number; title: string | null; directive: string; folder: string; status: string; outcome: string | null; startedAt: number; spent: Spent[]; agents: Array<Look & { id: string; name: string }> }>;
   /** How many there are, listed or not. */
   total: number;
   activeRunIds: string[];
@@ -26,11 +26,13 @@ const PAGE = 100;
 /** Every run, newest first, a hundred at a time. `newest` is the list the app keeps anyway. */
 export function Runs({ runs: newest }: { runs: RunList | null }) {
   const [limit, setLimit] = useState(PAGE);
-  const more = useLive<RunList>(limit > PAGE ? `/runs?limit=${limit}` : null, ['runs']);
+  // The list the app keeps does not follow spending, so while something runs this page keeps its own.
+  const own = limit > PAGE || !!newest?.activeRunIds.length;
+  const more = useLive<RunList>(own ? `/runs?limit=${limit}` : null, ['runs', 'usage']);
   // What is on the page stays while a longer list loads.
   const last = useRef<RunList | null>(null);
   if (more.data) last.current = more.data;
-  const runs = more.data ?? last.current ?? newest;
+  const runs = (own ? more.data ?? last.current : null) ?? newest;
   if (!runs) return <p className="muted">Loading…</p>;
   if (runs.runs.length === 0) return <div className="empty">No runs yet. Set up a provider and agents, then press New run.</div>;
   return (
@@ -45,7 +47,7 @@ export function Runs({ runs: newest }: { runs: RunList | null }) {
             </div>
             <p className="two-lines">{run.directive}</p>
             <div className="small faces">{run.agents.map((agent) => <span key={agent.id} className="face"><AgentIcon agent={agent} size={24} /> {agent.name}</span>)}</div>
-            <div><RunStatus status={run.status} outcome={run.outcome} /></div>
+            <div className="run-end"><strong className="run-cost" title={run.status === 'ended' ? 'What this run cost' : 'What this run has cost so far'}>{spending(run.spent)}</strong><RunStatus status={run.status} outcome={run.outcome} /></div>
           </li>
         ))}
       </ul>

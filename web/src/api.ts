@@ -144,6 +144,14 @@ export function money(value: number | null | undefined, currency = 'USD'): strin
   return `${symbol}${value.toFixed(digits)}`;
 }
 
+export interface Spent { currency: string; cost: number }
+
+/** What a run cost, to the cent once it is worth a dollar. Currencies are never added together. */
+export function spending(spent: Spent[]): string {
+  const amount = ({ cost, currency }: Spent) => (cost === 0 || cost >= 1 ? `${currency === 'USD' ? '$' : `${currency} `}${cost.toFixed(2)}` : money(cost, currency));
+  return spent.length ? spent.map(amount).join(' + ') : '$0.00';
+}
+
 export function tokens(value: number | null | undefined): string {
   if (value === null || value === undefined) return '-';
   return value.toLocaleString('en-US');

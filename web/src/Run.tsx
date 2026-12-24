@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, clock, count, dateTime, money, timeOfDay, tokens, useAction, useLive } from './api';
+import { api, clock, count, dateTime, money, spending, timeOfDay, tokens, useAction, useLive, type Spent } from './api';
 import { AgentIcon, FileBlock, QuiltView, type Look, type QuiltData } from './Blocks';
 import { Board, type Post } from './Board';
 import { factsLine, type Facts } from './ModelFacts';
@@ -57,6 +57,8 @@ interface RunState {
   leadership: LeadershipView;
   files: Array<{ path: string; created: boolean; deleted: boolean; disk: string; changes: Array<{ id: number; agent_name: string; op: string; ts: number }> }>;
   usage: Array<{ connectionId: string; connectionName: string; usage: any; byModel: Array<{ model: string; requests: number; cost: number }> }>;
+  /** What the run cost so far, per currency. */
+  spent: Spent[];
   connections: Array<{ id: string; name: string; kind: string; currency: string; cap: CapView }>;
   looks: Array<{ id: number; agent: string; path: string; screen: string; steps: Array<{ action: string; selector?: string; text?: string; key?: string }>; notes: string[]; at: number; seconds: number | null; sound: string[] | null; clip: boolean }>;
   /** Files that are not text, made by agents' programs. */
@@ -150,8 +152,12 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
   );
 }
 
+const LONG_DIRECTIVE = 900;
+
 function Directive({ run }: { run: RunState['run'] }) {
-  return <div><h2>Directive</h2><div className="clamp"><Markdown body={run.directive} /></div>{run.status === 'ended' ? null : <p className="small muted">{run.place.designated ? `${run.place.designated}: ` : ''}<code>{run.folder}</code> <OpenFolder of={`/runs/${run.id}`} /></p>}</div>;
+  const [open, setOpen] = useState(false);
+  const long = run.directive.length > LONG_DIRECTIVE || run.directive.split('\n').length > 18;
+  return <div><h2>Directive</h2><div className={long && !open ? 'clipped' : ''}><Markdown body={run.directive} /></div>{long ? <button className="btn link small flush" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show the whole directive'}</button> : null}{run.status === 'ended' ? null : <p className="small muted">{run.place.designated ? `${run.place.designated}: ` : ''}<code>{run.folder}</code> <OpenFolder of={`/runs/${run.id}`} /></p>}</div>;
 }
 
 /** The run's number or title, which can be changed at any time. */
@@ -167,6 +173,26 @@ function RunTitle({ run }: { run: RunState['run'] }) {
       <button type="button" className="btn" onClick={() => setDraft(null)}>Cancel</button>
       {action.error ? <span className="error">{action.error}</span> : null}
     </form>
+  );
+}
+
+/** What the run has cost, counted live. Leads to where the money went. */
+function Spending({ state }: { state: RunState }) {
+  const ended = state.run.status === 'ended';
+  // A provider's own count replaces the app's when it arrives.
+  const { costSoft, costHard } = state.run.limits;
+  const top = costHard || costSoft;
+  const most = Math.max(0, ...state.spent.map((entry) => entry.cost));
+  const settled = state.usage.every(({ usage }) => usage.provider.requestsReported === usage.requests);
+  return (
+    <a className={`spending ${ended ? '' : 'live'}`} href={`#/run/${state.run.id}/usage`} title={`${settled ? 'As the providers reported it' : 'Partly counted by the app, until the providers report their own count'}. See the details under Usage and log.`}>
+      <span>{ended ? 'Total cost' : 'Spent so far'}</span>
+      <strong>{spending(state.spent)}</strong>
+      {top ? <>
+        <span className="spent-bar" aria-hidden="true"><i className={costHard && most >= costHard ? 'stop' : costSoft && most >= costSoft ? 'nomore' : ''} style={{ width: `${Math.min(100, (most / top) * 100)}%` }} />{costSoft && costHard > costSoft ? <b style={{ left: `${(costSoft / costHard) * 100}%` }} /> : null}</span>
+        <span>Limit: {[costSoft ? `soft ${costSoft}` : '', costHard ? `hard ${costHard}` : ''].filter(Boolean).join(', ')}</span>
+      </> : null}
+    </a>
   );
 }
 
@@ -189,24 +215,24 @@ function Controls({ state }: { state: RunState }) {
   }, [run.status]);
   const elapsed = run.status === 'running' ? anchor.ms + Math.max(0, now - anchor.at) : run.activeMs;
   const post = (path: string, body?: unknown) => action.run(() => api('POST', `/runs/${run.id}/${path}`, body));
-  const atLimit = run.pauseReason === 'limit_calls' || run.pauseReason === 'limit_time';
-  const cost = state.usage.reduce((sum, entry) => sum + entry.usage.capTally, 0);
+  const atLimit = run.pauseReason === 'limit_calls' || run.pauseReason === 'limit_time' || run.pauseReason === 'limit_cost';
   const calls = `${run.callsUsed} of ${run.limits.maxCalls} calls`;
 
   return (
     <>
       <div className="controls">
-        <div>
+        <div className="run-head">
           <RunTitle run={run} />
           <p>
             <RunStatus status={run.status} outcome={run.outcome} />{' '}
             {run.title ? `Run ${run.number} · ` : ''}
             {run.status === 'ended'
-              ? <>{duration(elapsed)} · {calls} · {money(cost, state.connections[0]?.currency)} · {dateTime(run.startedAt)}</>
+              ? <>{duration(elapsed)} · {calls} · {dateTime(run.startedAt)}</>
               : <>{clock(elapsed)} of {run.limits.maxMinutes} minutes · {calls} · {run.inFlight} in flight, {run.queued} queued</>}
           </p>
         </div>
-        <div className="row wrap">
+        <Spending state={state} />
+        <div className="row wrap run-buttons">
           {setup.buttons}
           <button className="btn" aria-expanded={exporting} onClick={() => setExporting(!exporting)}>Export</button>
           {run.status === 'ended' ? <button className="btn primary" aria-expanded={returning} onClick={() => setReturning(!returning)}>Bring the team back</button> : <>
@@ -275,6 +301,11 @@ function BringBack({ state, onClose }: { state: RunState; onClose: () => void })
         <label>Minutes for this
           <input inputMode="decimal" value={limits.maxMinutes ?? ''} placeholder={defaults ? String(defaults.minutes) : ''} onChange={(event) => setLimits({ ...limits, maxMinutes: event.target.value })} />
         </label>
+        {([['costSoft', 'Soft cost limit for this'], ['costHard', 'Hard cost limit for this']] as const).map(([key, label]) => (
+          <label key={key}>{label}
+            <input inputMode="decimal" value={limits[key] ?? ''} placeholder={state.run.limits[key] ? `${state.run.limits[key]} for the whole run` : 'No limit'} onChange={(event) => setLimits({ ...limits, [key]: event.target.value })} />
+          </label>
+        ))}
       </div>
       {action.error ? <p className="error">{action.error}</p> : null}
       <div className="row">
@@ -723,7 +754,7 @@ function ActivityPanel({ state }: { state: RunState }) {
         {state.activity.length > 40 ? <button className="btn link small" onClick={() => setAll(!all)}>{all ? 'Show recent' : `Show all ${state.activity.length}`}</button> : null}
       </div>
       <p className="small muted">A log for you. Agents do not see it.</p>
-      <div className="activity">
+      <div>
         {[...entries].reverse().map((entry) => (
           <div key={entry.id} className={`act ${entry.kind}`}>
             <span className="muted">{timeOfDay(entry.at)}</span><span>{entry.summary}</span>

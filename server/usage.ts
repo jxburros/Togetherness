@@ -31,6 +31,7 @@ export interface RequestRow {
   rate_output: number;
   rate_cached: number | null;
   rate_cache_write: number | null;
+  currency: string;
 }
 
 interface LiveRequest {
@@ -93,6 +94,14 @@ export interface CycleUsage {
   provider: { input: number; output: number; cached: number; cacheWrite: number; cost: number; requestsReported: number; requestsPending: number };
 }
 
+export interface Spent { currency: string; cost: number }
+
+function addSpent(to: Spent[], row: RequestRow): void {
+  const entry = to.find((candidate) => candidate.currency === row.currency);
+  if (entry) entry.cost += cappedCost(row);
+  else to.push({ currency: row.currency, cost: cappedCost(row) });
+}
+
 export interface CapState {
   tally: number;
   capNoMore: number;
@@ -110,6 +119,8 @@ export interface CapState {
 export class Ledger {
   private live = new Map<string, LiveRequest>();
   private settled = new Map<string, number>();
+  /** The same for runs, worked out again after a request of theirs has changed. */
+  private settledRuns = new Map<string, Spent[]>();
   private listeners = new Set<(connectionId: string) => void>();
   private flushTimer: NodeJS.Timeout | undefined;
   private forecastTimer: NodeJS.Timeout | undefined;
@@ -182,6 +193,7 @@ export class Ledger {
       rate_output: rates.output,
       rate_cached: rates.cached,
       rate_cache_write: rates.cacheWrite,
+      currency: rates.currency,
     };
     this.db.run(
       `INSERT INTO requests (id, connection_id, cycle_id, run_id, agent_id, agent_name, model, attempt, status, started_at, app_input, app_cached, app_output, app_estimated,
@@ -311,6 +323,7 @@ export class Ledger {
       'UPDATE requests SET prov_input = ?, prov_output = ?, prov_cached = ?, prov_cache_write = ?, prov_reported_at = ?, provider_request_id = COALESCE(?, provider_request_id) WHERE id = ?',
       row.prov_input, row.prov_output, row.prov_cached, row.prov_cache_write, Date.now(), providerRequestId ?? null, id,
     );
+    if (!live && row.run_id) this.settledRuns.delete(row.run_id);
     if (!live && this.settled.has(row.cycle_id)) {
       this.settled.set(row.cycle_id, (this.settled.get(row.cycle_id) ?? 0) + cappedCost(row) - before);
     }
@@ -326,6 +339,7 @@ export class Ledger {
     if (refused && live.outputChars === 0) Object.assign(live.row, { app_input: 0, app_cached: 0, app_output: 0 });
     this.live.delete(id);
     this.db.run('UPDATE requests SET status = ?, finished_at = ?, app_input = ?, app_cached = ?, app_output = ?, error = ? WHERE id = ?', status, Date.now(), live.row.app_input, live.row.app_cached, live.row.app_output, error ?? null, id);
+    if (live.row.run_id) this.settledRuns.delete(live.row.run_id);
     if (this.settled.has(live.cycleId)) this.settled.set(live.cycleId, (this.settled.get(live.cycleId) ?? 0) + cappedCost(live.row));
     this.changed(live.connectionId);
   }
@@ -448,6 +462,19 @@ export class Ledger {
         byModel: [...models.values()],
       };
     });
+  }
+
+  /** What a run has cost so far, per currency, counted the way the caps count: finished requests and everything in flight. */
+  spentOn(runId: string): Spent[] {
+    let settled = this.settledRuns.get(runId);
+    if (!settled) {
+      settled = [];
+      for (const row of this.db.all<RequestRow>("SELECT * FROM requests WHERE run_id = ? AND status != 'in_flight'", runId)) addSpent(settled, row);
+      this.settledRuns.set(runId, settled);
+    }
+    const total = settled.map((entry) => ({ ...entry }));
+    for (const live of this.live.values()) if (live.row.run_id === runId) addSpent(total, live.row);
+    return total;
   }
 
   close(): void {

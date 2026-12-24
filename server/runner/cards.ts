@@ -199,7 +199,7 @@ export class ReportCards {
     let ask = request;
     let last = unable('It did not answer.') as { status: CardStatus; detail: string | null; answers: Answers | null };
     for (let attempt = 1; attempt <= ATTEMPTS; attempt += 1) {
-      const blocked = await this.place(who, round, waiting);
+      const blocked = await this.place(runId, who, round, waiting);
       if (blocked) return unable(blocked);
       const reply = await this.send(runId, who, ask, attempt);
       if (this.closing.signal.aborted) return unable('The app closed before the answer came.');
@@ -217,14 +217,22 @@ export class ReportCards {
     return last;
   }
 
+  /** Cards are part of what a run costs. */
+  private atCostLimit(runId: string): boolean {
+    const row = this.db.get<{ options: string | null }>('SELECT options FROM runs WHERE id = ?', runId);
+    const { costSoft = 0, costHard = 0 } = parseJson<{ costSoft?: number; costHard?: number }>(row?.options ?? null, {});
+    return this.ledger.spentOn(runId).some(({ cost }) => (costSoft > 0 && cost >= costSoft) || (costHard > 0 && cost >= costHard));
+  }
+
   /** Wait for a place on the connection. Returns why there will not be one, or null once it is taken. */
-  private async place(who: Conversation, round: object, waiting: Set<() => void>): Promise<string | null> {
+  private async place(runId: string, who: Conversation, round: object, waiting: Set<() => void>): Promise<string | null> {
     for (;;) {
       if (this.closing.signal.aborted) return 'The app closed before the answer came.';
       const row = this.providers.row(who.connectionId);
       if (!row) return 'Its provider connection no longer exists.';
       if (!this.ledger.ratesFor(who.connectionId, who.model)) return `${who.model} has no rate on ${row.name}.`;
       if (this.ledger.capState(who.connectionId).noMore) return `${row.name} is at its spending cap.`;
+      if (this.atCostLimit(runId)) return 'The run is at its cost limit.';
       const down = this.gate.down(who.connectionId, who);
       if (down) return down;
       if (this.gate.take(round, who.connectionId, row.max_concurrent)) return null;

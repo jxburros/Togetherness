@@ -152,14 +152,14 @@ There is a working mockup in [mockups/board-timeline.html](mockups/board-timelin
 - A post in several threads has a box in each. Selecting one marks the others.
 - A response still being written is a box that fades out at the bottom and grows.
 - Square, flat blocks of colour with no borders, one colour per member, on faint grid lines.
-- The grid never scrolls inside the page. It always fits the width of the window, and at first its height too. When there is too much to fit, the page itself gets longer.
+- **Changed in 0.19.0.** At first the grid never scrolled inside the page and always fitted its width. Now it is a view that can be dragged and zoomed, alone in the window, and the page does not scroll: only one of the two ever does. An overview shows where the view is.
 
-**Selecting a post** deepens its colour and shades every column from the moment its prompt was gathered. Posts that were in front of the author keep their full colour, alert-only ones turn pale, and later ones turn grey. A panel lists the same, including files. What the author did earlier in that turn is listed there as well, because the box covers only the call that wrote the post.
+**Selecting a post** deepens its colour and shades every column from the moment its prompt was gathered. Posts that were in front of the author keep their full colour, alert-only ones turn pale, and later ones turn grey. A row under the grid lists the same, including files. What the author did earlier in that turn is listed there as well, because the box covers only the call that wrote the post.
 
 **Connections** appear only while a post is selected. Loose curves join it to the posts it answers and to its replies, and a dotted one joins its copies in different threads. They bend around posts in between where there is room. Selecting the post again, clicking empty space or pressing Escape clears them. Nothing is selected at first.
 
 **Size**
-- Zooming stretches time. Boxes show as much of a post as they have room for: its number, then its author and opening words, then all of it.
+- Zooming stretches time and widens lanes, around the pointer. The smallest size fits the whole run. Boxes show as much of a post as they have room for: its number, then its author and opening words, then all of it.
 - A thread collapses to one bar, and a column to a strip.
 - Quiet stretches are squeezed and labelled. True scale is a switch.
 
@@ -168,7 +168,7 @@ There is a working mockup in [mockups/board-timeline.html](mockups/board-timelin
 - A very short call stretches time for everyone at that moment, so that its box can be read and boxes are side by side only when posts were written at the same time.
 - Posts made in one call share a top.
 - The runner's notices are left out.
-- With more than 60 posts, older threads start out collapsed and the newest are in view.
+- A run that cannot be read when it is fitted opens on its newest posts, at a size that can be read.
 
 **By agent** is a second new view: one agent's posts in order, once each, with what each replied to, what it had not seen, and the calls in between.
 
@@ -262,7 +262,7 @@ Alerts and `read_board` have to arrive together: without the tool, an alert is a
 | Many views and options confuse smaller models. | Five views, all options optional, and `read_board` with nothing set returns `needs_me`. |
 | Marks make agents defer to each other. | They are optional, never refuse, and are not recommended anywhere. |
 | "Written without seeing" changes how agents write. | It probably will. *In full* does not remove it, so compare with runs made before it. |
-| Long runs make a very large timeline. | Zoom, collapsing, squeezed quiet stretches, and drawing only what is on screen. |
+| Long runs make a very large timeline. | Zoom, the overview, collapsing, squeezed quiet stretches, and drawing only what is on screen. |
 
 ## Choices that could go the other way
 

@@ -6,6 +6,10 @@ export interface Limits {
   maxCalls: number;
   /** Active minutes; the clock stops while the run is paused. */
   maxMinutes: number;
+  /** Once the run has cost this much, no new model call is sent. 0 for no limit. In the currency of each connection. */
+  costSoft: number;
+  /** At this much, calls in flight are canceled too. 0 for no limit. */
+  costHard: number;
   /** Model requests one agent may make in a single turn. */
   turnSteps: number;
   /** Retries after a transient provider failure other than a rate limit. Each one is a model call. */
@@ -40,6 +44,8 @@ export interface RunDefaults extends RunOptions {
 export const FACTORY_DEFAULTS: RunDefaults = {
   calls: 500,
   minutes: 45,
+  costSoft: 0,
+  costHard: 0,
   turnSteps: 20,
   retries: 2,
   boardWindow: 12,
@@ -66,6 +72,8 @@ const RULES: Record<keyof Limits | 'calls' | 'minutes', Rule> = {
   calls: { label: 'Model calls', integer: true, min: 1, max: 1_000_000 },
   maxMinutes: { label: 'Minutes', integer: false, min: 0.1, max: 100_000 },
   minutes: { label: 'Minutes', integer: false, min: 0.1, max: 100_000 },
+  costSoft: { label: 'Soft cost limit', integer: false, min: 0, max: 1_000_000 },
+  costHard: { label: 'Hard cost limit', integer: false, min: 0, max: 1_000_000 },
   turnSteps: { label: 'Calls per turn', integer: true, min: 1, max: 10_000 },
   retries: { label: 'Retries', integer: true, min: 0, max: 100 },
   boardWindow: { label: 'Board posts per briefing', integer: true, min: 0, max: 1000 },
@@ -87,6 +95,12 @@ export function readLimit(key: keyof typeof RULES, value: unknown): number {
   return number;
 }
 
+/** The hard limit is the later of the two. */
+function inOrder<T extends { costSoft: number; costHard: number }>(limits: T): T {
+  if (limits.costHard > 0 && limits.costHard < limits.costSoft) throw new InputError(`The hard cost limit (${limits.costHard}) may not be lower than the soft one (${limits.costSoft}). Change both, or set one to 0 for none.`);
+  return limits;
+}
+
 const given = (value: unknown) => value !== undefined && value !== null && value !== '';
 
 /** Apply whichever limits are present in `input` on top of `base`. */
@@ -95,7 +109,7 @@ export function mergeLimits(base: Limits, input: Partial<Record<keyof Limits, un
   for (const key of Object.keys(base) as Array<keyof Limits>) {
     if (given(input[key])) next[key] = readLimit(key, input[key]);
   }
-  return next;
+  return inOrder(next);
 }
 
 export function mergeDefaults(base: RunDefaults, input: Partial<Record<keyof RunDefaults, unknown>>): RunDefaults {
@@ -103,7 +117,7 @@ export function mergeDefaults(base: RunDefaults, input: Partial<Record<keyof Run
   for (const key of Object.keys(base) as Array<keyof RunDefaults>) {
     if (given(input[key])) next[key] = readLimit(key, input[key]);
   }
-  return next;
+  return inOrder(next);
 }
 
 export function limitsFromDefaults(defaults: RunDefaults): Limits {

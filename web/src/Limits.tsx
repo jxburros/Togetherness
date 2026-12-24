@@ -3,6 +3,8 @@ import { useId } from 'react';
 export interface LimitValues {
   maxCalls: number;
   maxMinutes: number;
+  costSoft: number;
+  costHard: number;
   turnSteps: number;
   retries: number;
   boardWindow: number;
@@ -31,6 +33,8 @@ const FIELDS: Record<string, Field> = {
   calls: { label: 'Model calls', hint: 'For the whole run, however many agents are on it.' },
   maxMinutes: { label: 'Minutes', hint: 'Active time; the clock stops while paused.', step: 'any' },
   minutes: { label: 'Minutes', hint: 'Active time; the clock stops while paused.', step: 'any' },
+  costSoft: { label: 'Soft cost limit', hint: 'No new model call is sent once the run has cost this much; calls under way finish. 0 for no limit.', step: 'any' },
+  costHard: { label: 'Hard cost limit', hint: 'Calls under way are canceled as well. 0 for no limit.', step: 'any' },
   turnSteps: { label: 'Calls per turn', hint: 'Most model calls one agent makes before another turn is scheduled.' },
   retries: { label: 'Retries', hint: 'After a transient provider failure. Each retry is a model call. Rate limits are waited out separately.' },
   digestSeconds: { label: 'Unaddressed-post interval (seconds)', hint: 'How long a post with no mentions may wait before waiting agents are woken to read it. 0 wakes them at once.', step: 'any' },
@@ -43,8 +47,8 @@ const FIELDS: Record<string, Field> = {
   maxWebPages: { label: 'Internet pages', hint: 'Most pages the team may read online, on runs that allow it.' },
 };
 
-export const RUN_LIMIT_KEYS = ['maxCalls', 'maxMinutes', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries', 'maxWebPages'] as const;
-export const DEFAULT_KEYS = ['calls', 'minutes', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries', 'maxWebPages'] as const;
+export const RUN_LIMIT_KEYS = ['maxCalls', 'maxMinutes', 'costSoft', 'costHard', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries', 'maxWebPages'] as const;
+export const DEFAULT_KEYS = ['calls', 'minutes', 'costSoft', 'costHard', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries', 'maxWebPages'] as const;
 
 /** Number inputs for a set of limits. Empty means "leave as it is" and shows the current value as a placeholder. */
 export function LimitFields({ keys, values, placeholders, onChange }: {
@@ -69,7 +73,7 @@ export function LimitFields({ keys, values, placeholders, onChange }: {
               step={field.step ?? 1}
               aria-describedby={`${id}-hint`}
               value={values[key] ?? ''}
-              placeholder={placeholders[key] === undefined ? '' : String(placeholders[key])}
+              placeholder={placeholders[key] === undefined ? '' : key.startsWith('cost') && !placeholders[key] ? 'No limit' : String(placeholders[key])}
               onChange={(event) => onChange({ ...values, [key]: event.target.value })}
             />
             <span id={`${id}-hint`} className="hint">{field.hint}</span>
