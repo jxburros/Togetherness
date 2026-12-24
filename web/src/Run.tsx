@@ -15,6 +15,7 @@ import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits'
 import { Markdown, type FileRef } from './Markdown';
 import { CapBar, type CapView } from './Providers';
 import { RunStatus, duration, runName } from './Runs';
+import { useRunSetup } from './Setups';
 import { SpacePanel, type SpaceState } from './Space';
 
 interface RunState {
@@ -35,6 +36,8 @@ interface RunState {
     canAskForCards: boolean;
     diary: boolean;
     privateMessages: boolean;
+    /** Whether agents open posts themselves or are handed every one. */
+    postsAs: 'alerts' | 'full';
     globalBoard: { id: string; name: string } | null;
     callsUsed: number;
     activeMs: number;
@@ -126,7 +129,7 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
       {shown === 'summary' ? <Summary state={data} onOpenFile={showFile} onView={view} /> : null}
       {/* Kept while another part is open, so that a message being written is not lost. */}
       <div className="with-aside" hidden={shown !== 'board'}>
-        <Board runId={run.id} live={!ended} posts={data.posts} agents={data.agents} files={data.files} handoffs={data.handoffs} onOpen={view} />
+        <Board runId={run.id} live={!ended} posts={data.posts} agents={data.agents} files={data.files} handoffs={data.handoffs} activity={data.activity} onOpen={view} />
         <aside>
           <TeamStatus state={data} />
           <LeaderPanel runId={run.id} leadership={data.leadership} live={!ended} />
@@ -168,6 +171,7 @@ function RunTitle({ run }: { run: RunState['run'] }) {
 
 function Controls({ state }: { state: RunState }) {
   const { run } = state;
+  const setup = useRunSetup(run.id);
   const [returning, setReturning] = useState(false);
   const action = useAction();
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -201,6 +205,7 @@ function Controls({ state }: { state: RunState }) {
           </p>
         </div>
         <div className="row wrap">
+          {setup.buttons}
           <a className="btn" href={`/api/runs/${run.id}/export`} download>Export</a>
           {run.status === 'ended' ? <button className="btn primary" aria-expanded={returning} onClick={() => setReturning(!returning)}>Bring the team back</button> : <>
             {run.status === 'running'
@@ -213,6 +218,7 @@ function Controls({ state }: { state: RunState }) {
       </div>
       {/* An accepted handoff says who approved it by itself. */}
       {run.reason && !/^Handoff #\d+ by .* was accepted/.test(run.reason) ? <p className="reason">{run.reason}</p> : null}
+      {setup.below}
       {returning && run.status === 'ended' ? <BringBack state={state} onClose={() => setReturning(false)} /> : null}
       {run.status !== 'ended' && (editing || (run.status === 'paused' && atLimit)) ? (
         <div className="limits-editor">

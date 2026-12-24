@@ -1,5 +1,6 @@
 import { AgentPage } from './AgentPage';
 import { Agents } from './Agents';
+import { useDraftBegun } from './draft';
 import { useConnected, useHashRoute, useLive } from './api';
 import { GlobalBoardPage } from './GlobalBoard';
 import { NewRun } from './NewRun';
@@ -15,6 +16,7 @@ export function App() {
   const runs = useLive<RunList>('/runs', ['runs']);
   const updates = useUpdates();
   const connected = useConnected();
+  const drafting = useDraftBegun();
   const { server } = useSession();
   const activeRuns = (runs.data?.runs ?? []).filter((run) => runs.data!.activeRunIds.includes(run.id));
   const active = activeRuns[0]?.id ?? null;
@@ -60,7 +62,7 @@ export function App() {
               {key === 'settings' && updateReady ? <span className="chip live" title={`Version ${updateReady} is available`}>Update</span> : null}
             </a>
           ))}
-          <a className={section === 'new' ? 'btn primary on' : 'btn primary'} href="#/new" aria-current={section === 'new' ? 'page' : undefined}>New run</a>
+          <a className={section === 'new' ? 'btn primary on' : 'btn primary'} href="#/new" aria-current={section === 'new' ? 'page' : undefined} title={drafting ? 'You have begun one' : undefined}>New run{drafting ? <span className="dot" aria-hidden="true" /> : null}</a>
         </nav>
       </header>
       <main>

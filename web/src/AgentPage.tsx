@@ -52,6 +52,7 @@ export function AgentPage({ id, show, go }: { id: string; show: string; go: (rou
           <div>
             <h1>{data.name}</h1>
             <p>{data.connectionName ?? 'Missing connection'} · <code>{data.model}</code> · {count(history.length, 'run')}{cost}</p>
+            {data.tags.length ? <p className="small">Tags: {data.tags.join(', ')}</p> : null}
             {data.deletedAt ? <p className="muted">Deleted {day(data.deletedAt)}. Its history is kept.</p> : null}
           </div>
         </div>

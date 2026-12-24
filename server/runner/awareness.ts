@@ -25,12 +25,14 @@ export interface FileNews {
   what: string;
   /** Where the agent stands: has it read the file, and is that still the current version? */
   standing: 'unread' | 'older' | 'current' | 'deleted' | 'made';
+  /** The current version's revision. Null for files that are gone or not text. */
+  revision: string | null;
   /** From the version the agent last read or wrote to the current one. Only filled in for a review. */
   diff: string | null;
 }
 
 export const describeMade = (file: MadeFile): FileNews => ({
-  path: file.path, what: file.op === 'deleted' ? `deleted by ${file.agent_name}` : `made with a program by ${file.agent_name} (${file.type}, ${Math.max(1, Math.round(file.bytes / 1024))} KB)`, standing: 'made', diff: null,
+  path: file.path, what: file.op === 'deleted' ? `deleted by ${file.agent_name}` : `made with a program by ${file.agent_name} (${file.type}, ${Math.max(1, Math.round(file.bytes / 1024))} KB)`, standing: 'made', revision: null, diff: null,
 });
 
 /**
@@ -47,6 +49,8 @@ export class FileAwareness {
 
   /** Whether a leader lets the agent read this file. If not, it hears that the file changed and not how. */
   mayRead: (path: string) => boolean = () => true;
+  /** Called with every version that gets into the agent's conversation. */
+  onKnow: (path: string, revision: string) => void = () => undefined;
 
   constructor(private workspace: Workspace, private agentId: string) {}
 
@@ -69,6 +73,7 @@ export class FileAwareness {
 
   private know(path: string, revision: string, content: string): void {
     this.known.set(path, { revision, content });
+    this.onKnow(path, revision);
     this.seenAt.set(path, this.workspace.lastChangeId());
   }
 
@@ -167,10 +172,10 @@ export class FileAwareness {
     const last = changes.at(-1)!;
     const names = (list: FileChange[]) => [...new Set(list.map((change) => change.agent_name))].join(', ');
     const known = this.knownOf(path, changes);
-    if (last.op === 'delete') return { path, what: last.moved ? `moved to ${last.moved} by ${last.agent_name}` : `deleted by ${last.agent_name}`, standing: 'deleted', diff: null };
+    if (last.op === 'delete') return { path, what: last.moved ? `moved to ${last.moved} by ${last.agent_name}` : `deleted by ${last.agent_name}`, standing: 'deleted', revision: null, diff: null };
     const created = changes.findLastIndex((change) => change.op === 'create');
     const edits = changes.slice(created + 1);
     const what = [created >= 0 ? `${changes[created]!.moved ? `moved from ${changes[created]!.moved}` : 'created'} by ${changes[created]!.agent_name}` : '', edits.length ? `edited by ${names(edits)}` : ''].filter(Boolean).join(', ');
-    return { path, what, standing: !known ? 'unread' : known.revision === last.rev_after ? 'current' : 'older', diff: null };
+    return { path, what, standing: !known ? 'unread' : known.revision === last.rev_after ? 'current' : 'older', revision: last.rev_after, diff: null };
   }
 }
