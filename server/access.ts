@@ -247,6 +247,16 @@ export class Access {
     next();
   };
 
+  /** The device a request came from, once `signedIn` has let it pass. */
+  deviceOf(res: Response): string {
+    return (res.locals.device as Device).id;
+  }
+
+  isSignedIn(id: string | null): boolean {
+    const device = id ? this.db.get<Device>('SELECT * FROM devices WHERE id = ?', id) : undefined;
+    return !!device && this.endOf(device) > Date.now();
+  }
+
   private device(req: Request, place: Place): Device | null {
     const wanted = `${COOKIES[place]}=`;
     const token = (req.headers.cookie ?? '').split(';').map((part) => part.trim()).find((part) => part.startsWith(wanted))?.slice(wanted.length);

@@ -4,6 +4,9 @@ import { storedFacts } from '../facts.js';
 import { isCapabilityView, storedCapabilities, type CapabilityView } from '../capabilities.js';
 import type { CodeRunner } from '../code.js';
 import { diaryOf } from '../diary.js';
+import { NO_EXTRAS, type HandoffExtras } from '../handoff.js';
+import { leadershipOf, ruleText } from '../leadership.js';
+import { privateMessagesOf } from '../private-messages.js';
 import { spaceOf } from '../space.js';
 import { agentRuns } from '../history.js';
 import { boardForRun, boardName, GlobalBoard, globalPostsOf, newestGlobalPost } from '../global-board.js';
@@ -51,6 +54,8 @@ interface RunRow {
   diary: number;
   shared_space: number;
   run_code: number;
+  private_messages: number;
+  leaders: number;
   global_board_id: string | null;
   global_seen: number;
   number: number;
@@ -94,6 +99,7 @@ interface HandoffRow {
   outstanding: string;
   status: string;
   reviews: string;
+  extras: string | null;
   created_at: number;
   resolved_at: number | null;
 }
@@ -197,7 +203,7 @@ export class RunManager {
     return run;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; globalBoardId?: unknown; secrets?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; globalBoardId?: unknown; secrets?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
@@ -211,6 +217,7 @@ export class RunManager {
     const diary = input.diary === true;
     const sharedSpace = input.sharedSpace === true;
     const runCode = input.runCode === true;
+    const teamwork = { privateMessages: input.privateMessages === true, leaders: input.leaders === true };
     const globalBoardId = boardForRun(this.db, input.globalBoardId);
     const globalSeen = newestGlobalPost(this.db);
 
@@ -248,8 +255,8 @@ export class RunManager {
     // The run keeps its own copy of the directive, roster and instructions; later edits to agents do not change it.
     this.db.tx(() => {
       this.db.run(
-        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, shared_space, run_code, global_board_id, global_seen, started_at, number, own_folder) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, sharedSpace ? 1 : 0, runCode ? 1 : 0, globalBoardId, globalSeen, Date.now(), number, ownFolder ? 1 : 0,
+        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, shared_space, run_code, global_board_id, global_seen, started_at, number, own_folder, private_messages, leaders) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, sharedSpace ? 1 : 0, runCode ? 1 : 0, globalBoardId, globalSeen, Date.now(), number, ownFolder ? 1 : 0, teamwork.privateMessages ? 1 : 0, teamwork.leaders ? 1 : 0,
       );
       for (const seed of seeds) {
         this.db.run(
@@ -259,7 +266,7 @@ export class RunManager {
       }
     });
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, directive, folder, limits, seeds, postingOrder, this.viewer, capabilityView, this.gate, null,
-      diary, globalBoardId ? new GlobalBoard(this.db, this.hub, globalBoardId, id, globalSeen) : null, sharedSpace, runCode ? this.code : null);
+      diary, globalBoardId ? new GlobalBoard(this.db, this.hub, globalBoardId, id, globalSeen) : null, sharedSpace, runCode ? this.code : null, teamwork);
     this.hub.emit('global-boards');
     this.active.set(id, controller);
     controller.start(() => this.ended(controller));
@@ -324,7 +331,7 @@ export class RunManager {
     this.db.run('UPDATE notifications SET delivered_at = ? WHERE run_id = ? AND delivered_at IS NULL', Date.now(), id);
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
       { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.id ?? null },
-      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null);
+      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1 });
     // A message the board refuses leaves the run as it was.
     try { controller.userPost({ body: input.body, mentions: asked }); } catch (error) { giveUp(error); }
     this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, folder = ?, cleared_at = NULL, max_calls = ?, max_minutes = ? WHERE id = ?", folder, limits.maxCalls, limits.maxMinutes, id);
@@ -397,6 +404,7 @@ export class RunManager {
       outstanding: parseJson<string[]>(handoff.outstanding, []),
       status: handoff.status,
       reviews: parseJson<Array<{ agentId?: string; name: string; verdict: string; issue?: string }>>(handoff.reviews, []),
+      extras: parseJson<HandoffExtras>(handoff.extras, NO_EXTRAS),
       createdAt: handoff.created_at,
       resolvedAt: handoff.resolved_at,
     }));
@@ -450,6 +458,8 @@ export class RunManager {
         diary: row.diary === 1,
         sharedSpace: row.shared_space === 1,
         runCode: row.run_code === 1,
+        privateMessages: row.private_messages === 1,
+        leaders: row.leaders === 1,
         globalBoard: row.global_board_id ? { id: row.global_board_id, name: boardName(this.db, row.global_board_id) } : null,
         callsUsed: counters?.callsUsed ?? row.calls_used,
         activeMs: counters?.activeMs ?? row.active_ms,
@@ -494,6 +504,8 @@ export class RunManager {
       codeRuns: this.codeRuns(id),
       cards: this.cards.list(id),
       diary: diaryOf(this.db, id),
+      privateMessages: privateMessagesOf(this.db, id),
+      leadership: this.leadership(id),
       space: row.shared_space === 1 ? spaceOf(this.db, id) : null,
       globalPosts: globalPostsOf(this.db, id),
       unresolved,
@@ -513,6 +525,51 @@ export class RunManager {
        ) WHERE (n - 1) % ? = 0 ORDER BY n LIMIT ?`, id, unit, MAX_PATCHES,
     ).map((call) => ({ agentId: call.agent_id, live: call.status === 'in_flight' }));
     return { unit, size: Math.max(Math.ceil(maxCalls / unit), patches.length), patches };
+  }
+
+  /** Who leads the team, with the rules in words. */
+  private leadership(id: string) {
+    const { leader, powers, rules, vote } = leadershipOf(this.db, id);
+    return { leader, powers, rules: rules.map((rule) => ({ id: rule.id, text: ruleText(rule) })), vote };
+  }
+
+  private handoffExtras(id: string, handoff: number): HandoffExtras {
+    const row = this.db.get<{ extras: string | null }>('SELECT extras FROM handoffs WHERE run_id = ? AND id = ?', id, handoff);
+    if (!row) throw new InputError('Unknown handoff.');
+    return parseJson<HandoffExtras>(row.extras, NO_EXTRAS);
+  }
+
+  /** A page to open in the user's browser: 'page' for the one the handoff shows, or the number of a start button. */
+  pageToOpen(id: string, handoff: number, which: string): { path: string; label: string; root: () => string } {
+    const extras = this.handoffExtras(id, handoff);
+    const button = extras.start[Number(which)];
+    const path = which === 'page' ? extras.page : button?.kind === 'page' ? button.path : null;
+    if (!path) throw new InputError('This handoff has no such page.');
+    this.folderOf(id);
+    // Asked each time: the folder may be renamed or cleared while the page is open.
+    return { path, label: button && which !== 'page' ? button.label : 'Handoff', root: () => this.folderOf(id) };
+  }
+
+  /** Run a program that a handoff has a start button for, the way agents run theirs. */
+  async startProgram(id: string, handoff: number, which: number, signal: AbortSignal) {
+    const button = this.handoffExtras(id, handoff).start[which];
+    if (button?.kind !== 'program') throw new InputError('This handoff has no such program.');
+    if (!this.code) throw new InputError('Programs cannot be run here.');
+    const workspace = this.workspace(id);
+    this.folderOf(id);
+    try {
+      const ran = await this.code.run(workspace.root, workspace.list().files, { path: button.path, language: /\.py$/i.test(button.path) ? 'python' : 'javascript', args: button.args, keep: [] }, workspace.limits.maxFileBytes, signal);
+      return { output: ran.output, error: ran.error, notes: ran.notes, ms: ran.ms };
+    } catch (error) {
+      if (error instanceof FileError || error instanceof BoundaryError) throw new InputError(error.message);
+      throw error;
+    }
+  }
+
+  /** The files a handoff shows, as the app keeps them. */
+  handoffFiles(id: string, handoff: number): Array<{ path: string; type: string; data: Buffer }> {
+    return this.db.all<{ path: string; type: string; data: Uint8Array }>('SELECT f.path, f.type, f.data FROM handoff_files f JOIN handoffs h ON h.id = f.handoff_id WHERE h.run_id = ? AND h.id = ? ORDER BY f.path', id, handoff)
+      .map((file) => ({ ...file, data: Buffer.from(file.data) }));
   }
 
   /** The programs agents ran, without what they printed. */

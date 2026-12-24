@@ -7,6 +7,8 @@ import { CapabilityList, type Capabilities, type CapabilityView } from './Capabi
 import { Diff } from './Diff';
 import { DiaryPanel, GlobalPostsPanel, type DiaryEntry, type GlobalPost } from './Entries';
 import { FileViewer } from './FileViewer';
+import { HandoffPage, HandoffText, StartButtons, type Extras } from './Handoff';
+import { LeaderPanel, PrivatePanel, type LeadershipView, type PrivateMessage } from './Private';
 import { OpenFolder, RunFolder, type RunPlace } from './Folders';
 import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits';
 import { Markdown, type FileRef } from './Markdown';
@@ -31,6 +33,7 @@ interface RunState {
     reportCards: boolean;
     canAskForCards: boolean;
     diary: boolean;
+    privateMessages: boolean;
     globalBoard: { id: string; name: string } | null;
     callsUsed: number;
     activeMs: number;
@@ -44,7 +47,9 @@ interface RunState {
   posts: Post[];
   codeRuns: Array<{ id: number; agent: string; path: string | null; language: string; failed: boolean; ms: number; at: number }>;
   activity: Array<{ id: number; at: number; agent: string | null; kind: string; summary: string }>;
-  handoffs: Array<{ id: number; proposerId: string; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ agentId?: string; name: string; verdict: string; issue?: string }>; createdAt: number }>;
+  handoffs: Array<{ id: number; proposerId: string; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ agentId?: string; name: string; verdict: string; issue?: string }>; extras: Extras; createdAt: number }>;
+  privateMessages: PrivateMessage[];
+  leadership: LeadershipView;
   files: Array<{ path: string; created: boolean; deleted: boolean; disk: string; changes: Array<{ id: number; agent_name: string; op: string; ts: number }> }>;
   usage: Array<{ connectionId: string; connectionName: string; usage: any; byModel: Array<{ model: string; requests: number; cost: number }> }>;
   connections: Array<{ id: string; name: string; kind: string; currency: string; cap: CapView }>;
@@ -90,6 +95,7 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
     ...(data.space ? [['workspace', 'Shared workspace', data.space.objects.length] as [string, string, number]] : []),
     ['files', 'Files', data.files.length],
     ['team', data.cards.length ? 'Team and report cards' : 'Team', data.agents.length],
+    ...(run.privateMessages ? [['private', 'Private messages', data.privateMessages.length] as [string, string, number]] : []),
     ...(run.diary ? [['diaries', 'Diaries', data.diary.length] as [string, string, number]] : []),
     ...(run.globalBoard ? [['global', 'Global board', data.globalPosts.filter((post) => !post.deleted).length] as [string, string, number]] : []),
     ['usage', 'Usage and log'],
@@ -119,12 +125,14 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
         <Board runId={run.id} live={!ended} posts={data.posts} agents={data.agents} files={data.files} handoffs={data.handoffs} onOpen={view} />
         <aside>
           <TeamStatus state={data} />
+          <LeaderPanel runId={run.id} leadership={data.leadership} live={!ended} />
           {ended ? null : <Directive run={run} />}
         </aside>
       </div>
       {shown === 'workspace' && data.space ? <SpacePanel space={data.space} agents={data.agents} live={!ended} onView={view} /> : null}
       {shown === 'files' ? <><FilesPanel state={data} open={openFile} onOpen={setOpenFile} /><MadePanel state={data} />{ended && data.files.length && run.place.clearedAt === null ? <Restore state={data} /> : null}<ProgramsPanel state={data} /><LooksPanel state={data} /></> : null}
       {shown === 'team' ? <Team state={data} onView={view} /> : null}
+      {shown === 'private' ? <PrivatePanel messages={data.privateMessages} /> : null}
       {shown === 'diaries' ? <DiaryPanel entries={data.diary} /> : null}
       {shown === 'global' && run.globalBoard ? <GlobalPostsPanel board={run.globalBoard} posts={data.globalPosts} /> : null}
       {shown === 'usage' ? <div className="halves"><UsagePanel state={data} /><ActivityPanel state={data} /></div> : null}
@@ -276,7 +284,10 @@ function Summary({ state, onOpenFile, onView }: { state: RunState; onOpenFile: (
       {handoff ? (
         <article className="sheet">
           <HandoffHead handoff={handoff} state={state} />
-          <div className="doc"><Markdown body={handoff.body} files={paths} onOpen={onView} /></div>
+          <StartButtons runId={run.id} handoffId={handoff.id} start={handoff.extras.start} cleared={run.place.clearedAt !== null} />
+          {handoff.extras.page && run.place.clearedAt === null
+            ? <><HandoffPage runId={run.id} handoffId={handoff.id} /><details className="doc in-words"><summary>The handoff in words</summary><HandoffText runId={run.id} handoff={handoff} files={paths} onOpen={onView} /></details></>
+            : <div className="doc"><HandoffText runId={run.id} handoff={handoff} files={paths} onOpen={onView} /></div>}
           {earlier.length ? (
             <footer>
               <details>
@@ -285,7 +296,7 @@ function Summary({ state, onOpenFile, onView }: { state: RunState; onOpenFile: (
                   <div key={entry.id} className="earlier">
                     <h3>By {entry.proposer}, {timeOfDay(entry.createdAt)}</h3>
                     {entry.reviews.filter((review) => review.verdict === 'object').map((review) => <div key={review.name}><h4>{review.name} objected</h4><Markdown body={review.issue ?? ''} files={paths} onOpen={onView} /></div>)}
-                    <details><summary className="muted">Read this version</summary><Markdown body={entry.body} files={paths} onOpen={onView} /></details>
+                    <details><summary className="muted">Read this version</summary><HandoffText runId={run.id} handoff={entry} files={paths} onOpen={onView} /></details>
                   </div>
                 ))}
               </details>
@@ -297,7 +308,7 @@ function Summary({ state, onOpenFile, onView }: { state: RunState; onOpenFile: (
         <div className="left-open">
           <h2>Left open</h2>
           {open.length ? <ul>{open.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>The team listed nothing.</p>}
-          {run.outcome === 'handoff' ? <p className="small muted">Approval means the reviewers read the files. {looked ? `Agents looked at or watched the pages in a browser ${looked === 1 ? 'once' : `${looked} times`}, but could not run anything else, so try it yourself.` : 'Nobody has tried it out yet.'}</p> : null}
+          {run.outcome === 'handoff' ? <p className="small muted">Approval means the reviewers read the files. {looked ? `Agents looked at or watched the pages in a browser ${looked === 1 ? 'once' : `${looked} times`}, but could not run anything else, so try it yourself.` : handoff?.extras.start.length || handoff?.extras.page ? 'The app checked that what you can start here opens, not that it does what it should.' : 'Nobody has tried it out yet.'}</p> : null}
         </div>
         <div>
           <h2>Files</h2>

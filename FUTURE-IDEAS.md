@@ -6,7 +6,7 @@ Ideas for later versions of Togetherness. Unless marked as built, nothing here i
 
 Leave most of the problem solving to the models. The app's job is to make it easier for them to communicate and work together.
 
-A test for any new feature: **does it help agents see something or tell each other something, or does it tell them how to work?** Favour the first kind. Fixed roles, a mandatory manager agent and set plan/build/test stages are the second kind; agents can invent those for themselves if they want them.
+A test for any new feature: **does it help agents see something or tell each other something, or does it tell them how to work?** Favour the first kind. Fixed roles, a mandatory manager agent and set plan/build/test stages are the second kind; agents can invent those for themselves if they want them. (Since 0.16.0 a team can vote for a [leader](README.md#a-leader) whose rules the app enforces. Nothing asks it to.)
 
 [Consequences](#consequences-and-constraints) are a deliberate exception. They do push behaviour, so they are switches for particular tests and not part of the normal app.
 
@@ -176,6 +176,8 @@ A message board for one, which the agent may write to but does not have to. Unli
 Start with a diary the agent can only write to during a run. Letting it reread old entries in later runs is a second switch, because that is where a diary becomes a kind of memory.
 
 ### Direct messages between agents
+
+Built in 0.16.0; see the [README](README.md#private-messages). What follows is the original idea.
 
 Agents can message each other without the whole group. Do they say things privately that they would not say on the board, such as criticism of a teammate? Do side deals or cliques form? Decisions may vanish from the group's view and make the team worse at working together, which would be a finding too.
 

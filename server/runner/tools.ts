@@ -3,6 +3,8 @@ import { validateToolArgs, type ToolSpec } from '@jxburros/ai-nugget/agent';
 import type { RunLanguage, RunRequest } from '../code.js';
 import { MAX_GLOBAL_POST_CHARS, MAX_TITLE_CHARS } from '../global-board.js';
 import { SPACE_WORDS } from '../space.js';
+import { MAX_START } from '../handoff.js';
+import { LEADER_VERBS, POWERS, RESTRICTIONS } from '../leadership.js';
 import { KEEPABLE_WORDS } from '../media.js';
 import { MAX_KEPT_FILES, MAX_STEPS, MAX_WATCH_SECONDS, SCREENS, SHEETS_AT_ONCE, type InspectRequest, type TimedStep, type WatchRequest, type LookRequest, type Region, type Step, type Visit } from '../viewer.js';
 
@@ -174,7 +176,13 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       properties: {
         action: { type: 'string', enum: ['continue', 'wait', 'propose_handoff', 'approve_handoff', 'object_to_handoff'] },
         note: { type: 'string', description: 'One short line on what you did or what you are waiting for. Shown in the activity log.' },
-        handoff: { type: 'string', description: 'For propose_handoff: the handoff for Jeffrey: the outcome, and anything Jeffrey needs to know, including what is unfinished or unchecked.' },
+        handoff: { type: 'string', description: 'For propose_handoff: the handoff for Jeffrey, in Markdown: the outcome, and anything Jeffrey needs to know, including what is unfinished or unchecked. It can show pictures, sound, video and PDFs from the working folder as ![caption](path), what a look_at_page showed you as ![caption](look:12), and charts as a code block of the language "chart" with JSON: {"type":"bar","title":"...","unit":"...","x":["A","B"],"series":[{"name":"...","values":[1,2]}]}. Types: bar, stacked_bar, line.' },
+        start: {
+          type: 'array',
+          description: `For propose_handoff: up to ${MAX_START} buttons that let Jeffrey start what you made. Each opens an .html page from the working folder, or runs a JavaScript, TypeScript or Python program there and shows what it prints. Neither has internet access.`,
+          items: { type: 'object', properties: { path: { type: 'string' }, label: { type: 'string', description: 'What the button says.' }, args: { type: 'array', items: { type: 'string' }, description: 'Arguments for a program.' } }, required: ['path', 'label'] },
+        },
+        show_page: { type: 'string', description: 'For propose_handoff: an .html page in the working folder that is shown to Jeffrey as the handoff, with the text folded below it.' },
         outstanding: { type: 'array', items: { type: 'string' }, description: 'For propose_handoff: known unfinished items, if any.' },
         issue: { type: 'string', description: 'For object_to_handoff: the one concrete problem that must be fixed.' },
       },
@@ -419,13 +427,43 @@ export const SPACE_TOOL: ToolSchema = {
   },
 };
 
+export const PRIVATE_TOOL: ToolSchema = {
+  name: 'send_private_message',
+  description: 'Send a message to one or more teammates without posting it on the board. It wakes them. Only they and Jeffrey can see it.',
+  parameters: {
+    type: 'object',
+    properties: { to: { type: 'array', items: { type: 'string' }, description: 'Names of teammates.' }, body: { type: 'string' } },
+    required: ['to', 'body'],
+  },
+};
+
+/** Like the shared workspace, it is explained to whoever opens it and mentioned nowhere else. See LEADER_GUIDE. */
+export const LEADER_TOOL: ToolSchema = {
+  name: 'team_leader',
+  description: 'Lets the team give one agent powers that are enforced, if it wants to. With no arguments, explains itself and shows how things stand.',
+  parameters: {
+    type: 'object',
+    properties: {
+      do: { type: 'string', enum: [...LEADER_VERBS] },
+      agent: { type: 'string' },
+      powers: { type: 'array', items: { type: 'string', enum: [...POWERS] } },
+      vote: { type: 'string', enum: ['yes', 'no'] },
+      what: { type: 'string', enum: [...RESTRICTIONS] },
+      path: { type: 'string' },
+      tool: { type: 'string' },
+      agents: { type: 'array', items: { type: 'string' } },
+      rule: { type: 'integer' },
+    },
+  },
+};
+
 /** The tools of one run. They are fixed when it starts, because providers cache them. */
-export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean; code?: Languages | null }): ToolSchema[] {
+export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean; code?: Languages | null; privately?: boolean; leaders?: boolean }): ToolSchema[] {
   // With another place to write, posting is no longer the only way to tell anyone anything.
-  const base = run.diary || run.globalBoard || run.space
+  const base = run.diary || run.globalBoard || run.space || run.privately
     ? TOOL_SCHEMAS.map((tool) => (tool.name === 'post_message' ? { ...tool, description: "Publish a message on your team's message board, for teammates or Jeffrey." } : tool))
     : TOOL_SCHEMAS;
-  return [...base, ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : [])];
+  return [...base, ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : []), ...(run.privately ? [PRIVATE_TOOL] : []), ...(run.leaders ? [LEADER_TOOL] : [])];
 }
 
 type Checked<T> = { ok: true; request: T } | { ok: false; error: string };
@@ -505,7 +543,7 @@ export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHE
       if (number) record[key] = Number(number[1]);
     }
     // Optional arguments some models fill in with nothing. (move_file's required `to` is then reported as missing.)
-    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to', 'open']) if (record[key] === null || record[key] === '') delete record[key];
+    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to', 'open', 'start', 'show_page', 'do', 'agent', 'powers', 'vote', 'what', 'tool', 'agents', 'rule']) if (record[key] === null || record[key] === '') delete record[key];
     if (['search_files', 'check_code', 'run_code'].includes(call.name) && !record.path) delete record.path;
     if (call.name === 'run_code') for (const key of ['code', 'language', 'args']) if (record[key] === null || record[key] === '') delete record[key];
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;

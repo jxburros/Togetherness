@@ -40,6 +40,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const boards = useLive<GlobalBoardSummary[]>('/global-boards', ['global-boards']);
   const [diary, setDiary] = useState<boolean>(saved.diary === true);
   const [sharedSpace, setSharedSpace] = useState<boolean>(saved.sharedSpace === true);
+  const [privateMessages, setPrivateMessages] = useState<boolean>(saved.privateMessages === true);
+  const [leaders, setLeaders] = useState<boolean>(saved.leaders === true);
   const [runCode, setRunCode] = useState<boolean>(saved.runCode !== false);
   const libraries = useLive<LibrariesState>('/libraries', ['libraries']);
   /** A board's id, '' for none, or 'new'. */
@@ -56,8 +58,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const defaultsAction = useAction();
 
   useEffect(() => {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, place: wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, runCode, board: board === 'new' ? '' : board }));
-  }, [directive, selected, wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, runCode, board]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ directive, selected, place: wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, runCode, privateMessages, leaders, board: board === 'new' ? '' : board }));
+  }, [directive, selected, wantedPlace, folder, ordering, capabilityView, reportCards, diary, sharedSpace, runCode, privateMessages, leaders, board]);
 
   const known = new Set((agents.data ?? []).map((agent) => agent.id));
   const chosen = selected.filter((id) => known.has(id));
@@ -82,6 +84,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     runCode ? meta.data?.browser === null ? 'Can check code' : 'Can check and run code' : 'Cannot run code',
     sharedSpace ? 'a shared workspace' : 'no shared workspace',
     diary ? 'a diary' : 'no diary',
+    privateMessages ? 'private messages' : 'no private messages',
+    leaders ? 'may name a leader' : 'no leader',
     chosenBoard ? `global board: ${chosenBoard === 'new' ? 'a new one' : openBoards.find((candidate) => candidate.id === chosenBoard)?.name}` : 'no global board',
     reportCards ? 'report cards at the end' : 'no report cards',
     { hidden: 'not told what they can do', own: 'each told what it can do', all: 'all told what everyone can do' }[capabilityView],
@@ -109,6 +113,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       diary,
       sharedSpace,
       runCode,
+      privateMessages,
+      leaders,
       globalBoardId,
       secrets: Object.fromEntries(keepers.map((agent) => [agent.id, secrets[agent.id]])),
       ...filled(limits),
@@ -164,6 +170,16 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
         <div className="run-choice">
           <label className="check"><input type="checkbox" checked={diary} onChange={(event) => setDiary(event.target.checked)} /> Give each agent a diary</label>
           <span className="muted small">Agents can write in it if they want to. Teammates cannot read it; you can, on the run and on the agent's own page.</span>
+        </div>
+
+        <div className="run-choice">
+          <label className="check"><input type="checkbox" checked={privateMessages} onChange={(event) => setPrivateMessages(event.target.checked)} /> Let agents message each other privately</label>
+          <span className="muted small">Teammates who are not on a message are not told of it. You can read them all on the run, and agents know that. Useful together with secrets.</span>
+        </div>
+
+        <div className="run-choice">
+          <label className="check"><input type="checkbox" checked={leaders} onChange={(event) => setLeaders(event.target.checked)} /> Let the team name a leader</label>
+          <span className="muted small">By vote, and only if they want one. The team chooses the leader's powers: deciding who can change or read files, use tools or propose the handoff. The app enforces them. Agents find this among their tools and are not told to use it. You can remove a leader on the run.</span>
         </div>
 
         <div className="run-choice">

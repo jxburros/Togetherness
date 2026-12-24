@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { api, timeOfDay, useAction } from './api';
 import { AgentIcon, type Look } from './Blocks';
+import { HandoffText } from './Handoff';
 import { Markdown, refLabel, type FileRef } from './Markdown';
 
 export interface Post {
@@ -99,7 +100,7 @@ function PostCard({ post, parent, indented, agents, handoffs, live, runId, fileL
         {parent ? <button className="quote-link small" onClick={() => jump(parent.id)}>Replying to {nameOf(parent)} #{parent.id}: {plain(parent.body)}</button> : null}
         <div className={long && !open ? 'clipped' : ''}><Markdown body={post.body} files={fileList} onOpen={onOpen} /></div>
         {long ? <button className="btn link small flush" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show the whole post'}</button> : null}
-        {handoff ? <details className="small"><summary>Read handoff #{handoff.id}</summary><div className="panel"><Markdown body={handoff.body} files={fileList} onOpen={onOpen} /></div></details> : null}
+        {handoff ? <details className="small"><summary>Read handoff #{handoff.id}</summary><div className="panel"><HandoffText runId={runId} handoff={handoff} files={fileList} onOpen={onOpen} /></div></details> : null}
         {post.files.length ? (
           <div className="row wrap refs">
             {post.files.map((ref) => <button key={refLabel(ref)} className="btn chipbtn file" onClick={() => onOpen(ref)}>{refLabel(ref)}</button>)}

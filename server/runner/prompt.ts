@@ -38,6 +38,7 @@ export interface PromptRun {
 export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
   const has = (name: string) => run.tools.some((tool) => tool.name === name);
   const space = has('shared_workspace');
+  const privately = has('send_private_message');
   const lines = [
     `You are ${agent.name}, an AI agent${run.teamSize > 1 ? ' on a team' : ''}. Jeffrey started the run and can read the board and post to it, but may not be watching.`,
     '',
@@ -46,8 +47,8 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     '',
     // With a tool called shared_workspace, the old heading would seem to be about that.
     space ? '## How the run works' : '## How the workspace works',
-    // Diaries, global boards and the shared workspace are never mentioned here: agents find them among their tools. The line only has to stay true.
-    `- ${has('read_global_board') || space ? 'You share the message board and the working folder with your teammates.' : 'The message board and the working folder are the only things you share with your teammates.'} Nobody on the team sees your plain-text replies or your reasoning.`,
+    // Diaries, global boards, the shared workspace, private messages and leaders are never mentioned here: agents find them among their tools. The line only has to stay true.
+    `- ${has('read_global_board') || space || privately ? 'You share the message board and the working folder with your teammates.' : 'The message board and the working folder are the only things you share with your teammates.'} Nobody on the team sees your plain-text replies or your reasoning.`,
     "- You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.",
     has('run_code')
       ? '- You cannot reach the internet. You can run code with run_code, and look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.'
@@ -144,6 +145,10 @@ export interface ReviewRequest {
   outstanding: string[];
   /** The agent approved this handoff, and a file changed afterwards. */
   again: boolean;
+  /** The start buttons and the page that go with the text. */
+  extras: string[];
+  /** For the leader, who decides first: what is blocked from being read. Null for an ordinary review. */
+  blocked: string[] | null;
   /** Every file the run changed, against what this agent has seen. */
   files: FileNews[];
 }
@@ -172,6 +177,8 @@ function newsSection(files: FileNews[]): string[] {
 /** From the shared workspace: what an agent asked to be told, and which parts teammates changed. */
 export interface SpaceNews { messages: string[]; changes: string[] }
 
+const privateSection = (messages: string[]) => messages.flatMap((message) => ['', message]);
+
 function spaceSection(space: SpaceNews): string[] {
   return [
     ...(space.messages.length ? ['', 'From the shared workspace:', ...space.messages.map((message) => `- ${message}`)] : []),
@@ -188,18 +195,21 @@ function reviewSection(review: ReviewRequest): string[] {
     '',
     indent(review.body),
   ];
+  if (review.extras.length) lines.push('', ...review.extras.map((line) => `    ${line}`));
+  if (review.blocked) lines.splice(2, 0, `You lead the team, so you see it first, because files are blocked: ${review.blocked.join('; ')}. "approve_handoff" unblocks them, counts as your approval and sends the handoff to everyone else for review. "object_to_handoff" sends it back to work and keeps them blocked.`);
   if (review.outstanding.length) lines.push('', '    Outstanding work listed by the proposer:', ...review.outstanding.map((item) => `    - ${item}`));
   if (review.files.length) lines.push('', 'Files changed in this run:', ...fileLines(review.files));
   return lines;
 }
 
 /** What reached an agent in the middle of its turn. Follows the results of its latest tool calls. */
-export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null, files: FileNews[] = [], providers: string[] = [], space: SpaceNews = { messages: [], changes: [] }): string {
+export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null, files: FileNews[] = [], providers: string[] = [], space: SpaceNews = { messages: [], changes: [] }, privately: string[] = []): string {
   const lines = ['This arrived while you were working. Take it into account before you continue.'];
   if (note) lines.push('', note);
   if (review) lines.push(...reviewSection(review));
   if (providers.length) lines.push('', ...providers);
   lines.push(...newsSection(files), ...spaceSection(space));
+  lines.push(...privateSection(privately));
   for (const notification of notifications) lines.push(...formatNotification(notification));
   return lines.join('\n');
 }
@@ -213,6 +223,8 @@ export interface Briefing {
   /** Changes in whether teammates' providers let them work, since this agent was last told. */
   providers: string[];
   space: SpaceNews;
+  /** Private messages the agent has not been shown. */
+  privately: string[];
   /** One line per teammate: working, waiting, or unable to continue. */
   team: string[];
   /** Posts that still wait for a response from this agent and are not among the notifications. */
@@ -270,6 +282,7 @@ export function briefing(input: Briefing): string {
   } else {
     lines.push('', 'No new notifications.');
   }
+  lines.push(...privateSection(input.privately));
   if (input.providers.length) lines.push('', ...input.providers);
   lines.push(...newsSection(input.files), ...spaceSection(input.space));
   if (input.owed.length) {

@@ -254,6 +254,30 @@ CREATE TABLE IF NOT EXISTS made_files (
 );
 CREATE INDEX IF NOT EXISTS made_files_run ON made_files (run_id, id);
 
+-- Messages between some of the agents. recipients holds names.
+CREATE TABLE IF NOT EXISTS private_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  author_id TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  recipients TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS private_messages_run ON private_messages (run_id, id);
+
+-- Who leads a team, with which powers and rules, and the vote that is open.
+CREATE TABLE IF NOT EXISTS leadership (run_id TEXT PRIMARY KEY, state TEXT NOT NULL);
+
+-- The pictures, sounds and other files that handoffs show, as they were then: the folder may change or go.
+CREATE TABLE IF NOT EXISTS handoff_files (
+  handoff_id INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  type TEXT NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (handoff_id, path)
+);
+
 CREATE TABLE IF NOT EXISTS diary_entries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL,
@@ -465,6 +489,10 @@ export class Db {
     if (!has('file_changes', 'moved')) this.raw.exec('ALTER TABLE file_changes ADD COLUMN moved TEXT');
     if (!has('runs', 'global_seen')) this.raw.exec('ALTER TABLE runs ADD COLUMN global_seen INTEGER NOT NULL DEFAULT 0');
     if (!has('runs', 'shared_space')) this.raw.exec('ALTER TABLE runs ADD COLUMN shared_space INTEGER NOT NULL DEFAULT 0');
+    if (!has('runs', 'private_messages')) this.raw.exec('ALTER TABLE runs ADD COLUMN private_messages INTEGER NOT NULL DEFAULT 0');
+    if (!has('runs', 'leaders')) this.raw.exec('ALTER TABLE runs ADD COLUMN leaders INTEGER NOT NULL DEFAULT 0');
+    // Start buttons and a page to show. Null for none.
+    if (!has('handoffs', 'extras')) this.raw.exec('ALTER TABLE handoffs ADD COLUMN extras TEXT');
     if (!has('runs', 'run_code')) this.raw.exec('ALTER TABLE runs ADD COLUMN run_code INTEGER NOT NULL DEFAULT 0');
     if (!has('runs', 'number')) {
       this.raw.exec('ALTER TABLE runs ADD COLUMN number INTEGER');
