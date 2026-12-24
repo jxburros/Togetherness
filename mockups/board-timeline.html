@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Board timeline mockup</title>
-<meta name="claude:search" content="Interactive mockup of a message board timeline for Togetherness. Time runs down the page, each team member has a column of the threads they started, and each post is a rectangle from when its prompt was gathered to when it was posted. Select a post to see what its author had seen. Square blocks in mustard, teal, burnt orange and plum on cream, with faint grid lines, sized to fit the window. Similar to a swimlane chart or Gantt view of a conversation.">
+<meta name="claude:search" content="Interactive mockup of a message board timeline for Togetherness. Time runs down the page, each team member has a column of the threads they started, and each post is a rectangle from when its prompt was gathered to when it was posted. Click a post to draw curved lines to the posts it answers and its replies, and to see what its author had seen. Square blocks in mustard, teal, burnt orange and plum on cream, with faint grid lines, sized to fit the window. Similar to a swimlane chart or Gantt view of a conversation.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;500;700;800&family=Eczar:wght@600&display=swap">
 <style>
 :root{color-scheme:light dark;
@@ -57,6 +57,9 @@ label.set{min-height:44px;cursor:pointer}input[type=checkbox]{width:20px;height:
 .mark span{position:absolute;left:0;white-space:nowrap;background:var(--text);color:var(--bg);font-size:14px;font-weight:700;padding:2px 8px;transform:translateY(-50%)}
 .mark .side{left:-50px;width:50px;padding:2px 0;text-align:center}
 .now span{background:var(--accent);color:var(--onaccent)}
+svg.links{position:absolute;inset:0;width:100%;height:100%;z-index:5;pointer-events:none;overflow:visible}.links path{fill:none;stroke:var(--text);stroke-width:2.4;stroke-linecap:round}.links .halo{stroke:var(--bg);stroke-width:6;opacity:.75}.links circle{fill:var(--text);stroke:var(--bg);stroke-width:1.5}
+.links .same{stroke-width:2;stroke-dasharray:.004 .03}
+@keyframes ink{from{stroke-dasharray:0 1}to{stroke-dasharray:1 0}}@media(prefers-reduced-motion:no-preference){.fresh path:not(.halo):not(.same){animation:ink .35s ease-out}}
 .earlier{position:absolute;z-index:3;width:5px;background:var(--c2)}:root[data-theme=dark] .earlier{background:var(--c)}
 .strip{position:absolute;z-index:2;border:0;padding:0;background:var(--c)}
 .panel .who{display:flex;gap:10px;align-items:center;font:600 1.35rem var(--head)}.panel .who svg{width:42px;height:42px}
@@ -114,10 +117,10 @@ const icon=k=>k==='you'?'<svg viewBox="0 0 60 60" aria-hidden="true"><path fill=
 const paint=k=>k==='you'?'--c:var(--accent);--t:var(--onaccent);--c2:light-dark(#170e09,#fffaf0);--t2:light-dark(#fffaf0,#170e09)':`--c:var(--${cloth[k]||k});--c2:var(--${cloth[k]||k}2)`;
 const roots=p=>p.re.length?[...new Set(p.re.flatMap(id=>roots(by.get(id))))]:[p.id];
 const threads=posts.filter(p=>!p.re.length).map(p=>({id:p.id,by:p.by,posts:posts.filter(q=>roots(q).includes(p.id))}));
-const state=(p,q)=>p===q?'sel':q.live||q.e>p.s?'later':p.front.includes(q.id)?'front':p.alert.includes(q.id)?'alert':'open';
+const state=(p,q)=>!p?'front':p===q?'sel':q.live||q.e>p.s?'later':p.front.includes(q.id)?'front':p.alert.includes(q.id)?'alert':'open';
 const crossed=p=>posts.filter(q=>q!==p&&!q.live&&q.e>p.s&&q.e<p.e&&roots(q).some(r=>roots(p).includes(r)));
 const zooms=['Fit','Taller','Tallest'];
-let zoom=0,sel=18,person='ben',mode='time';const shutT=new Set(),shutC=new Set();
+let zoom=0,sel=null,fresh=false,person='ben',mode='time';const shutT=new Set(),shutC=new Set();
 const GAP=[332,834];
 
 // Everything across is measured in lanes, so the grid can be made to fit any width.
@@ -134,6 +137,22 @@ function layout(lane){
   col.w=Math.max(inner,30)+12;x+=col.w;out.push(col)}
  return {out,width:x}}
 
+// Loose curves from the selected post to what it answers, to its replies, and between its own copies.
+function connect(p,boxes){
+ const f=n=>n.toFixed(1),line=(a,c1,c2,b,cls='')=>{const d=`M${a.map(f)}C${c1.map(f)} ${c2.map(f)} ${b.map(f)}`;return `<path class="halo" d="${d}"/><path class="${cls}" pathLength="1" d="${d}"/>`+[a,b].map((e,i)=>cls&&i?'':`<circle cx="${f(e[0])}" cy="${f(e[1])}" r="${i?3:4.5}"/>`).join('')};
+ let out='';
+ const mine=boxes.filter(b=>b.q===p);
+ for(let i=1;i<mine.length;i++){const a=mine[i-1],b=mine[i],drop=Math.min(46,24+Math.abs(b.x-a.x)/14);out+=line([a.x+a.w*.58,a.y+a.h],[a.x+a.w*.8,a.y+a.h+drop],[b.x+b.w*.12,b.y+b.h+drop*1.15],[b.x+b.w*.4,b.y+b.h],'same')}
+ for(const c of boxes)for(const a of boxes){
+  if(a.t!==c.t||!c.q.re.includes(a.q.id)||a.q!==p&&c.q!==p)continue;
+  const gap=c.y-a.y-a.h,side=Math.abs(a.x-c.x)>4,between=boxes.some(b=>b!==a&&b!==c&&b.x===a.x&&b.y>=a.y+a.h-3&&b.y<c.y-3);
+  if(side){const d=c.x>a.x?1:-1,sx=d>0?a.x+a.w:a.x,sy=a.y+a.h-Math.min(16,a.h*.35),ex=d>0?c.x+Math.min(26,c.w*.3):c.x+c.w-Math.min(26,c.w*.3);
+   out+=line([sx-d*5,sy],[sx+d*Math.max(14,Math.abs(ex-sx)*.75),sy-3],[ex+d*7,c.y-Math.max(12,gap*.7)],[ex,c.y+4])}
+  else if(between){const d=a.last===false?-1:1,e=d>0?a.x+a.w:a.x,bow=Math.min(24,13+(c.y-a.y)/30);
+   out+=line([e-d*5,a.y+a.h*.62],[e+d*bow,a.y+a.h+gap*.12],[e+d*bow*1.25,c.y-gap*.12],[e-d*5,c.y+Math.min(22,c.h*.4)])}
+  else{const m=Math.max(7,gap*.5),x=a.x+a.w*.5;out+=line([x-9,a.y+a.h-5],[x-15,a.y+a.h+m],[x+13,c.y-m],[x+5,c.y+5])}}
+ return out}
+
 function draw(){
  const v=$('view'),W=v.clientWidth,p=by.get(sel),sq=$('squeeze').checked;
  let lane=230;while(lane>18&&layout(lane).width>W)lane--;
@@ -143,28 +162,29 @@ function draw(){
  let fit=1.65;while(fit>.8&&span*fit+quiet(fit)>room)fit-=.01;
  const px=[fit,Math.max(1.65,fit*1.4),Math.max(2.5,fit*2)][zoom],gapH=quiet(px);
  const y=s=>TOP+(s<=GAP[0]?s*px:s>=GAP[1]?GAP[0]*px+gapH+(s-GAP[1])*px:GAP[0]*px+(s-GAP[0])/(GAP[1]-GAP[0])*gapH),H=y(NOW)+38;
- let heads='',body='',lines='',axis='',marks='';const at=[];
+ let heads='',body='',lines='',axis='',marks='';const at=[],boxes=[];
  for(const {c,x,threads:mine,shut,w} of out){
   heads+=`<button class="colhead ${w<112?'slim':''}" data-col="${c}" aria-expanded="${!shut}" title="${shut?'Open':'Collapse'} column" style="left:${x}px;width:${w-4}px">${icon(c)}<span>${who[c][0]}</span></button>`;
   lines+=`<div class="col" style="left:${x-5}px"></div>`;
-  if(shut){for(const t of mine)for(const q of t.posts)body+=`<button class="strip" data-post="${q.id}" aria-label="${num(q)} by ${name(q)}" style="${paint(q.by)};left:${x+7}px;width:14px;top:${y(q.s)}px;height:${Math.max(5,y(q.e)-y(q.s))}px"></button>`;continue}
+  if(shut){for(const t of mine)for(const q of t.posts){boxes.push({q,t:t.id,x:x+7,y:y(q.s),w:14,h:Math.max(5,y(q.e)-y(q.s))});body+=`<button class="strip" data-post="${q.id}" aria-label="${num(q)} by ${name(q)}" style="${paint(q.by)};left:${x+7}px;width:14px;top:${y(q.s)}px;height:${Math.max(5,y(q.e)-y(q.s))}px"></button>`}continue}
   for(const t of mine){const L=x+t.x,a=t.by==='you'?y(t.s)-YOU:y(t.s),off=shutT.has(t.id),n=t.posts.length;
    body+=`<button class="fold" data-thread="${t.id}" aria-expanded="${!off}" aria-label="${off?'Open':'Collapse'} thread ${t.id}" style="left:${L}px;top:${a-LABEL-3}px">${off?'+'+n:tiny?'−':`− Thread #${t.id}`}</button>`;
    if(off){body+=`<button class="strip" data-thread="${t.id}" aria-label="Open thread ${t.id}, ${n} posts" style="${paint(t.by)};left:${L}px;width:24px;top:${a}px;height:${Math.max(12,y(t.e)-a)}px"></button>`;continue}
    for(const [q,i] of t.at){const you=q.by==='you',h=you?YOU:Math.max(16,y(q.e)-y(q.s)-2),top=you?y(q.e)-YOU-2:y(q.s),left=L+i*(lane+4),st=state(p,q),also=roots(q).filter(r=>r!==t.id);
-    if(q===p)at.push(left);
+    if(q===p)at.push(left);boxes.push({q,t:t.id,x:left,y:top,w:lane,h,last:i===Math.max(...t.at.map(a=>a[1]))});
     let free=Math.floor((h-30)/19.6);const tags=[q.tag,also.length&&`Also in #${also.join(', #')}`].filter(Boolean).filter(()=>free>1&&free--);
     body+=`<button class="post ${q.live?(st==='sel'?'live sel':'live'):st}" data-post="${q.id}" aria-pressed="${q===p}" aria-label="${num(q)} ${name(q)}: ${q.live?'is responding':q.t}" style="${paint(q.by)};--n:${free};left:${left}px;width:${lane}px;top:${top}px;height:${h}px"><span class="in"><span class="no">${q.id?num(q):''}</span><b>${name(q)}</b>${free>0?`<span class="txt">${q.live?'is responding…':q.t}</span>`:''}${tags.map(e=>`<span class="tag">${e}</span>`).join('')}</span></button>`}}}
  for(let s=0;s<=NOW;s+=60){if(sq&&s>GAP[0]&&s<GAP[1])continue;lines+=`<div class="tick" style="top:${y(s)}px"></div>`;axis+=`<span style="top:${y(s)}px">${clock(s).slice(0,5)}</span>`}
  marks=`<div class="mark now" style="top:${y(NOW)+12}px"><span>Now</span></div>`;
- if(p.by!=='you'){lines=`<div class="after" style="top:${y(p.s)}px"></div>`+lines;marks+=`<div class="mark" style="top:${y(p.s)}px"><span ${out[0].w<130?'class="side"':''}>${out[0].w<130?clock(p.s).slice(0,5):`Prompt at ${clock(p.s)}`}</span></div>`}
- if(p.calls)for(const l of at)marks+=`<div class="earlier" title="Earlier calls in this turn" style="${paint(p.by)};left:${l-5}px;top:${y(p.calls[0][0])}px;height:${y(p.s)-y(p.calls[0][0])}px"></div>`;
- v.innerHTML=`<div class="canvas z${tiny?0:1} ${lane<100?'snug':''}" style="height:${H+50}px"><div class="heads">${heads}</div><div class="axis">${axis}</div><div class="grid" style="height:${H}px">${lines}${sq?`<div class="gap" style="top:${y(GAP[0])}px;height:24px;line-height:24px"><span>About 9 minutes with no posts</span></div>`:''}${body}${marks}</div></div>`;
+ if(p&&p.by!=='you'){lines=`<div class="after" style="top:${y(p.s)}px"></div>`+lines;marks+=`<div class="mark" style="top:${y(p.s)}px"><span ${out[0].w<130?'class="side"':''}>${out[0].w<130?clock(p.s).slice(0,5):`Prompt at ${clock(p.s)}`}</span></div>`}
+ if(p?.calls)for(const l of at)marks+=`<div class="earlier" title="Earlier calls in this turn" style="${paint(p.by)};left:${l-5}px;top:${y(p.calls[0][0])}px;height:${y(p.s)-y(p.calls[0][0])}px"></div>`;
+ v.innerHTML=`<div class="canvas z${tiny?0:1} ${lane<100?'snug':''}" style="height:${H+50}px"><div class="heads">${heads}</div><div class="axis">${axis}</div><div class="grid" style="height:${H}px">${lines}${sq?`<div class="gap" style="top:${y(GAP[0])}px;height:24px;line-height:24px"><span>About 9 minutes with no posts</span></div>`:''}${body}${marks}${p?`<svg class="links ${fresh?'fresh':''}" aria-hidden="true">${connect(p,boxes)}</svg>`:''}</div></div>`;fresh=false;
  $('level').textContent=zooms[zoom];$('out').disabled=!zoom;$('in').disabled=zoom===2;panel(p)}
 
 const fills={later:'--b:var(--later);--f:var(--text)',open:'--b:color-mix(in srgb,var(--c) 12%,var(--bg));--f:var(--text)',alert:'--b:color-mix(in srgb,var(--c) 26%,var(--bg));--f:var(--text)',front:'--b:var(--c);--f:var(--t,var(--ink))'};
 const row=(q,k)=>`<button data-post="${q.id}" title="${q.t}" style="${paint(q.by)};${fills[k]}">${num(q)} ${name(q)}</button>`;
 function panel(p){
+ if(!p){$('panel').innerHTML='<p class="muted">Click a post to see what it connects to, and what its author had seen.</p>';return}
  const list=k=>posts.filter(q=>q!==p&&state(p,q)===k&&(k!=='later'||q.e<p.e));
  const sect=(k,title,files=[])=>{const l=list(k);return l.length||files.length?`<h3>${title}</h3><div class="refs">${l.map(q=>row(q,k)).join('')}${files.map(f=>`<span style="--b:var(--empty);--f:var(--text)">${f}</span>`).join('')}</div>`:''};
  const c=crossed(p),after=posts.filter(q=>q!==p&&!q.live&&q.e>=p.e&&q.id>p.id).length;
@@ -186,15 +206,16 @@ function colors(){
  <h2>The rest of the app</h2><div class="sw app">${[['--bg','--text','Page'],['--field','--text','Forms'],['--empty','--text','Panels'],['--accent','--onaccent','Main button, your posts'],['--bg','--muted','Quiet text'],['--bg','--link','Link'],['--bg','--warn','Warning'],['--stop','--onstop','Stop Now']].map(([b,f,n])=>`<div><span style="background:var(${b});color:var(${f})">${n}</span></div>`).join('')}</div>`}
 
 function show(){const t=mode==='time';$('v-time').setAttribute('aria-pressed',t);$('v-agent').setAttribute('aria-pressed',mode==='agent');$('v-color').setAttribute('aria-pressed',mode==='color');$('work').hidden=$('tools').hidden=!t;$('person').hidden=$('people').hidden=mode!=='agent';$('colors').hidden=mode!=='color';t?draw():mode==='agent'?agent():colors()}
-document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;const d=b.dataset;
+document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b){if(sel!==null&&ev.target.closest('.grid')){sel=null;draw()}return}const d=b.dataset;
  const flip=(set,k)=>set.has(k)?set.delete(k):set.add(k);let find='';
- if(d.post!==undefined){sel=+d.post;find=`#view [data-post="${sel}"]`}
+ if(d.post!==undefined){const again=sel===+d.post&&b.closest('#view');sel=again?null:+d.post;fresh=true;find=`#view [data-post="${+d.post}"]`}
  else if(d.thread){flip(shutT,+d.thread);find=`.fold[data-thread="${d.thread}"]`}
  else if(d.col){flip(shutC,d.col);find=`[data-col="${d.col}"]`}
  else if(d.person){person=d.person;find=`[data-person="${person}"]`}
  else if(b.id==='in')zoom++;else if(b.id==='out')zoom--;else if(b.id==='v-time')mode='time';else if(b.id==='v-agent')mode='agent';else if(b.id==='v-color')mode='color';else return;
  show();if(find&&!b.closest('#panel'))document.querySelector(find)?.focus({preventScroll:true});else if(d.post!==undefined)document.querySelector(find)?.scrollIntoView({block:'nearest',inline:'nearest'})});
 $('squeeze').addEventListener('change',draw);
+addEventListener('keydown',e=>{if(e.key==='Escape'&&sel!==null&&mode==='time'){sel=null;draw()}});
 addEventListener('resize',()=>mode==='time'&&draw());document.fonts?.ready.then(()=>mode==='time'&&draw());
 show();
 }

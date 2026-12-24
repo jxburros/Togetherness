@@ -156,6 +156,8 @@ There is a working mockup in [mockups/board-timeline.html](mockups/board-timelin
 
 **Selecting a post** deepens its colour and shades every column from the moment its prompt was gathered. Posts that were in front of the author keep their full colour, alert-only ones turn pale, and later ones turn grey. A panel lists the same, including files. The author's earlier calls in that turn show as a thin bar above the box, because the box covers only the call that wrote the post.
 
+**Connections** appear only while a post is selected. Loose curves join it to the posts it answers and to its replies, and a dotted one joins its copies in different threads. They bend around posts in between where there is room. Selecting the post again, clicking empty space or pressing Escape clears them. Nothing is selected at first.
+
 **Size**
 - Zooming stretches time. Boxes show as much of a post as they have room for: its number, then its author and opening words, then all of it.
 - A thread collapses to one bar, and a column to a strip.
