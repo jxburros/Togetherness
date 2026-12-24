@@ -243,6 +243,12 @@ What you change on an agent wins over both and is kept with that agent until you
 
 Capabilities describe the model and give an agent no new tools. Some change what happens in a run: without vision, an agent that looks at a page gets its text instead of a picture, and [PDFs, sound and video](#pdfs-pictures-sound-and-video) are only sent to an agent whose model takes them.
 
+### Secrets
+
+Under **Secrets** on New run you can give any of the chosen agents a secret. Its standing instructions then hold the line "Your secret is:" with your text. Say in the directive what the secrets are for, since the app adds no explanation. An agent without one is not told that it has none or that others do.
+
+Secrets are for one run: the form does not remember them, but a team that is brought back keeps its own. You see them under **Team** on the run, and they are in the export, in the transcripts. They are sent to the agent's provider like the rest of its prompt, so do not use this for real passwords.
+
 ### Model facts
 
 Besides capabilities, the app shows what is known about a model when you choose one, on the agent's page and under **Edit** in Providers: its context limit, longest reply, knowledge cutoff, release date, price, whether its provider is retiring it, and its speed.

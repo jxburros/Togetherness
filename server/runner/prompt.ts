@@ -7,6 +7,8 @@ import type { FileNews } from './awareness.js';
 export interface PromptAgent {
   name: string;
   instructions: string;
+  /** What the user gave this agent alone for this run. The directive says what it is for. */
+  secret?: string | null;
   capabilities: Capabilities;
   facts: ToldFacts;
   /** Conversation length in characters past which old tool results are removed. 0: at every turn. */
@@ -57,6 +59,7 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     '- If every agent is waiting and nothing is pending, the run ends. If a post that asks Jeffrey something (Jeffrey in mentions, with ask) is still unanswered then, the run pauses for the answer instead.',
   ];
   if (run.capabilityView !== 'hidden') lines.push(...capabilityLines(agent, run));
+  if (agent.secret) lines.push('', '## Your secret', `Your secret is: ${agent.secret}`);
   if (agent.instructions.trim()) {
     lines.push('', '## Your instructions', agent.instructions.trim());
   }

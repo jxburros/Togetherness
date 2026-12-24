@@ -41,6 +41,8 @@ export interface AgentSeed {
   connectionName: string;
   model: string;
   instructions: string;
+  /** Known only to this agent and the user. */
+  secret: string | null;
   /** What its model can do, with the user's corrections, as it was when the run started. */
   capabilities: Capabilities;
   /** Its model's limits and knowledge cutoff, as they were then. */

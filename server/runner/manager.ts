@@ -73,6 +73,7 @@ interface RunAgentRow {
   connection_name: string;
   model: string;
   instructions: string;
+  secret: string | null;
   /** Null on runs made before agents had a look. */
   look: number | null;
   picture: string | null;
@@ -98,6 +99,24 @@ interface HandoffRow {
 }
 
 /** Owns the runs in progress and answers questions about any run, live or finished. */
+const MAX_SECRET_CHARS = 2000;
+
+/** Agent id to secret, for those that get one. */
+function secretsFor(input: unknown, ids: string[]): Map<string, string> {
+  if (input === undefined || input === null) return new Map();
+  if (typeof input !== 'object' || Array.isArray(input)) throw new InputError('Secrets must be given per agent.');
+  const secrets = new Map<string, string>();
+  for (const [id, value] of Object.entries(input)) {
+    if (typeof value !== 'string') throw new InputError('A secret must be text.');
+    const secret = value.trim();
+    if (!secret) continue;
+    if (!ids.includes(id)) throw new InputError('A secret was given to an agent that is not on this run.');
+    if (secret.length > MAX_SECRET_CHARS) throw new InputError(`A secret can be up to ${MAX_SECRET_CHARS.toLocaleString('en-US')} characters.`);
+    secrets.set(id, secret);
+  }
+  return secrets;
+}
+
 export class RunManager {
   private active = new Map<string, RunController>();
   private gate = new ProviderGate();
@@ -178,7 +197,7 @@ export class RunManager {
     return run;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; globalBoardId?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; globalBoardId?: unknown; secrets?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
@@ -195,6 +214,7 @@ export class RunManager {
     const globalBoardId = boardForRun(this.db, input.globalBoardId);
     const globalSeen = newestGlobalPost(this.db);
 
+    const secrets = secretsFor(input.secrets, ids);
     const seeds: Array<AgentSeed & { look: number; picture: string | null }> = [];
     for (const [position, id] of ids.entries()) {
       const agent = this.db.get<{ id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null }>(
@@ -204,7 +224,7 @@ export class RunManager {
       const problem = this.problemWith(agent.name, agent.connection_id, agent.model);
       if (problem) throw new InputError(problem);
       const conn = this.providers.row(agent.connection_id)!;
-      seeds.push({ id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, look: agent.look, picture: agent.picture, capabilities: { ...this.providers.capabilitiesOf(conn.id, agent.model), ...storedCapabilities(agent.capabilities) }, facts: this.providers.factsFor(conn.id, agent.model) });
+      seeds.push({ id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, secret: secrets.get(agent.id) ?? null, look: agent.look, picture: agent.picture, capabilities: { ...this.providers.capabilitiesOf(conn.id, agent.model), ...storedCapabilities(agent.capabilities) }, facts: this.providers.factsFor(conn.id, agent.model) });
     }
     const names = seeds.map((seed) => seed.name.toLowerCase());
     if (new Set(names).size !== names.length) throw new InputError('Agents on one run need different names, because they address each other by name.');
@@ -233,8 +253,8 @@ export class RunManager {
       );
       for (const seed of seeds) {
         this.db.run(
-          'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions, look, picture, capabilities, facts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-          id, seed.id, seed.position, seed.name, seed.connectionId, seed.connectionName, seed.model, seed.instructions, seed.look, seed.picture, JSON.stringify(seed.capabilities), JSON.stringify(seed.facts),
+          'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions, look, picture, capabilities, facts, secret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          id, seed.id, seed.position, seed.name, seed.connectionId, seed.connectionName, seed.model, seed.instructions, seed.look, seed.picture, JSON.stringify(seed.capabilities), JSON.stringify(seed.facts), seed.secret,
         );
       }
     });
@@ -280,7 +300,7 @@ export class RunManager {
     this.checkFree(place, cleared);
     const agents = this.db.all<RunAgentRow>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', id);
     const seeds: AgentSeed[] = agents.map((agent) => ({
-      id: agent.agent_id, position: agent.position, name: agent.name, connectionId: agent.connection_id, connectionName: agent.connection_name, model: agent.model, instructions: agent.instructions,
+      id: agent.agent_id, position: agent.position, name: agent.name, connectionId: agent.connection_id, connectionName: agent.connection_name, model: agent.model, instructions: agent.instructions, secret: agent.secret,
       capabilities: storedCapabilities(agent.capabilities),
       facts: storedFacts(agent.facts),
       earlier: { turns: agent.turns, calls: agent.calls, absent: this.problemWith(agent.name, agent.connection_id, agent.model) },
@@ -445,6 +465,7 @@ export class RunManager {
         connectionId: agent.connection_id,
         connectionName: agent.connection_name,
         instructions: agent.instructions,
+        secret: agent.secret,
         look: agent.look ?? agent.position,
         picture: agent.picture,
         capabilities: agent.capabilities === null ? null : storedCapabilities(agent.capabilities),

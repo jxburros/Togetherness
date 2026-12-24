@@ -436,6 +436,7 @@ export class Db {
     if (!has('run_agents', 'picture')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN picture TEXT');
     for (const table of ['models', 'agents', 'run_agents']) if (!has(table, 'capabilities')) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN capabilities TEXT`);
     for (const table of ['models', 'run_agents']) if (!has(table, 'facts')) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN facts TEXT`);
+    if (!has('run_agents', 'secret')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN secret TEXT');
     if (!has('runs', 'capability_view')) this.raw.exec('ALTER TABLE runs ADD COLUMN capability_view TEXT');
     if (!has('runs', 'report_cards')) this.raw.exec('ALTER TABLE runs ADD COLUMN report_cards INTEGER NOT NULL DEFAULT 0');
     // Null for the run's own calls; 'card' for report cards, which do not count towards its call limit.

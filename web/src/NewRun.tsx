@@ -43,6 +43,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const [runCode, setRunCode] = useState<boolean>(saved.runCode !== false);
   const libraries = useLive<LibrariesState>('/libraries', ['libraries']);
   /** A board's id, '' for none, or 'new'. */
+  /** By agent. Not remembered: a secret left over from the last run would be easy to miss. */
+  const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [board, setBoard] = useState<string>(typeof saved.board === 'string' ? saved.board : '');
   const [boardName, setBoardName] = useState('');
   const openBoards = (boards.data ?? []).filter((candidate) => !candidate.archived);
@@ -70,6 +72,9 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const byId = new Map((connections.data ?? []).map((connection) => [connection.id, connection]));
   const usedConnections = [...new Set((agents.data ?? []).filter((agent) => chosen.includes(agent.id)).map((agent) => agent.connectionId))]
     .map((id) => byId.get(id)).filter((connection): connection is ConnectionView => !!connection);
+
+  const team = chosen.map((id) => agents.data!.find((agent) => agent.id === id)!);
+  const keepers = team.filter((agent) => secrets[agent.id]?.trim());
 
   const placeholders = defaults ? { ...defaults, maxCalls: defaultCalls, maxMinutes: defaults.minutes } : {};
   // What the folded parts are set to, so that they need not be opened to check.
@@ -105,6 +110,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       sharedSpace,
       runCode,
       globalBoardId,
+      secrets: Object.fromEntries(keepers.map((agent) => [agent.id, secrets[agent.id]])),
       ...filled(limits),
     });
     onStarted(result.id);
@@ -179,6 +185,15 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
           </label>
         </div>
         </details>
+        {team.length ? (
+          <details className="fold">
+            <summary><strong>Secrets</strong> <span className="muted">{keepers.length ? `For ${keepers.map((agent) => agent.name).join(', ')}` : 'None'}</span></summary>
+            <p className="small muted">An agent with a secret starts with “Your secret is:” and what you enter here. Say in the directive what secrets are for. Leave a field empty and that agent is told nothing about having one. Teammates only learn a secret if its owner shares it.</p>
+            <div className="fields">
+              {team.map((agent) => <label key={agent.id}>{agent.name}<textarea rows={2} maxLength={2000} value={secrets[agent.id] ?? ''} placeholder="No secret" onChange={(event) => setSecrets({ ...secrets, [agent.id]: event.target.value })} /></label>)}
+            </div>
+          </details>
+        ) : null}
         <details className="fold">
           <summary><strong>Fine-tuning</strong> <span className="muted">{tuned}</span></summary>
         {chosen.length > 1 ? (

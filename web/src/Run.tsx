@@ -40,7 +40,7 @@ interface RunState {
     endedAt: number | null;
   };
   quilt: QuiltData;
-  agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; capabilities: Capabilities | null; facts: Facts; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
+  agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; secret: string | null; capabilities: Capabilities | null; facts: Facts; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
   posts: Post[];
   codeRuns: Array<{ id: number; agent: string; path: string | null; language: string; failed: boolean; ms: number; at: number }>;
   activity: Array<{ id: number; at: number; agent: string | null; kind: string; summary: string }>;
@@ -488,6 +488,12 @@ function Team({ state, onView }: { state: RunState; onView: (ref: FileRef) => vo
                   <div className="small muted">{agent.connectionName} · {agent.model}</div>
                   {agent.capabilities ? <div className="small muted">Can do: <CapabilityList capabilities={agent.capabilities} />{factsLine(agent.facts) ? ` · ${factsLine(agent.facts)}` : ''}{TOLD[state.run.capabilityView]}</div> : null}
                   {agent.detail ? <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>{agent.detail}</div> : null}
+                  {agent.secret ? (
+                    <details className="small">
+                      <summary className="muted">Secret for this run</summary>
+                      <p className="pre">{agent.secret}</p>
+                    </details>
+                  ) : null}
                   {agent.instructions ? (
                     <details className="small">
                       <summary className="muted">Instructions for this run</summary>
