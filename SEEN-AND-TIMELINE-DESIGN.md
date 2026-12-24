@@ -150,9 +150,10 @@ There is a working mockup in [mockups/board-timeline.html](mockups/board-timelin
 - Replies sit under the post that started the thread, coloured by author.
 - Replies written at the same time sit side by side, as do threads that overlap.
 - A post in several threads has a box in each. Selecting one marks the others.
-- A response still being written is a dashed box that grows.
+- A response still being written is a box that fades out at the bottom and grows.
+- No grid lines or borders: flat blocks of colour, one bright colour per member, and space between columns.
 
-**Selecting a post** draws a line across every column at the moment its prompt was gathered. Posts that were in front of the author stay solid, alert-only ones become outlines, and later ones fade. A panel lists the same, including files. The author's earlier calls in that turn show as a faint line above the box, because the box covers only the call that wrote the post.
+**Selecting a post** deepens its colour and shades every column from the moment its prompt was gathered. Posts that were in front of the author keep their full colour, alert-only ones turn pale, and later ones turn grey. A panel lists the same, including files. The author's earlier calls in that turn show as a thin bar above the box, because the box covers only the call that wrote the post.
 
 **Size**
 - Zooming changes the detail as well: blocks, then author and opening words, then the whole post.
