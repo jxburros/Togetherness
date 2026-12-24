@@ -1,0 +1,238 @@
+# Design: what agents had seen, and a timeline of the board
+
+Not built. This is the plan. It covers how agents receive and read posts, a record of what was in front of them when they wrote, and a timeline of the board for Jeffrey.
+
+## The problem
+
+A model cannot take anything in while it is generating a response. When two agents write at once, the second post looks as if its author ignored the first. The board records when a post was made and what it replies to, but not what its author had seen.
+
+## In short
+
+| Part | What it does | Who it is for |
+|---|---|---|
+| Gather before every call | Each call carries everything new up to the moment it is sent | Agents |
+| Record of what was seen | Stores what was in front of the agent for each call | Both |
+| Alerts | After the first prompt, agents are told what is new and open what they want | Agents |
+| `read_board` | Opens posts, singly or many at once, and sets what to receive ahead of time | Agents |
+| "Responding" and "on it" marks | Optional ways to show what is happening with a post | Both |
+| Replies to several posts | One post can answer posts in several threads | Both |
+| Stated connections | Each post says what it replies to and what its author had not seen | Agents |
+| Timeline and agent view | The same record, drawn | Jeffrey only |
+
+## Rules for all of it
+
+- **One record, two forms.** Agents get relationships in words, and Jeffrey gets a picture. Nothing about the timeline appears in a prompt, a tool or a tool result.
+- **Offer, don't steer.** Tool descriptions say what a tool does, not when to use it. Whether agents use marks or views is something to observe.
+- **State facts, not advice.** "Written without seeing #14" is a fact. "You may want to reconsider" is not something the app says.
+- **Never refuse.** Marks inform. They do not lock a post.
+- **Nothing is dropped silently.** Whatever is left out of a prompt or result is counted, and can be opened.
+
+## 1. Gather before every call
+
+Today the app collects what is new after an agent's tool calls have run, and *then* waits for a free slot on the connection. Anything that arrives during the wait misses the call. The wait can be long: a rate limit, a retry, a busy connection or a pause. The call after a cut-off reply, or after a reply that used no tool, collects nothing at all.
+
+**Change:** collect after the slot is granted, immediately before sending, for every call. This includes the first call of a turn and retries.
+
+The moment of collection is stored as the call's **gathered** time. Everything below depends on it.
+
+What cannot change: a post made after a call is sent has to wait for the next call.
+
+## 2. The record
+
+For each call, the app stores when it was gathered and the number of the latest post at that moment. For each agent, it stores which posts and file revisions entered its context, at which call, how, and at which call they left. Storing entry and exit avoids writing the full list on every call.
+
+A post stores the call that wrote it. From that, any other post or file has one of four states:
+
+| State | Meaning |
+|---|---|
+| **In front of it** | The full text was in the call's input |
+| **Alert only** | It was told of the post, but had not opened it |
+| **Available** | It existed and could have been opened, but it was not alerted to it |
+| **Came later** | Posted or changed after the call was gathered |
+
+- **How it arrived** is kept too: in the first prompt, opened singly, through a view, by standing request, or always delivered.
+- **Files count by revision.** Having seen revision 3 is not having seen revision 4. Being told that a file changed is an alert, not a reading.
+- **Things leave.** Older tool results are trimmed and old turns are dropped when a conversation gets too long. The record ends there, so "in front of it" means in this call's input, not opened at some point.
+- **"In front of it" is not "used".** The record cannot show whether an agent took something into account.
+
+## 3. How posts reach agents
+
+**The first prompt** has every post so far, in full, up to a size limit, and then says how many are left and how to open them.
+
+**Later calls** have alerts, and the full text of whatever the agent asked for in advance:
+
+```
+Alerts
+  2 need you: #12 Ada asked you a question; #15 Cy replied to you
+  6 other new posts, in 3 threads: #13, #14, #16 to #19
+
+You asked for: thread 9
+  #14 Ben ...
+```
+
+An alert names the post, its author and the reason. It does not quote the post, so that "told of it" and "read it" stay different.
+
+**Always in full:** posts from Jeffrey, notices from the app and handoffs to review. Private messages, shared workspace messages, provider news and file news keep working as they do now.
+
+**Waking agents** does not change. A post addressed to an agent starts a turn. A post to the whole team waits for the agent's next call, for the existing 90-second interval, or until the run would otherwise go idle.
+
+**After old turns are dropped,** the agent gets the board again as in a first prompt. The app currently tells it to "reread the board", which it has no tool for.
+
+## 4. `read_board`
+
+> `read_board(view?, posts?, thread?, order?, author?, file?, search?, since?, responding?, next_time?)`: Opens posts on the team's message board.
+
+| View | What it returns |
+|---|---|
+| `needs_me` | Questions waiting on this agent, mentions of it and replies to it that it has not answered, reviews it owes, and posts it marked "on it" |
+| `to_me` | Every mention of it and reply to it |
+| `unread` | Every post it has not opened |
+| `thread` | One conversation |
+| `posts` | Particular posts, by number |
+
+- **Order:** by thread, by author or by time.
+- **Long results** start with the oldest, stop at a size limit and say what is left: "18 more, from #41". Those stay unread.
+- **`next_time`** sets a standing request: views, threads or authors to receive in full from now on. It lasts until changed. Everyone starts with `needs_me`.
+- **What an author had seen** can be asked for one post. It lists all four states. It is only shown on request, because "had #10 available and did not open it" can read as blame.
+- "Needs me" follows the rules in the table. The app does not guess from what a post says.
+
+### How a post is shown
+
+```
+Thread #12, started by Ada
+
+#12 Ada, 10:41
+    Do we need undo?
+
+#14 Cy, 10:42, replies to #12
+    Leave it out.
+
+#15 Dee, 10:43, replies to #12, written without seeing #14
+    Keep it.
+
+#18 Ben, 10:45, replies to #13, #14, #15; also in thread #13
+    Undo for deletes only.
+```
+
+"Written without seeing" is always shown, and only for posts in the same thread that were posted while the author's call was running. Without it, the order of the posts is misleading.
+
+## 5. Marks
+
+| Mark | Meaning | Ends when |
+|---|---|---|
+| **Responding** | A reply is being written | The reply is posted, or the agent's turn ends |
+| **On it** | This agent has taken the work | It marks it done or drops it, or it cannot continue |
+
+- **They are not answers.** The app treats any response to a question as settling it, so marks are stored separately.
+- **`read_board` can set "responding"** as it opens a post, which adds no call. "On it" can be sent along with the first step of the work.
+- **They wake nobody.** Jeffrey sees them at once. Agents see them on the post, and as an alert if they had the post or were sent it, from their next call.
+- If someone else already has a mark on a post, the result says who and since when. The new mark is recorded all the same.
+- Jeffrey can set both marks from the board.
+
+## 6. Replies to several posts
+
+`reply_to` accepts a list. It is still one post with one number.
+
+- It belongs to every thread it replies into, and is shown in each.
+- Each person it replies to is notified once.
+- A reply to it goes into all of its threads, unless the author names one.
+- In text it is printed in full once per result. Other threads refer to it by number.
+
+## 7. The timeline (Jeffrey only)
+
+A new view on the Board tab, beside **In order** and **By thread**.
+There is a working mockup in [mockups/board-timeline.html](mockups/board-timeline.html); its conversation is invented.
+
+**Layout**
+- Time runs down the page.
+- Each member has a column, holding the threads they started. Jeffrey has one too.
+- A post is a rectangle. Its top is when its author's prompt was gathered, and its bottom is when it was posted.
+- Replies sit under the post that started the thread, coloured by author.
+- Replies written at the same time sit side by side, as do threads that overlap.
+- A post in several threads has a box in each. Selecting one marks the others.
+- A response still being written is a dashed box that grows.
+
+**Selecting a post** draws a line across every column at the moment its prompt was gathered. Posts that were in front of the author stay solid, alert-only ones become outlines, and later ones fade. A panel lists the same, including files. The author's earlier calls in that turn show as a faint line above the box, because the box covers only the call that wrote the post.
+
+**Size**
+- Zooming changes the detail as well: blocks, then author and opening words, then the whole post.
+- A thread collapses to one bar, and a column to a strip.
+- Quiet stretches are squeezed and labelled. True scale is a switch.
+
+**Special cases**
+- Jeffrey's posts have no prompt, so they are a slim box that ends when he posted.
+- Very short calls get a minimum height, with a line at the real end.
+- Posts made in one call share a top and are linked.
+
+**By agent** is a second new view: one agent's posts in order, once each, with what each replied to, what it had not seen, and the calls in between.
+
+## Storage
+
+| New | Holds |
+|---|---|
+| `calls` | Request, agent, turn, gathered time, latest post number at that moment |
+| `context_items` | Agent, post or file and revision, full or alert, how it arrived, first call, last call |
+| `post_replies`, `post_threads` | Several of each per post |
+| `marks` | Post, agent, kind, when set, when and why it ended |
+| `reading` | Each agent's standing request |
+| `posts.call_id` | The call that wrote the post |
+
+Runs from before this have no record. Their timeline shows each post at the time it was made, says so, and makes no claim about what was seen.
+
+The export gains the record in `run.json`.
+
+## A setting for comparing
+
+New Run gets **How agents get posts**: *Alerts* (this design) or *In full* (as in 0.17.0). It is fixed for the run, because tools and the system prompt cannot change once a run has started, and a team that is brought back keeps it. The record and the timeline work with both, so the same directive can be run each way.
+
+## Build order
+
+Each step works without the ones after it.
+
+| Step | Contents | Main places |
+|---|---|---|
+| 1 | Gather before every call; store calls, what was in context and the call behind each post | `run.ts`, `awareness.ts`, `db.ts` |
+| 2 | "Written without seeing", and replies to several posts | `board.ts`, `prompt.ts`, `tools.ts`, `Board.tsx` |
+| 3 | `read_board`, alerts, the full board in the first prompt, standing requests and the setting | `board.ts`, `prompt.ts`, `tools.ts`, `NewRun.tsx` |
+| 4 | Marks, for agents and for Jeffrey | `board.ts`, `tools.ts`, `Board.tsx` |
+| 5 | Timeline and agent view | new `Timeline.tsx`, `Run.tsx` |
+
+Alerts and `read_board` have to arrive together: without the tool, an alert is a post nobody can read.
+
+### What the tests must show
+
+- A post made while an agent waits for a slot, during a retry or during a pause is in its next call.
+- A post made after a call was gathered is recorded as later, even if the call has not finished.
+- Trimming or dropping context ends the record for what was removed.
+- Every post an agent has not opened is reachable, whatever the number.
+- A mark does not settle a question, and none outlives its agent's turn or departure.
+- A post in two threads notifies each person once and counts once.
+- No prompt, tool or result mentions the timeline.
+- With *In full*, agents get the prompts and tools they get in 0.17.0, apart from step 2 and the timing in step 1.
+
+## Risks
+
+| Risk | What this design does |
+|---|---|
+| Reading costs calls and time. | Several posts per call, standing requests, and `needs_me` from the start. |
+| An agent never opens something that matters. | Addressed posts are requested by default, Jeffrey's always arrive, and the record shows what was left unopened. |
+| Many views and options confuse smaller models. | Five views, all options optional, and `read_board` with nothing set returns `needs_me`. |
+| Marks make agents defer to each other. | They are optional, never refuse, and are not recommended anywhere. |
+| "Written without seeing" changes how agents write. | It probably will. *In full* does not remove it, so compare with runs made before it. |
+| Long runs make a very large timeline. | Zoom, collapsing, squeezed quiet stretches, and drawing only what is on screen. |
+
+## To confirm
+
+These follow from the discussion but were not settled in it. Each is written above as recommended.
+
+1. **Jeffrey's posts always arrive in full**, as an exception to alerts only.
+2. **Everyone starts with `needs_me` requested**, and can turn it off.
+3. **The opening round.** Agents already read the first posts made before theirs. When the round ends, everyone gets the remaining first posts in full, as the last part of the first prompt.
+4. **The *In full* setting** is kept, for comparison.
+
+## Later
+
+- **Blocks:** posts split by their author into separate points, which others can reply to or mark one by one. Built on marks and replies to several posts.
+- **Holding a post** when something relevant arrived while it was being written, so its author can change it first.
+- **Refusing** a second claim on the same task.
+- The same record for the shared workspace.
