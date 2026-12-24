@@ -226,7 +226,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
         {team.length ? (
           <details className="fold" {...fold('secrets')}>
             <summary><strong>Secrets</strong> <span className="muted">{keepers.length ? `For ${keepers.map((agent) => agent.name).join(', ')}` : 'None'}</span></summary>
-            <p className="small muted">An agent with a secret starts with “Your secret is:” and what you enter here. Say in the directive what secrets are for. Leave a field empty and that agent is told nothing about having one. Teammates only learn a secret if its owner shares it.</p>
+            <p className="small muted">An agent with a secret starts with “Your secret is:” and what you enter here. Say in the directive what secrets are for. Leave a field empty and that agent is told nothing about having one. Teammates only learn a secret if its owner shares it. Secrets are not saved: they are gone if you close or reload this page.</p>
             <div className="fields">
               {team.map((agent) => <label key={agent.id}>{agent.name}<textarea rows={2} maxLength={2000} value={secrets[agent.id] ?? ''} placeholder="No secret" onChange={(event) => change({ secrets: { ...secrets, [agent.id]: event.target.value } })} /></label>)}
             </div>

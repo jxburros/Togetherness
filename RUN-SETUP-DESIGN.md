@@ -1,8 +1,8 @@
 # Design: starting runs, saved setups and tags
 
-Not built. Part of the same update as [what agents had seen, and the timeline](SEEN-AND-TIMELINE-DESIGN.md). Nothing here reaches an agent: it only changes how Jeffrey prepares runs.
+Built. How to use it is in the [README](README.md#preparing-a-run). This records the design and the reasons for it. Part of the same update as [what agents had seen, and the timeline](SEEN-AND-TIMELINE-DESIGN.md). Nothing here reaches an agent: it only changes how Jeffrey prepares runs.
 
-## What happens today
+## What it was like before
 
 - New run remembers most of the form in the browser, and keeps it after the run has started. The next run opens with the last one's directive, team and settings.
 - Limits, secrets and the name of a new global board are lost on going to another tab.
@@ -13,7 +13,7 @@ Not built. Part of the same update as [what agents had seen, and the timeline](S
 
 - **Everything in the form is kept** when Jeffrey goes to another tab and comes back, including limits, secrets and which parts were open.
 - **Starting a run clears it.** The next New run is empty, with the defaults. If a start is refused, the draft stays.
-- **Start over** clears it by hand, with an **Undo** until the page is left.
+- **Start over** clears it by hand, with an **Undo** until something else is changed.
 - The New run button shows a small mark while there is an unfinished draft.
 
 | | Kept across tabs | Kept after closing the browser | Kept after starting |
