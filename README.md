@@ -340,7 +340,7 @@ The run's page keeps the recording, with sound, under **What agents saw and hear
 - Sound is taken from inside the page: Web Audio, `<audio>` and `<video>`. Sound from a frame inside the page is missing. Nothing comes out of your speakers.
 - Browsers keep a page silent until someone clicks or presses a key. The recording does not, but the agent is told when a visitor would have heard nothing.
 - It takes about twelve moments a second, so a flicker shorter than that can go unseen.
-- **OpenAI models get the words and the picture but never the sound**, also with `read_media`, because the interface the app uses for them has no way to send it.
+- **OpenAI models** that take audio, such as GPT-6.3 Astra, hear the sound. They get no video, and no FLAC files with `read_media`, because the interface the app uses for them does not take those.
 
 ### Running code
 
@@ -574,6 +574,7 @@ npm run smoke
 - The Windows folder window is prepared but never shown in the automated tests.
 - Updating has only been tested automatically against a stand-in for GitHub.
 - Running code has been tested with Chromium on Linux and scripted agents, and every library on the starting list has been fetched and imported there once, though not used further. It has not been tried with real models, nor by hand with Edge on Windows. Importing several large Python libraries at once can take 20 seconds or more of a program's 60.
+- Sending sound to OpenAI follows the format its own library describes, and has been checked only as far as what the app sends.
 - Watching and listening have been tested with Chromium on Linux and scripted agents, not with Edge on Windows or with a real model.
 - PDFs, sound and video have been checked as far as what the app sends, against a stand-in, and not with a real model.
 - Looking at pages has been tested with Chromium on Linux and scripted agents, not yet with Edge on Windows outside automated tests, or with real models.

@@ -78,14 +78,29 @@ it('keeps only files whose content is what their name says', () => {
   expect(keepableType('tune.mid', Buffer.from('MThd\0\0\0\x06'))).toBe('audio/midi');
 });
 
-it('knows which connections have no way to send sound', async () => {
+it('sends sound to OpenAI the way its Responses API takes it, and leaves the rest alone', async () => {
   h = await harness();
-  const kinds = async (provider: string) => {
-    const { id } = await h!.api('POST', '/connections', { name: provider, provider, apiKey: 'k', capNoMore: 1, capStop: 2 });
-    return h!.app.providers.cannotSend(h!.app.providers.row(id)!);
-  };
-  expect(await kinds('openai')).toEqual(['audio', 'video']);
-  expect(await kinds('google')).toEqual([]);
+  const wav = wavFile(0.1, 440).toString('base64');
+  const sent: any[] = [];
+  const answer = 'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}}\n\n';
+  const transport = (async (_url: unknown, init: RequestInit) => { sent.push(JSON.parse(String(init.body))); return new Response(answer, { headers: { 'Content-Type': 'text/event-stream' } }); }) as unknown as typeof fetch;
+  const { providers } = h.app;
+  const { id } = await h.api('POST', '/connections', { name: 'OpenAI', provider: 'openai', apiKey: 'k', capNoMore: 1, capStop: 2 });
+  const row = providers.row(id)!;
+  const plain = { role: 'user' as const, content: 'data:audio/ in words stays' };
+  const messages = [plain, { role: 'user' as const, content: [
+    { type: 'text' as const, text: 'Listen:' }, { type: 'audio' as const, mimeType: 'audio/wav', dataBase64: wav, filename: 'a.wav' }, { type: 'file' as const, mimeType: 'application/pdf', dataBase64: 'JVBERi0=', filename: 'b.pdf' },
+  ] }];
+  const given = providers.sendable(row, messages);
+  expect(given[0]).toBe(plain);
+  for await (const event of providers.handler.stream(providers.connection(row, transport), { model: 'gpt-6.3-astra', messages: given })) expect(event.type).not.toBe('error');
+  expect(sent[0].input.map((item: any) => item.content)).toEqual([plain.content, [
+    { type: 'input_text', text: 'Listen:' }, { type: 'input_audio', audio_url: `data:audio/wav;base64,${wav}` }, { type: 'input_file', filename: 'b.pdf', file_data: 'data:application/pdf;base64,JVBERi0=' },
+  ]]);
+
+  expect([providers.cannotSend(row, 'audio'), providers.cannotSend(row, 'audio', 'audio/mpeg'), providers.cannotSend(row, 'audio', 'audio/flac'), providers.cannotSend(row, 'video')]).toEqual([false, false, true, true]);
+  const other = await h.api('POST', '/connections', { name: 'Google', provider: 'google', apiKey: 'k', capNoMore: 1, capStop: 2 });
+  expect(providers.cannotSend(providers.row(other.id)!, 'video')).toBe(false);
 });
 
 describe('watching a page', () => {

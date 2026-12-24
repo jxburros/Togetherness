@@ -1,5 +1,7 @@
-import { AIHandler, profileFor, type Connection, type GovernancePolicy, type KeySource, type ToolSchema } from '@jxburros/ai-nugget';
+import { AIHandler, profileFor, type ChatMessage, type Connection, type GovernancePolicy, type KeySource, type ToolSchema } from '@jxburros/ai-nugget';
 import { detectedCapabilities, reportedCapabilities, type Capabilities } from './capabilities.js';
+import type { MediaKind } from './media.js';
+import { RESPONSES_SOUND, sendingSound, soundAsFiles } from './responses-sound.js';
 import { modelFacts, reportedFacts, toldFacts, type ModelFacts, type ToldFacts } from './facts.js';
 import { newId, type Db } from './db.js';
 import type { EventHub } from './events.js';
@@ -331,9 +333,14 @@ export class Providers {
     return usesResponsesApi(row.base_url ?? profileFor(row.provider === 'custom' ? 'openai-compat' : row.provider).defaultBaseUrl);
   }
 
-  /** Kinds of media this connection's API has no way to send, whatever the model takes. */
-  cannotSend(row: ConnectionRow): Array<'audio' | 'video'> {
-    return this.responsesApi(row) ? ['audio', 'video'] : [];
+  /** Whether this connection's API has no way to send such a file, whatever the model takes. */
+  cannotSend(row: ConnectionRow, kind: MediaKind, mime?: string): boolean {
+    return this.responsesApi(row) && (kind === 'video' || (kind === 'audio' && mime !== undefined && !RESPONSES_SOUND.has(mime)));
+  }
+
+  /** The conversation the way the model library can pass it on; see responses-sound.ts. */
+  sendable(row: ConnectionRow, messages: ChatMessage[]): ChatMessage[] {
+    return this.responsesApi(row) ? soundAsFiles(messages) : messages;
   }
 
   /**
@@ -363,7 +370,8 @@ export class Providers {
   /** The connection as the model library wants it. The key is only ever a reference here. */
   connection(row: ConnectionRow, transport?: typeof fetch): Connection {
     return {
-      ...(transport ? { fetch: transport } : {}),
+      // Without a transport it is only asked for its models or tested, which sends no sound.
+      ...(transport ? { fetch: this.responsesApi(row) ? sendingSound(transport) : transport } : {}),
       id: row.id,
       provider: row.provider === 'custom' ? 'openai-compat' : row.provider,
       baseUrl: row.base_url ?? undefined,

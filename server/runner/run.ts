@@ -336,7 +336,7 @@ export class RunController {
         // Local models are often short on context and cost nothing to re-read, so theirs is trimmed every turn.
         compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
         askReasoning: true,
-        takes: { ...Object.fromEntries(([['image', 'vision'], ['file', 'documents'], ['audio', 'audio'], ['video', 'video']] as const).filter(([, capability]) => seed.capabilities[capability] === false).map(([kind]) => [kind, false])), ...Object.fromEntries((row ? this.providers.cannotSend(row) : []).map((kind) => [kind, false])) },
+        takes: { ...Object.fromEntries(([['image', 'vision'], ['file', 'documents'], ['audio', 'audio'], ['video', 'video']] as const).filter(([, capability]) => seed.capabilities[capability] === false).map(([kind]) => [kind, false])), ...Object.fromEntries((['audio', 'video'] as const).filter((kind) => row && this.providers.cannotSend(row, kind)).map((kind) => [kind, false])) },
         media: [],
         announcedDown: false,
         retrying: false,
@@ -1375,7 +1375,7 @@ export class RunController {
         });
         const stream = this.providers.handler.stream(this.providers.connection(row, transport), {
           model: agent.model,
-          messages,
+          messages: this.providers.sendable(row, messages),
           tools: agent.toolMode === 'native' ? tools : undefined,
           maxTokens: model?.max_output_tokens ?? undefined,
           providerOptions: { ...(agent.toolMode === 'native' ? this.providers.toolOptions(row, tools) : undefined), ...askReasoning },
@@ -1797,6 +1797,8 @@ export class RunController {
     if (exhibits.length >= EXHIBITS_PER_RESPONSE) return TOO_MANY;
     const { path, type, data } = this.workspace.media(args.path);
     const size = `${Math.max(1, Math.round(data.length / 1024))} KB`;
+    const row = this.providers.row(agent.connectionId);
+    const unsendable = !!row && this.providers.cannotSend(row, type.kind, type.mime);
     if (type.kind !== 'file' && args.from_page !== undefined) return { ok: false, error: 'from_page is only for PDFs.' };
     let first: PdfView | null = null;
     if (type.kind === 'file') {
@@ -1813,10 +1815,8 @@ export class RunController {
         if (!first) return { ok: false, error: agent.takes.file === false || !agent.capabilities.documents ? 'PDF input is not available to you, and this computer has no browser to read the file with.' : 'Reading a PDF page by page needs a browser, which this computer does not have. Leave out from_page.' };
         return this.showPdfPages(agent, path, first, exhibits);
       }
-    } else if (agent.takes[type.kind] === false) {
-      const row = this.providers.row(agent.connectionId);
-      const unsendable = !!row && (this.providers.cannotSend(row) as MediaKind[]).includes(type.kind);
-      return { ok: false, error: `${path} (${type.mime}, ${size}) was not opened: ${unsendable ? `${MEDIA_WORDS[type.kind]} cannot be sent over your connection` : `your model does not take ${MEDIA_WORDS[type.kind]}`}.` };
+    } else if (agent.takes[type.kind] === false || unsendable) {
+      return { ok: false, error: `${path} (${type.mime}, ${size}) was not opened: ${unsendable ? `${type.kind === 'audio' ? `${type.mime} files` : MEDIA_WORDS[type.kind]} cannot be sent over your connection` : `your model does not take ${MEDIA_WORDS[type.kind]}`}.` };
     }
     if (exhibits.reduce((sum, entry) => sum + entry.part.dataBase64.length * 0.75, 0) + data.length > MAX_OPEN_MEDIA_BYTES) return { ok: false, error: 'Too much for one response together with the other files. Open it in the next one.' };
     const part = priced({ type: type.kind, mimeType: type.mime, dataBase64: data.toString('base64'), filename: path.split('/').at(-1)! }, mediaTokens(type, data.length, first?.pages ?? null)) as Exhibit['part'];
