@@ -17,6 +17,7 @@ import { nextLook, prunePictures, readPicture, savePicture } from './pictures.js
 import { instanceId } from './instance.js';
 import { ensureDataDir, resolveDataDir } from './paths.js';
 import { InputError, presets, Providers } from './providers.js';
+import { openPages } from './player.js';
 import { openCommand, openFolder } from './open-folder.js';
 import { applyCatalogRates, priceCandidates } from './rates.js';
 import { buildExport } from './export.js';
@@ -82,7 +83,8 @@ function hostName(value: string | undefined): string {
  * The server holds credentials and can write files, so it only answers
  * requests that are plainly from this machine's own browser tab: a local Host
  * header (which defeats DNS rebinding), and for anything that changes state a
- * local Origin and a JSON body (which defeats cross-site form posts).
+ * JSON body (which defeats cross-site form posts) and this app's own page as
+ * the Origin: other programs on this computer serve pages too.
  */
 function localOnly(devOrigins: string[]) {
   return (req: Request, res: Response, next: NextFunction) => {
@@ -94,7 +96,7 @@ function localOnly(devOrigins: string[]) {
       const origin = req.headers.origin;
       if (origin) {
         let ok = false;
-        try { ok = LOCAL_HOSTS.has(new URL(origin).hostname) || devOrigins.includes(origin); } catch { ok = false; }
+        try { ok = new URL(origin).host === req.headers.host || devOrigins.includes(origin); } catch { ok = false; }
         if (!ok) {
           res.status(403).json({ error: 'Cross-site requests are not accepted.' });
           return;
@@ -429,6 +431,17 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     const data = runs.lookClip(param(req, 'id'), Number(param(req, 'look')));
     play(req, res, data && { type: 'video/webm', data });
   }));
+  api.get('/runs/:id/handoffs/:handoff/file', wrap((req, res) => {
+    const files = runs.handoffFiles(param(req, 'id'), Number(param(req, 'handoff')));
+    const wanted = String(req.query.path ?? '');
+    play(req, res, files.find((file) => file.path === wanted) ?? files.find((file) => file.path.toLowerCase() === wanted.toLowerCase()) ?? null);
+  }));
+  api.post('/runs/:id/handoffs/:handoff/start/:which', wrap(async (req, res) => {
+    const left = new AbortController();
+    res.on('close', () => left.abort());
+    return runs.startProgram(param(req, 'id'), Number(param(req, 'handoff')), Number(param(req, 'which')), left.signal);
+  }));
+  api.post('/runs/:id/leader/remove', wrap((req) => runs.controller(param(req, 'id')).removeLeader()));
   api.get('/runs/:id/made/:made', wrap((req, res) => play(req, res, runs.madeFile(param(req, 'id'), Number(param(req, 'made'))))));
   api.get('/runs/:id/export', wrap((req, res) => {
     const { name, zip } = buildExport(db, runs, param(req, 'id'));
@@ -465,6 +478,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
 
   app.use('/api', api);
   app.use('/api', (_req, res) => { res.status(404).json({ error: 'Not found.' }); });
+
+  openPages(app, access, (run, handoff, which) => runs.pageToOpen(run, handoff, which));
 
   const webDir = options.webDir === undefined ? null : options.webDir;
   if (webDir && fs.existsSync(path.join(webDir, 'index.html'))) {

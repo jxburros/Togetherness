@@ -26,7 +26,7 @@ function ownActions(db: Db, runId: string, agentId: string): string[] {
     if (reply.failed || reply.truncated) continue;
     for (const call of reply.calls ?? []) {
       const args = (typeof call.arguments === 'string' ? parseJson<Record<string, unknown>>(call.arguments, {}) : call.arguments ?? {}) as Record<string, unknown>;
-      if (call.name === 'post_message' || call.name === 'respond_to_post' || call.name === 'list_files') continue;
+      if (call.name === 'post_message' || call.name === 'send_private_message' || call.name === 'respond_to_post' || call.name === 'list_files') continue;
       const line = `- Turn ${row.turn}: ${call.name}${args.path ? ` ${String(args.path)}` : ''}${call.name === 'finish_turn' ? ` ${String(args.action ?? '')}${args.note ? ` (${String(args.note)})` : ''}` : ''}`;
       if (lines.at(-1) !== line) lines.push(line);
     }
@@ -46,10 +46,11 @@ const ON_DISK: Record<string, string> = {
  * conversation is not replayed: it may be gone, too long, or refused by a
  * provider that signs its replies.
  */
-export function recap(db: Db, runId: string, agentId: string, posts: PostView[], workspace: Workspace, standing: number | null, space: string[] = []): string {
+export function recap(db: Db, runId: string, agentId: string, posts: PostView[], workspace: Workspace, standing: number | null, space: string[] = [], more: { privately?: string[]; leading?: string[] } = {}): string {
   const board = latest(posts.map(formatPost), MAX_BOARD_CHARS);
   const own = latest(ownActions(db, runId, agentId), MAX_OWN_CHARS);
   const diary = latest(diaryOf(db, runId).filter((entry) => entry.agentId === agentId && !entry.hidden).map((entry) => `Turn ${entry.turn}: ${entry.body}`), MAX_DIARY_CHARS);
+  const privately = latest(more.privately ?? [], MAX_OWN_CHARS);
   const files = workspace.changedFiles().map((file) => `- ${file.path}: ${file.deleted ? 'deleted' : file.created ? 'created' : 'edited'} by ${[...new Set(file.changes.map((change) => change.agent_name))].join(', ')}${ON_DISK[file.disk] ? `; ${ON_DISK[file.disk]}` : ''}`);
   files.push(...workspace.made().map((file) => `- ${file.path}: ${describeMade(file).what}${workspace.madeContent(file) ? '' : '; changed since, or no longer there'}`));
   const omitted = (count: number, what: string) => (count ? [`(${count} earlier ${what} left out)`] : []);
@@ -65,6 +66,8 @@ export function recap(db: Db, runId: string, agentId: string, posts: PostView[],
     '',
     'Files the team changed:', ...(files.length ? files : ['- None.']),
     ...(space.length ? ['', `The shared workspace is as the team left it and holds: ${space.join(', ')}.`] : []),
+    ...(more.leading?.length ? ['', ...more.leading] : []),
+    ...(privately.kept.length || privately.dropped ? ['', 'Your private messages:', ...omitted(privately.dropped, 'messages'), ...privately.kept] : []),
     '',
     'The message board so far:', ...omitted(board.dropped, 'posts'), ...(board.kept.length ? board.kept : ['(empty)']),
   ].join('\n');

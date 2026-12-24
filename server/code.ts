@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { Bundle, CodeFile, CodeTask, LibraryMap, Problem } from './code-worker.js';
 import type { Libraries } from './libraries.js';
-import type { PageViewer, Ran } from './viewer.js';
+import type { Folder, PageViewer, Ran } from './viewer.js';
 import { FileError, readText, resolveInside, type ListedFile } from './workspace.js';
 
 /**
@@ -55,8 +55,9 @@ export class CodeRunner {
     return { checked, ...found, notChecked: wanted.filter((file) => !checked.includes(file.path)).map((file) => file.path) };
   }
 
-  async run(root: string, listed: ListedFile[], request: RunRequest, maxBytes: number, signal: AbortSignal): Promise<Ran & { entry: string | null }> {
+  async run(root: string, listed: ListedFile[], request: RunRequest, maxBytes: number, signal: AbortSignal, hides?: (path: string) => boolean): Promise<Ran & { entry: string | null }> {
     if (!this.viewer) throw new FileError('Code cannot be run on this computer: it has no browser for it.');
+    const folder: Folder = hides ? { root, hides } : root;
     let entry: string | null = null;
     if (request.path !== undefined) {
       const file = readText(root, request.path, maxBytes);
@@ -68,7 +69,7 @@ export class CodeRunner {
       if (!python) throw new FileError('Python is not available here.');
       let bytes = 0;
       const copied = listed.filter((file, index) => index < MAX_COPY_FILES && (bytes += file.bytes) <= MAX_COPY_BYTES).map((file) => file.path);
-      const ran = await this.viewer.runPython(root, { dir: this.libraries.pythonDir!, packages: Object.values(python.packages) }, { entry, code: request.code ?? '', args: request.args, files: copied, keep: request.keep }, signal);
+      const ran = await this.viewer.runPython(folder, { dir: this.libraries.pythonDir!, packages: Object.values(python.packages) }, { entry, code: request.code ?? '', args: request.args, files: copied, keep: request.keep }, signal);
       if (copied.length < listed.length) ran.notes.push(`Only ${copied.length} of the ${listed.length} files in the working folder were there, because together they are too large.`);
       return { ...ran, entry };
     }
@@ -79,7 +80,7 @@ export class CodeRunner {
     if (entry === null) files.push({ path: snippet, content: request.code ?? '' });
     else if (!files.some((file) => file.path === entry)) throw new FileError(`${entry} is not among the files that can be listed, so it cannot be run.`);
     const bundle = await work<Bundle>({ kind: 'bundle', files, entry: entry ?? snippet, libraries: this.map() }, signal);
-    const ran = await this.viewer.runJavaScript(root, bundle, request.args, request.keep, signal);
+    const ran = await this.viewer.runJavaScript(folder, bundle, request.args, request.keep, signal);
     return { ...ran, error: ran.error && originalPlaces(ran.error, bundle), entry };
   }
 

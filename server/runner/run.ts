@@ -14,8 +14,8 @@ import { InputError } from '../providers.js';
 import { meteredFetch } from '../meter.js';
 import { MAX_OPEN_MEDIA_BYTES, MAX_WHOLE_PDF_PAGES, MEDIA_WORDS, mediaTokens, priced, type MediaKind } from '../media.js';
 import { estimateRequestTokens, partChars, type Ledger } from '../usage.js';
-import type { PageViewer, Watched, PdfView } from '../viewer.js';
-import { BoundaryError, ConflictError, FileError, Workspace } from '../workspace.js';
+import type { Folder, PageViewer, Watched, PdfView } from '../viewer.js';
+import { BoundaryError, ConflictError, FileError, resolveInside, Workspace } from '../workspace.js';
 import { changedLines, FileAwareness } from './awareness.js';
 import { RETRY_BASE_MS, type ProviderGate } from './gate.js';
 import type { Conversation } from './cards.js';
@@ -26,6 +26,9 @@ import { toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, ru
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
 import { Space } from '../space.js';
+import { extrasLines, MAX_HANDOFF_BYTES, NO_EXTRAS, readExtras, readHandoff, readShown, shownThing, type HandoffExtras } from '../handoff.js';
+import { FOR_REVIEWING, Leadership, ruleText } from '../leadership.js';
+import { formatPrivate, privateMessagesOf, sendPrivately, type PrivateMessage } from '../private-messages.js';
 
 export type { Limits };
 
@@ -132,6 +135,10 @@ interface AgentRt extends AgentSeed {
   spaceMessages: Array<{ text: string; wakes: boolean }>;
   /** Which file versions it has seen and which changes it has been told about. */
   files: FileAwareness;
+  /** Private messages that it has not been shown. */
+  privately: PrivateMessage[];
+  /** Problems with a handoff's pages it has been told about once. If it proposes the same again, it means to. */
+  toldOf: Set<string>;
 }
 
 interface Review {
@@ -141,6 +148,8 @@ interface Review {
   verdicts: Array<{ agentId: string; name: string; verdict: 'approve' | 'object' | 'abstain'; issue?: string }>;
   /** Agents whose approval was withdrawn because a file changed after it. */
   reopened: Set<string>;
+  /** Files are blocked from being read, so for now only the leader reviews. Everyone else follows if it approves. */
+  leaderFirst: boolean;
 }
 
 /**
@@ -249,6 +258,8 @@ export class RunController {
   readonly workspace: Workspace;
   /** The team's shared workspace, if the run has one. */
   private space: Space | null = null;
+  /** Null when the run does not let the team have a leader. */
+  private leadership: Leadership | null = null;
   status: RunStatus = 'running';
   pauseReason: PauseReason | null = null;
   outcome: Outcome | null = null;
@@ -306,9 +317,13 @@ export class RunController {
     sharedSpace = false,
     /** Null when the run does not let agents run code. */
     private code: CodeRunner | null = null,
+    options: { privateMessages?: boolean; leaders?: boolean } = {},
   ) {
+    // Neither means anything to an agent on its own.
+    const privately = options.privateMessages === true && seeds.length > 1;
+    const leaders = options.leaders === true && seeds.length > 1;
     const languages = code && Object.fromEntries(code.languages().map((language) => [language, code.libraryNames(language)]));
-    this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace, code: languages });
+    this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace, code: languages, privately, leaders });
     this.workspace = new Workspace(db, id, folder);
     this.agents = seeds.map((seed) => {
       const row = this.providers.row(seed.connectionId);
@@ -343,6 +358,8 @@ export class RunController {
         told: new Map(),
         spaceMessages: [],
         files: new FileAwareness(this.workspace, seed.id),
+        privately: [],
+        toldOf: new Set(),
       };
     });
     this.board = new Board(db, hub, id, this.agents.map((agent) => ({ id: agent.id, name: agent.name })));
@@ -363,6 +380,19 @@ export class RunController {
         present: () => this.agents.filter((agent) => !agent.blocked).map((agent) => agent.name),
         postExists: (post) => this.board.has(post),
       });
+    }
+    if (leaders) {
+      const id = (name: string) => this.agents.find((agent) => agent.name === name)!.id;
+      this.leadership = new Leadership(db, hub, this.id, this.agents.map((agent) => agent.name), {
+        tools: this.tools.map((tool) => tool.name),
+        present: () => this.agents.filter((agent) => !agent.blocked).map((agent) => agent.name),
+        announce: (text, wake) => {
+          this.log(null, 'leader', text);
+          this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: text }, 'system', { to: this.agents.filter((agent) => wake.includes(agent.name)).map((agent) => agent.id) });
+        },
+        leaderGone: (name) => this.leaderGone(id(name)),
+      });
+      for (const agent of this.agents) agent.files.mayRead = (path) => this.leadership!.canRead(agent.name, path);
     }
     this.applyLimits();
     if (earlier) {
@@ -602,6 +632,12 @@ export class RunController {
       if (error instanceof BoardError || error instanceof BoundaryError) throw new InputError(error.message);
       throw error;
     }
+  }
+
+  /** The user takes the leader's powers away. */
+  removeLeader(): void {
+    if (this.status === 'ended') throw new InputError('This run has ended.');
+    if (!this.leadership?.removeByUser()) throw new InputError('The team has no leader.');
   }
 
   // ---- provider caps ---------------------------------------------------
@@ -926,7 +962,11 @@ export class RunController {
 
   /** Something addressed to the agent that it has not been shown: a message on the board, or one it asked the shared workspace for. */
   private hasMail(agent: AgentRt): boolean {
-    return this.board.hasUnread(agent.id) || agent.spaceMessages.some((message) => message.wakes);
+    return this.board.hasUnread(agent.id) || agent.spaceMessages.some((message) => message.wakes) || agent.privately.length > 0;
+  }
+
+  private takePrivate(agent: AgentRt): string[] {
+    return agent.privately.splice(0).map((message) => formatPrivate(message, agent.name));
   }
 
   private takeSpaceMessages(agent: AgentRt): string[] {
@@ -1076,6 +1116,7 @@ export class RunController {
     if ((block.kind === 'agent' || block.kind === 'context') && this.review?.pending.has(agent.id)) this.recordVerdict(agent, agent.id, 'abstain', 'Could not continue.');
     const others = this.agents.filter((other) => other !== agent && !other.blocked);
     this.space?.someoneLeft();
+    this.leadership?.someoneLeft();
     this.board.post({ id: SYSTEM_ID, name: 'Runner' }, {
       body: `**${agent.name} cannot continue** and will not answer for now. ${agent.name}'s finished work is still in the folder. If someone needs what ${agent.name} was doing, agree on the board who takes it over.${block.kind === 'agent' || block.kind === 'context' ? '' : ` You will be told here if ${agent.name} comes back.`}\n\nReason: ${block.detail}`,
     }, 'system', { to: others.map((other) => other.id) });
@@ -1120,7 +1161,7 @@ export class RunController {
   /** The handoff this agent has to review and has not been shown yet in this turn. */
   private takeReview(agent: AgentRt, turn: Turn): ReviewRequest | null {
     if (!this.review || agent.reviewDuty !== this.review.handoffId || turn.reviewing === this.review.handoffId) return null;
-    const row = this.db.get<{ id: number; proposer_name: string; body: string; outstanding: string }>('SELECT * FROM handoffs WHERE id = ?', this.review.handoffId);
+    const row = this.db.get<{ id: number; proposer_name: string; body: string; outstanding: string; extras: string | null }>('SELECT * FROM handoffs WHERE id = ?', this.review.handoffId);
     if (!row) return null;
     turn.reviewing = row.id;
     return {
@@ -1129,6 +1170,8 @@ export class RunController {
       body: row.body,
       outstanding: parseJson<string[]>(row.outstanding, []),
       again: this.review.reopened.has(agent.id),
+      extras: extrasLines(parseJson<HandoffExtras>(row.extras, NO_EXTRAS)),
+      blocked: this.review.leaderFirst ? this.leadership!.readingRules().map(ruleText) : null,
       files: agent.files.takeReviewView(),
     };
   }
@@ -1145,8 +1188,9 @@ export class RunController {
     const files = review || !agent.files.hasNews() ? [] : reviewing ? agent.files.takeReviewView(true) : agent.files.takeNews();
     const providers = this.takeProviderNews(agent);
     const messages = this.takeSpaceMessages(agent);
-    if (!review && !notifications.length && !note && !files.length && !providers.length && !messages.length) return;
-    this.tell(agent, 'update', midTurnUpdate(notifications, review, note, files, providers, { messages, changes: this.space?.news(agent.name) ?? [] }));
+    const privately = this.takePrivate(agent);
+    if (!review && !notifications.length && !note && !files.length && !providers.length && !messages.length && !privately.length) return;
+    this.tell(agent, 'update', midTurnUpdate(notifications, review, note, files, providers, { messages, changes: this.space?.news(agent.name) ?? [] }, privately));
     if (!review && !notifications.length) return;
     this.log(agent, 'turn', `${agent.name} was shown ${[review ? `handoff #${review.id} to review` : '', notifications.length ? `${notifications.length} new notification${notifications.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ')} mid-turn.`);
   }
@@ -1199,7 +1243,10 @@ export class RunController {
     const before = this.recaps.get(agent);
     if (before) {
       this.recaps.delete(agent);
-      this.tell(agent, 'briefing', recap(this.db, this.id, agent.id, before, this.workspace, this.earlier!.handoffId, this.space?.objectNames()));
+      this.tell(agent, 'briefing', recap(this.db, this.id, agent.id, before, this.workspace, this.earlier!.handoffId, this.space?.objectNames(), {
+        privately: privateMessagesOf(this.db, this.id).filter((message) => message.fromId === agent.id || message.to.includes(agent.name)).map((message) => formatPrivate(message, agent.name)),
+        leading: this.leadership?.lines(),
+      }));
     }
     agent.turnStarts.push(agent.messages.length);
     this.tell(agent, 'briefing', briefing({
@@ -1208,6 +1255,7 @@ export class RunController {
       recent,
       files: review ? [] : agent.files.takeNews(),
       space: { messages: this.takeSpaceMessages(agent), changes: this.space?.news(agent.name) ?? [] },
+      privately: this.takePrivate(agent),
       // Who is working or waiting would give away the posting order.
       providers: this.takeProviderNews(agent),
       team: this.opening ? [] : this.teamStatus(agent),
@@ -1520,12 +1568,18 @@ export class RunController {
     if (this.opening && (call.name === 'write_file' || call.name === 'edit_file' || call.name === 'delete_file' || call.name === 'move_file')) {
       return { ok: false, error: 'Nothing was changed. Files can be changed once the opening round is over; you will be told when it is. You can read files now.' };
     }
+    const restricted = this.restricted(agent, call.name, args);
+    if (restricted) {
+      this.log(agent, 'boundary', `${agent.name} was refused: ${restricted}`);
+      return { ok: false, error: restricted };
+    }
     try {
       switch (call.name) {
         case 'list_files': {
           const listing = this.workspace.list();
           this.log(agent, 'tool', `${agent.name} listed files (${listing.files.length}).`);
-          return { ok: true, files: listing.files, truncated: listing.truncated, not_listed: listing.skipped };
+          const blocked = listing.files.filter((file) => this.hides(agent)?.(file.path)).map((file) => file.path);
+          return { ok: true, files: listing.files, ...(blocked.length ? { blocked_for_you: blocked } : {}), truncated: listing.truncated, not_listed: listing.skipped };
         }
         case 'check_clock': {
           this.log(agent, 'tool', `${agent.name} checked the clock.`);
@@ -1567,6 +1621,7 @@ export class RunController {
         case 'move_file': {
           const result = this.workspace.move(author, args.path, args.to, args.base_revision);
           this.log(agent, 'file', `${agent.name} moved ${result.from} to ${result.to}.`, { path: result.to, revision: result.revision });
+          this.leadership?.moved(result.from, result.to);
           agent.files.forget(result.from);
           agent.files.saw(result.to);
           this.reopenApprovals(agent, `${result.from} (now ${result.to})`);
@@ -1575,7 +1630,7 @@ export class RunController {
         case 'search_files': {
           const query = String(args.query);
           if (!query) return { ok: false, error: 'query is empty.' };
-          const found = this.workspace.search({ query, regex: args.regex === true, matchCase: args.match_case === true, ...(args.path !== undefined ? { path: String(args.path) } : {}) });
+          const found = this.workspace.search({ query, regex: args.regex === true, matchCase: args.match_case === true, ...(args.path !== undefined ? { path: String(args.path) } : {}) }, this.hides(agent));
           this.log(agent, 'tool', `${agent.name} searched the files for "${query.slice(0, 100)}" (${found.matches.length}${found.more ? '+' : ''} found).`);
           return { ok: true, matches: found.matches, files_searched: found.files, ...(found.more ? { more: 'There are more matches than are shown. Narrow the search.' } : {}), ...(found.notSearched.length ? { not_searched: found.notSearched } : {}) };
         }
@@ -1590,7 +1645,7 @@ export class RunController {
         case 'inspect_dom': {
           const checked = inspectRequest(args);
           if (!checked.ok) return checked;
-          const seen = await this.viewer!.inspect(this.workspace.root, checked.request, this.stopSignal.signal);
+          const seen = await this.viewer!.inspect(this.folderFor(agent), checked.request, this.stopSignal.signal);
           const canceled = this.canceled(turn);
           if (canceled) return canceled;
           this.log(agent, 'tool', `${agent.name} inspected ${seen.path}${checked.request.selector ? ` (${checked.request.selector.slice(0, 100)})` : ''}.`);
@@ -1598,7 +1653,7 @@ export class RunController {
           return { ok: true, path: seen.path, title: seen.title, notes: seen.notes, console: seen.console, ...text, ...(seen.elements ? { matched: seen.elements.matched, elements: seen.elements.shown } : {}) };
         }
         case 'check_code': {
-          const found = await this.code!.check(this.workspace.root, this.workspace.list().files, args.path === undefined ? undefined : String(args.path), this.workspace.limits.maxFileBytes, this.stopSignal.signal);
+          const found = await this.code!.check(this.workspace.root, this.listedFor(agent), args.path === undefined ? undefined : String(args.path), this.workspace.limits.maxFileBytes, this.stopSignal.signal);
           const canceled = this.canceled(turn);
           if (canceled) return canceled;
           const total = found.problems.length + found.more;
@@ -1645,8 +1700,30 @@ export class RunController {
           else if (result.ok === false) this.log(agent, 'tool', `${agent.name} could not change the shared workspace: ${String(result.error)}`);
           return result;
         }
+        case 'send_private_message': {
+          // Teammates would get to say more than their one opening post.
+          if (this.opening) return { ok: false, error: 'Not sent. Private messages can be sent once the opening round is over; you will be told when it is.' };
+          const message = sendPrivately(this.db, this.hub, this.id, author, this.agents.map((other) => other.name), args, this.limits.maxPostChars);
+          this.log(agent, 'private', `${agent.name} sent a private message to ${message.to.join(', ')}.`);
+          const to = this.agents.filter((other) => message.to.includes(other.name));
+          for (const other of to) {
+            other.privately.push(message);
+            if (!other.inTurn && other.blocked?.kind !== 'absent') other.wantsTurn = true;
+          }
+          this.schedulePump();
+          const unavailable = to.filter((other) => other.blocked || this.blockFor(other)).map((other) => other.name);
+          return { ok: true, sent_to: message.to, ...(unavailable.length ? { cannot_answer_now: unavailable } : {}) };
+        }
+        case 'team_leader': {
+          if (this.opening && args.do !== undefined) return { ok: false, error: 'Nothing was done. This can be used once the opening round is over; you can open it now.' };
+          const result = this.leadership!.call(agent.name, args);
+          if (args.do === undefined) this.log(agent, 'tool', `${agent.name} opened team_leader.`);
+          else if (result.ok === false) this.log(agent, 'tool', `${agent.name} could not use team_leader: ${String(result.error)}`);
+          else if (args.do === 'vote') this.log(agent, 'leader', `${agent.name} voted ${String(args.vote)}.`);
+          return result;
+        }
         case 'finish_turn':
-          return this.finishTurn(agent, turn, args);
+          return args.action === 'propose_handoff' ? await this.proposeHandoff(agent, turn, args) : this.finishTurn(agent, turn, args);
         default:
           return { ok: false, error: `Unknown tool: ${call.name}` };
       }
@@ -1674,6 +1751,47 @@ export class RunController {
     }
   }
 
+  /** Which files are kept from this agent, or nothing when none are. */
+  private hides(agent: AgentRt): ((path: string) => boolean) | undefined {
+    const { leadership } = this;
+    return leadership?.readingRules().length ? (path) => !leadership.canRead(agent.name, path) : undefined;
+  }
+
+  private folderFor(agent: AgentRt): Folder {
+    const hides = this.hides(agent);
+    return hides ? { root: this.workspace.root, hides } : this.workspace.root;
+  }
+
+  private listedFor(agent: AgentRt) {
+    const hides = this.hides(agent);
+    const { files } = this.workspace.list();
+    return hides ? files.filter((file) => !hides(file.path)) : files;
+  }
+
+  /** What the team's leader keeps this agent from, as the reason to refuse a call. */
+  private restricted(agent: AgentRt, tool: string, args: Record<string, unknown>): string | null {
+    const { leadership } = this;
+    if (!leadership?.leader) return null;
+    // Nobody should have to approve what they are not able to look at.
+    const refused = agent.reviewDuty !== null && FOR_REVIEWING.has(tool) ? null : leadership.refusal(agent.name, 'tool', tool);
+    if (refused) return refused;
+    const changes = tool === 'write_file' || tool === 'edit_file' || tool === 'delete_file' || tool === 'move_file';
+    const paths: Array<['change' | 'read', unknown]> = [
+      ...(changes ? [['change', args.path], ['change', args.to]] as Array<['change', unknown]> : []),
+      ...(FOR_REVIEWING.has(tool) && tool !== 'search_files' ? [['read', args.path]] as Array<['read', unknown]> : []),
+      ...(tool === 'run_code' && Array.isArray(args.keep) ? args.keep.map((path): ['change', unknown] => ['change', path]) : []),
+    ];
+    for (const [what, input] of paths) {
+      if (input === undefined) continue;
+      let path: string;
+      // What is wrong with the path itself is for the tool to say.
+      try { path = resolveInside(this.workspace.root, input).rel; } catch { continue; }
+      const why = leadership.refusal(agent.name, what, path);
+      if (why) return why;
+    }
+    return null;
+  }
+
   /** The run may have ended, or this agent's connection may have been stopped, while something was loading. */
   private canceled(turn: Turn): Record<string, unknown> | null {
     return this.stillRunning() && !turn.fenced ? null : { ok: false, error: 'Canceled: the run or this provider was stopped.' };
@@ -1687,7 +1805,7 @@ export class RunController {
     // Also refuses paths that are out of bounds before anything runs.
     const before = request.keep.map((name) => this.workspace.before(name));
     request.keep = before.map((file) => file.path);
-    const ran = await this.code!.run(this.workspace.root, this.workspace.list().files, request, this.workspace.limits.maxFileBytes, this.stopSignal.signal);
+    const ran = await this.code!.run(this.workspace.root, this.listedFor(agent), request, this.workspace.limits.maxFileBytes, this.stopSignal.signal, this.hides(agent));
     const canceled = this.canceled(turn);
     if (canceled) return canceled;
     this.db.run('INSERT INTO code_runs (run_id, agent_id, agent_name, path, language, code, args, output, error, ms, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -1740,9 +1858,10 @@ export class RunController {
     return { ok: true, path, from, to, changes: cut ? changes.slice(0, COMPARE_CHARS) : changes || '(no difference)', ...(cut ? { cut: 'The difference is longer than this. Read the file for the rest.' } : {}) };
   }
 
-  private keepLook(agent: AgentRt, path: string, screen: string, steps: unknown[], notes: string[], image: Buffer, watched?: Watched): void {
-    this.db.run('INSERT INTO looks (run_id, agent_id, agent_name, path, screen, steps, notes, image, ts, seconds, sound, clip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      this.id, agent.id, agent.name, path, screen, JSON.stringify(steps), JSON.stringify(notes), image, Date.now(), watched?.seconds ?? null, watched?.sound ? JSON.stringify(watched.sound) : null, watched?.clip ?? null);
+  /** Returns the number it can be shown by in a handoff. */
+  private keepLook(agent: AgentRt, path: string, screen: string, steps: unknown[], notes: string[], image: Buffer, watched?: Watched): number {
+    return this.db.run('INSERT INTO looks (run_id, agent_id, agent_name, path, screen, steps, notes, image, ts, seconds, sound, clip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      this.id, agent.id, agent.name, path, screen, JSON.stringify(steps), JSON.stringify(notes), image, Date.now(), watched?.seconds ?? null, watched?.sound ? JSON.stringify(watched.sound) : null, watched?.clip ?? null).lastInsertRowid;
   }
 
   /** What moves and what sounds. The words are for every model; the picture, the sound and the clip for those that take them. */
@@ -1755,7 +1874,7 @@ export class RunController {
     const hears = agent.capabilities.audio === true && agent.takes.audio !== false;
     const films = args.clip === true && agent.capabilities.video === true && agent.takes.video !== false;
     if (exhibits.length + Number(shows) + Number(hears) + Number(films) > EXHIBITS_PER_RESPONSE) return TOO_MANY;
-    const seen = await this.viewer!.watch(this.workspace.root, request, this.stopSignal.signal);
+    const seen = await this.viewer!.watch(this.folderFor(agent), request, this.stopSignal.signal);
     const canceled = this.canceled(turn);
     if (canceled) return canceled;
     this.keepLook(agent, seen.path, request.screen, [...request.steps, ...request.during], [seen.movement, ...seen.notes], seen.image, seen);
@@ -1780,13 +1899,13 @@ export class RunController {
     const checked = lookRequest(args);
     if (!checked.ok) return checked;
     const { request } = checked;
-    const look = await this.viewer!.look(this.workspace.root, request, this.stopSignal.signal);
+    const look = await this.viewer!.look(this.folderFor(agent), request, this.stopSignal.signal);
     const canceled = this.canceled(turn);
     if (canceled) return canceled;
     const printed = request.printFrom !== undefined;
-    this.keepLook(agent, look.path, printed ? 'print' : request.screen, request.steps, look.notes, look.image);
+    const number = this.keepLook(agent, look.path, printed ? 'print' : request.screen, request.steps, look.notes, look.image);
     this.log(agent, 'look', `${agent.name} looked at ${look.path} ${printed ? 'as it prints' : `on a ${request.screen.replace('_', ' ')} screen`}${request.steps.length ? ` after ${request.steps.length} step${request.steps.length === 1 ? '' : 's'}` : ''}.`);
-    const result = { ok: true, path: look.path, title: look.title, [printed ? 'picture_size' : 'screen']: `${look.width}x${look.height}`, notes: look.notes };
+    const result = { ok: true, look: number, path: look.path, title: look.title, [printed ? 'picture_size' : 'screen']: `${look.width}x${look.height}`, notes: look.notes };
     if (agent.takes.image === false) return { ...result, picture: 'Not shown: vision is not available to you. This is the text on the page.', text: look.text };
     exhibits.push({ part: { type: 'image', mimeType: 'image/jpeg', dataBase64: look.image.toString('base64') }, caption: `What ${look.path} looks like at ${look.width}x${look.height}:`, text: look.text, textIs: 'the text on the page' });
     return { ...result, picture: 'In the next message.' };
@@ -1883,26 +2002,6 @@ export class RunController {
     if (owesReview) {
       return { ok: false, error: `You are reviewing handoff #${turn.reviewing}. End this turn with approve_handoff or object_to_handoff.` };
     }
-    if (action === 'propose_handoff') {
-      if (this.opening) return { ok: false, error: 'A handoff can be proposed once the opening round is over.' };
-      const replaces = this.review;
-      if (replaces) {
-        const objected = replaces.verdicts.some((entry) => entry.verdict === 'object');
-        const proposer = this.agents.find((candidate) => candidate.id === replaces.proposerId);
-        if (!objected) return { ok: false, error: `Handoff #${replaces.handoffId} is under review and nobody has objected so far. Wait for its outcome.` };
-        if (proposer !== agent && !proposer?.blocked) return { ok: false, error: `Handoff #${replaces.handoffId} has an objection; ${proposer?.name ?? 'its proposer'} can replace it. Tell them what to change.` };
-      }
-      if (!turn.held && turn.steps < this.limits.turnSteps && (this.hasMail(agent) || agent.files.hasNews())) {
-        turn.held = true;
-        return { ok: false, error: 'New messages or file changes arrived while you were writing this. Read them below, then propose the handoff again, corrected if needed.' };
-      }
-      const body = typeof args.handoff === 'string' ? args.handoff.trim() : '';
-      if (!body) return { ok: false, error: 'propose_handoff needs the handoff text in "handoff".' };
-      const outstanding = Array.isArray(args.outstanding) ? args.outstanding.map((item) => String(item).trim()).filter(Boolean).slice(0, 30) : [];
-      this.startReview(agent, body, outstanding, replaces);
-      turn.finished = { action, note };
-      return { ok: true, status: 'Under review by your teammates.' };
-    }
     if (action === 'continue' || action === 'wait') {
       turn.finished = { action, note };
       return { ok: true };
@@ -1910,28 +2009,184 @@ export class RunController {
     return { ok: false, error: 'action must be one of: continue, wait, propose_handoff, approve_handoff, object_to_handoff.' };
   }
 
+  // ---- proposing a handoff ---------------------------------------------
+
+  private async proposeHandoff(agent: AgentRt, turn: Turn, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const refused = this.refuseProposal(agent, turn, args);
+    if (refused) return refused;
+    const body = String(args.handoff).trim();
+    const extras = readExtras(args);
+    if (typeof extras === 'string') return { ok: false, error: extras };
+    const shown = readHandoff(body);
+    let files: string[] = [];
+    if (shown.sources.length || shown.problems.length || extras.page || extras.start.length) {
+      const checked = await this.checkHandoff(agent, extras, shown);
+      const canceled = this.canceled(turn);
+      if (canceled) return canceled;
+      if (checked.problems.length) return { ok: false, error: `Not proposed yet. ${checked.problems.join(' ')}` };
+      files = checked.files;
+      // Teammates went on working while the pages were opened.
+      const now = this.refuseProposal(agent, turn, args);
+      if (now) return now;
+    }
+    const outstanding = Array.isArray(args.outstanding) ? args.outstanding.map((item) => String(item).trim()).filter(Boolean).slice(0, 30) : [];
+    this.startReview(agent, body, outstanding, this.review, extras, files);
+    const note = typeof args.note === 'string' && args.note.trim() ? args.note.trim().slice(0, 300) : undefined;
+    turn.finished = { action: 'propose_handoff', note };
+    return { ok: true, status: this.leadership?.leader && this.review?.leaderFirst ? `${this.leadership.leader} sees it first.` : 'Under review by your teammates.' };
+  }
+
+  /**
+   * What would not work if the user got this handoff: files that are not there,
+   * charts that cannot be drawn, pages and programs that fail. Pages are opened
+   * and programs run, once each.
+   */
+  private async checkHandoff(agent: AgentRt, extras: HandoffExtras, shown: { sources: string[]; problems: string[] }): Promise<{ problems: string[]; files: string[] }> {
+    const problems = [...shown.problems];
+    const files: string[] = [];
+    let bytes = 0;
+    const mayRead = (path: string) => {
+      const why = this.leadership?.refusal(agent.name, 'read', path);
+      if (why) problems.push(why);
+      return !why;
+    };
+    for (const source of shown.sources) {
+      const thing = shownThing(source);
+      if ('look' in thing) {
+        if (!this.db.get('SELECT 1 FROM looks WHERE run_id = ? AND id = ?', this.id, thing.look)) problems.push(`There is no look:${thing.look}. The number is in the result of look_at_page.`);
+        continue;
+      }
+      try {
+        const file = readShown(this.workspace.root, thing.path);
+        if (!mayRead(file.path)) continue;
+        bytes += file.data.length;
+        files.push(file.path);
+      } catch (error) {
+        if (!(error instanceof FileError || error instanceof BoundaryError)) throw error;
+        problems.push(`"${source.slice(0, 200)}" cannot be shown: ${error.message}`);
+      }
+    }
+    if (bytes > MAX_HANDOFF_BYTES) problems.push(`The files it shows are ${(bytes / 1024 / 1024).toFixed(1)} MB together; the most is ${MAX_HANDOFF_BYTES / 1024 / 1024} MB.`);
+    const opens = [...new Set([...(extras.page ? [extras.page] : []), ...extras.start.filter((one) => one.kind === 'page').map((one) => one.path)])];
+    const checks = [
+      ...opens.map((path) => async () => {
+        const file = resolveInside(this.workspace.root, path);
+        if (!file.exists || file.isDirectory) return `No file at ${file.rel}.`;
+        if (!mayRead(file.rel) || !this.viewer) return null;
+        const seen = await this.viewer.inspect(this.folderFor(agent), { path: file.rel, screen: 'desktop', steps: [], styles: [], textFrom: 0 }, this.stopSignal.signal);
+        const wrong = seen.notes.filter((line) => /^(Script error|Not loaded)/.test(line));
+        const problem = wrong.length ? `When ${file.rel} was opened: ${wrong.join(' ')} Fix it, or propose the handoff again as it is.` : '';
+        if (!problem || agent.toldOf.has(problem)) return null;
+        agent.toldOf.add(problem);
+        return problem;
+      }),
+      ...extras.start.filter((one) => one.kind === 'program').map((one) => async () => {
+        if (!this.code || !this.viewer) return `${one.path} cannot be a start button: programs cannot be run here. An .html page can.`;
+        if (!mayRead(resolveInside(this.workspace.root, one.path).rel)) return null;
+        const ran = await this.code.run(this.workspace.root, this.listedFor(agent), { path: one.path, language: /\.py$/i.test(one.path) ? 'python' : 'javascript', args: one.args, keep: [] }, this.workspace.limits.maxFileBytes, this.stopSignal.signal, this.hides(agent));
+        return ran.error === null ? null : `${one.path} failed when it was run: ${ran.error.slice(0, 1500)}`;
+      }),
+    ];
+    problems.push(...(await Promise.all(checks.map((check) => check().catch((error: unknown) => {
+      if (error instanceof FileError || error instanceof BoundaryError) return error.message;
+      throw error;
+    })))).filter((problem): problem is string => problem !== null));
+    if (extras.start.length || opens.length) this.log(agent, 'tool', `${agent.name}'s handoff was tried out: ${problems.length ? 'something did not work' : 'everything in it opens'}.`);
+    return { problems, files };
+  }
+
+  /** Why this agent cannot propose a handoff now, if it cannot. */
+  private refuseProposal(agent: AgentRt, turn: Turn, args: Record<string, unknown>): Record<string, unknown> | null {
+    if (turn.reviewing !== null && this.review?.handoffId === turn.reviewing && agent.reviewDuty === turn.reviewing) return { ok: false, error: `You are reviewing handoff #${turn.reviewing}. End this turn with approve_handoff or object_to_handoff.` };
+    const restricted = this.leadership?.refusal(agent.name, 'handoff');
+    if (restricted) return { ok: false, error: restricted };
+    if (this.leadership?.leader === agent.name && this.leadership.readingRules().length) return { ok: false, error: `Files are still blocked from being read, so your teammates could not review a handoff. Lift these rules first: ${this.leadership.readingRules().map((rule) => `${rule.id} (${ruleText(rule)})`).join('; ')}.` };
+    if (this.opening) return { ok: false, error: 'A handoff can be proposed once the opening round is over.' };
+    const replaces = this.review;
+    if (replaces) {
+      const objected = replaces.verdicts.some((entry) => entry.verdict === 'object');
+      const proposer = this.agents.find((candidate) => candidate.id === replaces.proposerId);
+      if (!objected) return { ok: false, error: `Handoff #${replaces.handoffId} is under review and nobody has objected so far. Wait for its outcome.` };
+      if (proposer !== agent && !proposer?.blocked) return { ok: false, error: `Handoff #${replaces.handoffId} has an objection; ${proposer?.name ?? 'its proposer'} can replace it. Tell them what to change.` };
+    }
+    if (!turn.held && turn.steps < this.limits.turnSteps && (this.hasMail(agent) || agent.files.hasNews())) {
+      turn.held = true;
+      return { ok: false, error: 'New messages or file changes arrived while you were writing this. Read them below, then propose the handoff again, corrected if needed.' };
+    }
+    if (typeof args.handoff !== 'string' || !args.handoff.trim()) return { ok: false, error: 'propose_handoff needs the handoff text in "handoff".' };
+    return null;
+  }
+
+  /** Keep a copy of what a handoff shows. A file that is gone by the second time stays as it was. */
+  private keepShown(handoffId: number, files: string[]): void {
+    for (const path of files) {
+      try {
+        const file = readShown(this.workspace.root, path);
+        this.db.run('INSERT INTO handoff_files (handoff_id, path, type, data) VALUES (?, ?, ?, ?) ON CONFLICT(handoff_id, path) DO UPDATE SET type = excluded.type, data = excluded.data', handoffId, path, file.type, file.data);
+      } catch (error) {
+        if (!(error instanceof FileError || error instanceof BoundaryError)) throw error;
+      }
+    }
+  }
+
   // ---- handoff review --------------------------------------------------
 
-  private startReview(proposer: AgentRt, body: string, outstanding: string[], replaces: Review | null): void {
+  private startReview(proposer: AgentRt, body: string, outstanding: string[], replaces: Review | null, extras: HandoffExtras, files: string[]): void {
     if (replaces) {
       this.review = null;
       this.db.run("UPDATE handoffs SET status = 'objected', resolved_at = ? WHERE id = ?", Date.now(), replaces.handoffId);
       for (const agent of this.agents) agent.reviewDuty = null;
     }
-    const reviewers = this.agents.filter((agent) => agent.id !== proposer.id && !this.blockFor(agent));
+    let reviewers = this.agents.filter((agent) => agent.id !== proposer.id && !this.blockFor(agent));
+    // While files are blocked, the leader decides whether the handoff goes on to the others.
+    const blocked = this.leadership?.readingRules() ?? [];
+    const leader = blocked.length ? reviewers.find((agent) => agent.name === this.leadership!.leader) ?? null : null;
+    if (leader) reviewers = [leader];
+    else if (blocked.length) this.leadership!.unblock();
     const handoffId = this.db.run(
-      'INSERT INTO handoffs (run_id, proposer_id, proposer_name, body, outstanding, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      this.id, proposer.id, proposer.name, body, JSON.stringify(outstanding), 'in_review', Date.now(),
+      'INSERT INTO handoffs (run_id, proposer_id, proposer_name, body, outstanding, status, created_at, extras) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      this.id, proposer.id, proposer.name, body, JSON.stringify(outstanding), 'in_review', Date.now(), extras.start.length || extras.page ? JSON.stringify(extras) : null,
     ).lastInsertRowid;
-    this.review = { handoffId, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [], reopened: new Set() };
+    this.keepShown(handoffId, files);
+    this.review = { handoffId, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [], reopened: new Set(), leaderFirst: !!leader };
+    this.askToReview(reviewers, handoffId);
+    const who = leader ? `Files are blocked from being read, so ${leader.name}, who leads the team, decides first whether to unblock them and pass it on.`
+      : `${blocked.length ? `${this.leadership!.leader} cannot decide about the blocked files now, so they were unblocked. ` : ''}${reviewers.length ? `Under review by ${reviewers.map((agent) => agent.name).join(', ')}.` : 'No other agent is available to review it.'}`;
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `${proposer.name} proposed handoff #${handoffId}${replaces ? `, replacing #${replaces.handoffId}` : ''}. ${who}` }, 'system', { handoffId });
+    this.log(proposer, 'handoff', `${proposer.name} proposed handoff #${handoffId}. ${who}`);
+  }
+
+  private askToReview(reviewers: AgentRt[], handoffId: number): void {
     for (const agent of reviewers) {
       agent.reviewDuty = handoffId;
       agent.reviewAttempts = 0;
       if (!agent.inTurn) agent.wantsTurn = true;
     }
-    const who = reviewers.length ? `Under review by ${reviewers.map((agent) => agent.name).join(', ')}.` : 'No other agent is available to review it.';
-    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `${proposer.name} proposed handoff #${handoffId}${replaces ? `, replacing #${replaces.handoffId}` : ''}. ${who}` }, 'system', { handoffId });
-    this.log(proposer, 'handoff', `${proposer.name} proposed handoff #${handoffId}. ${who}`);
+  }
+
+  /** The leader has decided for the handoff, or cannot decide: unblock the files and ask everyone else. */
+  private passOn(review: Review, why: string): void {
+    review.leaderFirst = false;
+    this.leadership!.unblock();
+    const decided = new Set(review.verdicts.map((entry) => entry.agentId));
+    const reviewers = this.agents.filter((agent) => agent.id !== review.proposerId && !decided.has(agent.id) && !this.blockFor(agent));
+    review.pending = new Set(reviewers.map((agent) => agent.id));
+    this.askToReview(reviewers, review.handoffId);
+    const text = `${why} No file is blocked from being read any more. Handoff #${review.handoffId} ${reviewers.length ? `is now under review by ${this.namesOf(reviewers)}` : 'has no other reviewer available'}.`;
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: text }, 'system');
+    this.log(null, 'handoff', text);
+    if (!reviewers.length) this.completeReview();
+    this.schedulePump();
+  }
+
+  /** Whoever led no longer does. A handoff that was waiting for it goes to everyone. */
+  private leaderGone(id: string): void {
+    const { review } = this;
+    const agent = this.agents.find((candidate) => candidate.id === id);
+    if (!review?.leaderFirst || !agent) return;
+    review.pending.clear();
+    agent.reviewDuty = null;
+    this.passOn(review, `${agent.name} no longer leads the team.`);
   }
 
   /** An agent wrote a file: it knows that version, and a review in progress has to take the change into account. */
@@ -1986,6 +2241,11 @@ export class RunController {
   private completeReview(): void {
     const review = this.review;
     if (!review || review.pending.size > 0 || this.status === 'ended') return;
+    if (review.leaderFirst && !review.verdicts.some((entry) => entry.verdict === 'object')) {
+      const [first] = review.verdicts;
+      this.passOn(review, first?.verdict === 'approve' ? `${first.name} approved the handoff and unblocked the files.` : `${first?.name ?? 'The leader'} gave no decision, so the files were unblocked.`);
+      return;
+    }
     this.review = null;
     const proposer = this.agents.find((agent) => agent.id === review.proposerId);
     const objections = review.verdicts.filter((entry) => entry.verdict === 'object');
@@ -1993,6 +2253,8 @@ export class RunController {
     const abstained = review.verdicts.filter((entry) => entry.verdict === 'abstain').map((entry) => entry.name);
     if (objections.length === 0) {
       this.db.run("UPDATE handoffs SET status = 'accepted', resolved_at = ? WHERE id = ?", Date.now(), review.handoffId);
+      // Files may have changed since it was proposed, and the reviewers approved them as they are now.
+      this.keepShown(review.handoffId, this.db.all<{ path: string }>('SELECT path FROM handoff_files WHERE handoff_id = ?', review.handoffId).map((file) => file.path));
       const parts = [`Handoff #${review.handoffId} by ${proposer?.name ?? 'an agent'} was accepted.`];
       parts.push(approvals.length ? `Approved by ${approvals.join(', ')}.` : 'No other agent reviewed it.');
       if (abstained.length) parts.push(`${abstained.join(', ')} did not complete a review.`);
@@ -2001,7 +2263,7 @@ export class RunController {
       return;
     }
     this.db.run("UPDATE handoffs SET status = 'objected', resolved_at = ? WHERE id = ?", Date.now(), review.handoffId);
-    const body = `Handoff #${review.handoffId} was returned to work. Objections:\n${objections.map((entry) => `- ${entry.name}: ${entry.issue ?? ''}`).join('\n')}`;
+    const body = `Handoff #${review.handoffId} was returned to work.${review.leaderFirst ? ' The blocked files stay blocked.' : ''} Objections:\n${objections.map((entry) => `- ${entry.name}: ${entry.issue ?? ''}`).join('\n')}`;
     // Everyone hears about the objections, which also wakes agents that were waiting.
     this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body }, 'system', { to: this.agents.map((agent) => agent.id), reason: 'handoff' });
     this.log(null, 'handoff', `Handoff #${review.handoffId} returned to work with ${objections.length} objection${objections.length === 1 ? '' : 's'}.`);
@@ -2121,7 +2383,7 @@ export class RunController {
       id: agent.id,
       inFlight: !!agent.turn && flying.has(agent.turn),
       queued: this.waiters.some((waiter) => waiter.agent === agent),
-      unread: this.board.unreadCount(agent.id),
+      unread: this.board.unreadCount(agent.id) + agent.privately.length,
       reviewing: agent.reviewDuty !== null,
       turns: agent.turns,
       calls: agent.calls,

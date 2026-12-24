@@ -220,6 +220,21 @@ const TYPES: Record<string, string> = {
   mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', mp4: 'video/mp4', webm: 'video/webm', wasm: 'application/wasm', webmanifest: 'application/manifest+json',
 };
 
+/** With the character set, for text. */
+export function fileType(name: string): string {
+  const type = TYPES[path.extname(name).slice(1).toLowerCase()] ?? 'application/octet-stream';
+  return /^text\/|json|javascript|svg/.test(type) ? `${type}; charset=utf-8` : type;
+}
+
+/** The working folder, with what is kept from the agent it is opened for, if anything is. */
+export type Folder = string | { root: string; hides: (path: string) => boolean };
+const rootOf = (folder: Folder) => (typeof folder === 'string' ? folder : folder.root);
+function openIn(folder: Folder, input: string) {
+  const file = resolveInside(rootOf(folder), input);
+  if (typeof folder !== 'string' && folder.hides(file.rel)) throw new FileError(`${file.rel} is blocked for you`);
+  return file;
+}
+
 /** What a browser needs from the environment. Anything else, such as API keys, stays out of it. */
 const ENV = /^(systemroot|systemdrive|windir|comspec|temp|tmp|tmpdir|home|userprofile|homedrive|homepath|appdata|localappdata|programdata|programfiles|programfiles\(x86\)|programw6432|path|lang|lc_.*|tz|xdg_runtime_dir|number_of_processors|processor_architecture)$/i;
 
@@ -317,8 +332,8 @@ class LateError extends FileError {}
 /** The page went away by itself. */
 class CrashError extends FileError {}
 
-function pageFile(root: string, input: string): string {
-  const page = resolveInside(root, input);
+function pageFile(root: Folder, input: string): string {
+  const page = openIn(root, input);
   if (!page.exists) throw new FileError(`No file at ${page.rel}.`);
   if (page.isDirectory || !/\.(html?|svg)$/i.test(page.rel)) throw new FileError(`${page.rel} is not a web page. Name an .html file.`);
   return page.rel;
@@ -338,20 +353,20 @@ export class PageViewer {
   }
 
   /** Throws a BoundaryError or FileError, with a message for the agent, when there is nothing to show. */
-  async look(root: string, request: LookRequest, signal: AbortSignal): Promise<Look> {
+  async look(root: Folder, request: LookRequest, signal: AbortSignal): Promise<Look> {
     const rel = pageFile(root, request.path);
     return this.withBrowser(signal, (browser) => this.show(browser, root, rel, request));
   }
 
   /** What moves on a page over some seconds, and what it sounds like. */
-  async watch(root: string, request: WatchRequest, signal: AbortSignal): Promise<Watched> {
+  async watch(root: Folder, request: WatchRequest, signal: AbortSignal): Promise<Watched> {
     const rel = pageFile(root, request.path);
     // The recorder has to run before anyone has clicked. What a visitor's browser would hold back is in the notes.
     return this.withBrowser(signal, (browser) => this.film(browser, root, rel, request), WATCH_MS, ['--autoplay-policy=no-user-gesture-required']);
   }
 
   /** What a picture cannot tell: the page's text, its console and facts about its elements. */
-  async inspect(root: string, request: InspectRequest, signal: AbortSignal): Promise<Inspection> {
+  async inspect(root: Folder, request: InspectRequest, signal: AbortSignal): Promise<Inspection> {
     const rel = pageFile(root, request.path);
     return this.withBrowser(signal, (browser) => this.describe(browser, root, rel, request));
   }
@@ -362,12 +377,12 @@ export class PageViewer {
   }
 
   /** Runs a program that has been put together by code-worker.ts. */
-  async runJavaScript(root: string, bundle: Bundle, args: string[], keep: string[], signal: AbortSignal): Promise<Ran> {
+  async runJavaScript(root: Folder, bundle: Bundle, args: string[], keep: string[], signal: AbortSignal): Promise<Ran> {
     return this.runProgram(root, signal, RUN_JAVASCRIPT, (name) => (name === 'job' ? { type: 'application/json', body: JSON.stringify({ ...bundle, args, keep, limit: MAX_KEPT_BYTES }) } : null));
   }
 
   /** Runs a Python program with the packages that have been fetched. `dir` holds Python itself and those packages. */
-  async runPython(root: string, python: { dir: string; packages: PyPackage[] }, program: PythonProgram, signal: AbortSignal): Promise<Ran> {
+  async runPython(root: Folder, python: { dir: string; packages: PyPackage[] }, program: PythonProgram, signal: AbortSignal): Promise<Ran> {
     return this.runProgram(root, signal, RUN_PYTHON, pythonFiles(python.dir, { ...program, limit: MAX_KEPT_BYTES, lock: lockOf(python.dir, python.packages) }));
   }
 
@@ -379,7 +394,7 @@ export class PageViewer {
     }, RUN_MS);
   }
 
-  private async runProgram(root: string, signal: AbortSignal, runner: string, own: OwnFiles): Promise<Ran> {
+  private async runProgram(root: Folder, signal: AbortSignal, runner: string, own: OwnFiles): Promise<Ran> {
     const notes = new Notes(['disk', 'missing files']);
     const output = new Output();
     let started = Date.now();
@@ -411,7 +426,7 @@ export class PageViewer {
   }
 
   /** An empty page that can load the files the app gives it under /.app/, the working folder's if there is one, and nothing else. */
-  private async programPage(browser: Browser, root: string | null, notes: Notes, own: OwnFiles): Promise<Page> {
+  private async programPage(browser: Browser, root: Folder | null, notes: Notes, own: OwnFiles): Promise<Page> {
     const context = await this.newContext(browser, SCREENS.desktop, root, notes);
     await context.route(`${ORIGIN}/.app/**`, async (route) => {
       const name = decodeURIComponent(new URL(route.request().url()).pathname).slice('/.app/'.length);
@@ -483,7 +498,7 @@ export class PageViewer {
   }
 
   /** A window onto the working folder, or onto nothing if that is null, and never onto a network. */
-  private async newContext(browser: Browser, screen: { width: number; height: number; mobile: boolean }, root: string | null, notes: Notes): Promise<BrowserContext> {
+  private async newContext(browser: Browser, screen: { width: number; height: number; mobile: boolean }, root: Folder | null, notes: Notes): Promise<BrowserContext> {
     const context = await browser.newContext({
       viewport: { width: screen.width, height: screen.height },
       isMobile: screen.mobile, hasTouch: screen.mobile,
@@ -501,7 +516,7 @@ export class PageViewer {
   }
 
   /** Opens the page and carries out the steps. */
-  private async open(browser: Browser, root: string, rel: string, request: Visit, notes: Notes, heard?: ConsoleLines, first?: string): Promise<Page> {
+  private async open(browser: Browser, root: Folder, rel: string, request: Visit, notes: Notes, heard?: ConsoleLines, first?: string): Promise<Page> {
     const context = await this.newContext(browser, SCREENS[request.screen], root, notes);
     if (first) await context.addInitScript(first);
     const page = await context.newPage();
@@ -522,7 +537,7 @@ export class PageViewer {
     return page;
   }
 
-  private async show(browser: Browser, root: string, rel: string, request: LookRequest): Promise<Look> {
+  private async show(browser: Browser, root: Folder, rel: string, request: LookRequest): Promise<Look> {
     const notes = new Notes();
     const screen = SCREENS[request.screen];
     const page = await this.open(browser, root, rel, request, notes);
@@ -559,7 +574,7 @@ export class PageViewer {
     return { ...about, notes: notes.all(), image, width: shot.clip?.width ?? screen.width, height: shot.clip?.height ?? screen.height };
   }
 
-  private async film(browser: Browser, root: string, rel: string, request: WatchRequest): Promise<Watched> {
+  private async film(browser: Browser, root: Folder, rel: string, request: WatchRequest): Promise<Watched> {
     const notes = new Notes();
     const screen = SCREENS[request.screen];
     const page = await this.open(browser, root, rel, request, notes, undefined, HEAR);
@@ -624,7 +639,7 @@ export class PageViewer {
     };
   }
 
-  private async describe(browser: Browser, root: string, rel: string, request: InspectRequest): Promise<Inspection> {
+  private async describe(browser: Browser, root: Folder, rel: string, request: InspectRequest): Promise<Inspection> {
     const notes = new Notes();
     const heard = new ConsoleLines();
     const page = await this.open(browser, root, rel, request, notes, heard);
@@ -657,7 +672,7 @@ export class PageViewer {
   }
 
   /** Every request the page makes ends here: a file from the working folder, or nothing. */
-  private async answer(route: Route, root: string, notes: Notes): Promise<void> {
+  private async answer(route: Route, root: Folder, notes: Notes): Promise<void> {
     const request = route.request();
     const refuse = () => route.abort('blockedbyclient').catch(() => undefined);
     let url: URL;
@@ -670,14 +685,13 @@ export class PageViewer {
     try {
       name = decodeURIComponent(url.pathname).replace(/^\/+/, '');
       // Browsers ask for this by themselves.
-      if (name === 'favicon.ico' && !fs.existsSync(path.join(root, name))) return void await route.fulfill({ status: 204 });
+      if (name === 'favicon.ico' && !fs.existsSync(path.join(rootOf(root), name))) return void await route.fulfill({ status: 204 });
       if (request.method() !== 'GET') throw new FileError('there is no server to send it to');
-      const file = resolveInside(root, name);
+      const file = openIn(root, name);
       if (!file.exists || file.isDirectory) throw new FileError('there is no such file');
       if (fs.statSync(file.abs).size > MAX_RESOURCE_BYTES) throw new FileError('it is too large');
       if (['fetch', 'xhr'].includes(request.resourceType())) notes.add('disk', `The page fetches ${file.rel}. That works here, but browsers refuse it when the file is opened straight from disk without a web server.`);
-      const type = TYPES[path.extname(file.rel).slice(1).toLowerCase()] ?? 'application/octet-stream';
-      await route.fulfill({ status: 200, contentType: /^text\/|json|javascript|svg/.test(type) ? `${type}; charset=utf-8` : type, body: fs.readFileSync(file.abs) });
+      await route.fulfill({ status: 200, contentType: fileType(file.rel), body: fs.readFileSync(file.abs) });
     } catch (error) {
       if (error instanceof FileError || error instanceof BoundaryError) notes.add('missing files', `Not loaded: ${oneLine(name, 200)} (${oneLine(error.message)})`);
       await route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not found' }).catch(() => undefined);

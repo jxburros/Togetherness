@@ -10,6 +10,6 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5173,
-    proxy: { '/api': { target: `http://127.0.0.1:${apiPort}`, changeOrigin: false } },
+    proxy: Object.fromEntries(['/api', '/open', '/play'].map((path) => [path, { target: `http://127.0.0.1:${apiPort}`, changeOrigin: false }])),
   },
 });

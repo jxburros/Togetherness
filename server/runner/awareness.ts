@@ -45,6 +45,9 @@ export class FileAwareness {
   /** The same for files that are not text, which nobody reads as such. */
   private toldMade = 0;
 
+  /** Whether a leader lets the agent read this file. If not, it hears that the file changed and not how. */
+  mayRead: (path: string) => boolean = () => true;
+
   constructor(private workspace: Workspace, private agentId: string) {}
 
   /** The agent has just read or written this file. */
@@ -127,7 +130,7 @@ export class FileAwareness {
       if (news && !news.has(path)) continue;
       const entry = this.describe(path, changes);
       const before = this.knownOf(path, changes);
-      if (entry.standing === 'older' && before) {
+      if (entry.standing === 'older' && before && this.mayRead(path)) {
         const after = this.workspace.contentAfter(changes.at(-1)!.id);
         const hunks = changedParts(path, before.content, after, Math.min(MAX_FILE_DIFF_CHARS, room));
         if (hunks !== null) {
@@ -150,6 +153,7 @@ export class FileAwareness {
    */
   catchUp(input: unknown, base: string): { revision: string; diff: string } | null {
     const current = this.workspace.read(input);
+    if (!this.mayRead(current.path)) return null;
     const seen = this.known.get(current.path);
     const before = seen?.revision === base ? seen.content : this.workspace.contentAt(current.path, base);
     if (before === null) return null;

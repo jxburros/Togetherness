@@ -268,7 +268,7 @@ const MATCHER = new vm.Script(`(() => {
 })()`);
 
 /** Search the text files in the folder, or in one folder or file of it, line by line. */
-export function searchFiles(root: string, request: SearchRequest, limits: WorkspaceLimits): SearchResult {
+export function searchFiles(root: string, request: SearchRequest, limits: WorkspaceLimits, hides?: (path: string) => boolean): SearchResult {
   const source = request.regex ? request.query : request.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const flags = request.matchCase ? '' : 'i';
   try {
@@ -288,6 +288,10 @@ export function searchFiles(root: string, request: SearchRequest, limits: Worksp
   const deadline = Date.now() + SEARCH_MS;
   for (const file of listing.files) {
     if (within !== null && file.path !== within && !file.path.startsWith(`${within}/`)) continue;
+    if (hides?.(file.path)) {
+      result.notSearched.push(`${file.path} (blocked for you)`);
+      continue;
+    }
     if (file.bytes > limits.maxFileBytes) {
       result.notSearched.push(`${file.path} (too large)`);
       continue;
@@ -502,8 +506,8 @@ export class Workspace {
     return { path: resolved.rel, deleted: true };
   }
 
-  search(request: SearchRequest): SearchResult {
-    return searchFiles(this.root, request, this.limits);
+  search(request: SearchRequest, hides?: (path: string) => boolean): SearchResult {
+    return searchFiles(this.root, request, this.limits, hides);
   }
 
   media(input: unknown) {
