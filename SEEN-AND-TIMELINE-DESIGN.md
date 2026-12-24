@@ -1,6 +1,6 @@
 # Design: what agents had seen, and a timeline of the board
 
-Built, except for what is under [Later](#later). How to use it is in the [README](README.md#who-had-seen-what). This records the design and the reasons for it. Drafts, saved setups and tags for agents are part of the same update, in [RUN-SETUP-DESIGN.md](RUN-SETUP-DESIGN.md), with the order for all of it. It covers how agents receive and read posts, a record of what was in front of them when they wrote, and a timeline of the board for Jeffrey.
+Built in 0.18.0, except for what is under [Later](#later). How to use it is in the [README](README.md#who-had-seen-what). This records the design and the reasons for it. Drafts, saved setups and tags for agents are part of the same update, in [RUN-SETUP-DESIGN.md](RUN-SETUP-DESIGN.md), with the order for all of it. It covers how agents receive and read posts, a record of what was in front of them when they wrote, and a timeline of the board for Jeffrey.
 
 ## The problem
 

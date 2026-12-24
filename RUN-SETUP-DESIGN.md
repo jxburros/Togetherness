@@ -1,6 +1,6 @@
 # Design: starting runs, saved setups and tags
 
-Built. How to use it is in the [README](README.md#preparing-a-run). This records the design and the reasons for it. Part of the same update as [what agents had seen, and the timeline](SEEN-AND-TIMELINE-DESIGN.md). Nothing here reaches an agent: it only changes how Jeffrey prepares runs.
+Built in 0.18.0. How to use it is in the [README](README.md#preparing-a-run). This records the design and the reasons for it. Part of the same update as [what agents had seen, and the timeline](SEEN-AND-TIMELINE-DESIGN.md). Nothing here reaches an agent: it only changes how Jeffrey prepares runs.
 
 ## What it was like before
 
