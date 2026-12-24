@@ -167,6 +167,8 @@ interface Picture { id: number; name: string; data: Buffer }
 
 const stepText = (step: State['looks'][number]['steps'][number]) => [step.action, step.selector, step.text ? `"${step.text}"` : '', step.key].filter(Boolean).join(' ');
 
+const clipName = (picture: string) => picture.replace(/\.jpg$/, '.webm');
+
 const block = (title: string, inner: string) => `<details><summary>${escape(title)}</summary>${inner}</details>`;
 
 interface ProgramRow { id: number; agent_name: string; path: string | null; language: string; code: string | null; args: string; output: string; error: string | null; ms: number; ts: number }
@@ -190,7 +192,7 @@ function timeline(state: State, programs: ProgramRow[], pictures: Picture[], cha
   }
   for (const look of state.looks) {
     const picture = pictures.find((entry) => entry.id === look.id);
-    const about = [...(look.steps.length ? [`After: ${look.steps.map(stepText).join('; ')}`] : []), ...look.notes];
+    const about = [...(look.seconds ? [`Watched for ${look.seconds} seconds.`, look.sound === null ? 'Sound could not be recorded.' : look.sound.length ? `Sound: ${look.sound.join('; ')}` : 'No sound.'] : []), ...(look.steps.length ? [`After: ${look.steps.map(stepText).join('; ')}`] : []), ...look.notes];
     add(look.at, look.agent, 'look', `<figure><figcaption>${escape(look.agent)} looked at ${escape(look.path)} (${escape(look.screen.replace('_', ' '))})</figcaption>`
       + `${about.length ? `<ul class="refs">${about.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : ''}`
       + `${picture ? `<img loading="lazy" alt="${escape(look.path)} as ${escape(look.agent)} saw it" src="data:image/jpeg;base64,${picture.data.toString('base64')}">` : ''}</figure>`);
@@ -283,8 +285,10 @@ global-board.md What this run posted on its global board, if it used one.
 workspace.md    What was in the team's shared workspace at the end, if it had one.
 transcripts/    One file per agent: what it was told, what it replied, every tool call and its result.
 changes/        Every file change as a patch, numbered in the order they were made.
-files/          The files as the run left them.
-looks/          The pictures agents saw when they looked at a page, if they did.
+files/          The files as the run left them. Sounds, pictures and others that are not
+                text are missing if they have been changed or removed since.
+looks/          The pictures agents saw when they looked at a page, if they did, and the
+                recordings of pages they watched.
 run.json        The same record as data.
 
 Diary entries and global posts you hid or deleted are left out, except that transcripts still show what
@@ -318,7 +322,7 @@ export function buildExport(db: Db, runs: RunManager, id: string): { name: strin
       name: 'run.json',
       data: JSON.stringify({
         format: 'togetherness-run', version: 1, ...rest, activity, requests,
-        looks: state.looks.map((look, index) => ({ ...look, file: pictures[index]!.name })),
+        looks: state.looks.map((look, index) => ({ ...look, file: pictures[index]!.name, clip: look.clip ? clipName(pictures[index]!.name) : null })),
         codeRuns: programs.map((program) => ({ ...program, args: parseJson<string[]>(program.args, []) })),
         changes,
         transcript: transcript.map((row) => ({ ...row, content: parseJson<unknown>(row.content, null) })),
@@ -331,8 +335,14 @@ export function buildExport(db: Db, runs: RunManager, id: string): { name: strin
     ...changes.map((change, index) => ({ name: `changes/${pad(index + 1, 4)}-${slug(change.agent_name)}-${slug(change.path)}.patch`, data: patchOf(change) })),
   ];
   entries.push(...pictures.map(({ name: file, data }) => ({ name: file, data })));
+  for (const [index, look] of state.looks.entries()) if (look.clip) entries.push({ name: clipName(pictures[index]!.name), data: runs.lookClip(id, look.id)! });
   // From the run's own records rather than the disk, which may have changed since. Paths were checked when written.
   const final = new Map(changes.map((change) => [change.path, change]));
   for (const change of final.values()) if (change.op !== 'delete') entries.push({ name: `files/${change.path}`, data: change.after });
+  // Of files that are not text there is no other copy than the one on the disk.
+  for (const file of state.made) {
+    const now = runs.madeFile(id, file.id);
+    if (now) entries.push({ name: `files/${file.path}`, data: now.data });
+  }
   return { name, zip: zip(entries.map((entry) => ({ ...entry, name: `${name}/${entry.name}` }))) };
 }

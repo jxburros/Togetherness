@@ -237,6 +237,23 @@ CREATE TABLE IF NOT EXISTS looks (
 );
 CREATE INDEX IF NOT EXISTS looks_run ON looks (run_id, id);
 
+-- Files programs made that are not text, such as sounds. Only that they were made: file_changes holds text, so
+-- their content and earlier versions are not kept.
+CREATE TABLE IF NOT EXISTS made_files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  -- 'made' or 'deleted'
+  op TEXT NOT NULL,
+  type TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  revision TEXT NOT NULL,
+  ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS made_files_run ON made_files (run_id, id);
+
 CREATE TABLE IF NOT EXISTS diary_entries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL,
@@ -436,6 +453,8 @@ export class Db {
     if (!has('run_agents', 'picture')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN picture TEXT');
     for (const table of ['models', 'agents', 'run_agents']) if (!has(table, 'capabilities')) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN capabilities TEXT`);
     for (const table of ['models', 'run_agents']) if (!has(table, 'facts')) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN facts TEXT`);
+    // For watching a page: how long, what was heard, and the recording.
+    for (const [column, type] of [['seconds', 'REAL'], ['sound', 'TEXT'], ['clip', 'BLOB']] as const) if (!has('looks', column)) this.raw.exec(`ALTER TABLE looks ADD COLUMN ${column} ${type}`);
     if (!has('run_agents', 'secret')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN secret TEXT');
     if (!has('runs', 'capability_view')) this.raw.exec('ALTER TABLE runs ADD COLUMN capability_view TEXT');
     if (!has('runs', 'report_cards')) this.raw.exec('ALTER TABLE runs ADD COLUMN report_cards INTEGER NOT NULL DEFAULT 0');

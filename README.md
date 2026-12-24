@@ -296,9 +296,10 @@ Per connection you also set **Requests at once** (1 to 25) and the two dollar ca
 | `check_clock` | The date and time, how long the run and the agent's turn have been going, and the time and calls the team has left. |
 | `finish_turn` | Continue, wait, propose a handoff, or give a review verdict. |
 | `look_at_page` | See a web page from the folder, a part of it, or how it prints. Only offered when the computer has a browser; see below. |
+| `watch_page` | Watch a page for up to ten seconds and listen to it; see below. Offered together with `look_at_page`. |
 | `inspect_dom` | The same page in words: its console, its text, or facts about its elements. Offered together with `look_at_page`. |
 | `check_code` | Find mistakes in code without running it. Only on runs that let agents run code; see [Running code](#running-code). |
-| `run_code` | Run a program and get what it prints. Needs a browser as well. |
+| `run_code` | Run a program and get what it prints, and keep files it makes. Needs a browser as well. |
 
 Writes and deletions are committed one at a time. A stale revision returns a conflict and changes nothing; unless it is very long, the difference from that revision to the current one comes with it, so the agent can redo its edit without reading the file again. The first version of every file a run touches is kept, so it can be restored from **Files** after the run, including files the run deleted; restoring reports a conflict if the file was changed outside the run after the run last touched it.
 
@@ -325,6 +326,22 @@ Looking at a page runs the scripts agents wrote for it, so it is boxed in:
 - The page can load files from the working folder only, through the same checks as `read_file`, so `.env`, `.git` and links stay out of reach.
 - It has no network at all: not the internet, not your home network, and not this app.
 
+### Watching and listening
+
+`watch_page` opens a page the same way and follows it for up to ten seconds, three unless the agent asks for another time. Before that it can take the same steps as `look_at_page`, and while watching it can click, type and press or hold keys at chosen moments. What an agent gets depends on its model:
+
+- **Every model:** when the screen was changing and when it stood still, and when there was sound, how loud it was, roughly how high, and whether it seems distorted.
+- **With vision:** one picture with up to twelve moments in order, each with its time. A shorter time puts them closer together.
+- **With audio:** the sound itself, one channel.
+- **With video, if the agent asks:** the recording. Some models look at only about one picture a second of a video, so the strip of moments usually shows movement better.
+
+The run's page keeps the recording, with sound, under **What agents saw and heard**, and the export has it. Up to about 2 MB each stays in the app's database.
+
+- Sound is taken from inside the page: Web Audio, `<audio>` and `<video>`. Sound from a frame inside the page is missing. Nothing comes out of your speakers.
+- Browsers keep a page silent until someone clicks or presses a key. The recording does not, but the agent is told when a visitor would have heard nothing.
+- It takes about twelve moments a second, so a flicker shorter than that can go unseen.
+- **OpenAI models get the words and the picture but never the sound**, also with `read_media`, because the interface the app uses for them has no way to send it.
+
 ### Running code
 
 **Let agents check and run code**, under **What agents get** on New run, gives a team two more tools. It is on unless you turn it off. Their descriptions say what they do and what they can use, and nothing about when to use them.
@@ -334,13 +351,25 @@ Looking at a page runs the scripts agents wrote for it, so it is boxed in:
 `run_code` runs a file from the folder, or code that comes with the call, and gives back what it prints and why it failed. JavaScript, TypeScript and JSX work from the start; Python once you have fetched it. A program runs in the same closed-off browser as [web pages](#looking-at-pages):
 
 - **It has no network**, and cannot reach this app, your home network or your other files.
-- **It works on a copy.** JavaScript can only read the folder. Python can write to its copy, which is then thrown away; the agent is told which files those were.
+- **It works on a copy.** What a program writes is thrown away, unless the agent named the file as one to [keep](#files-programs-make).
 - **It is stopped after 60 seconds**, and has about 1 GB of memory. No limit is set on how much of the processor it uses in that time.
 - **It is a browser, not Node.js.** There is no shell, no `npm`, no `fs` and no server. Python is [Pyodide](https://pyodide.org), which is Python built for browsers.
 
 **What agents ran**, under **Files** on the run, shows each program with its output. The export has them too.
 
 This is the browser's own sandbox: the wall that keeps any web page away from your computer. It is a strong one, but keep your browser up to date, because it is only as good as its latest fixes.
+
+#### Files programs make
+
+An agent can name up to ten files that a program makes and that should be put in the working folder, 10 MB together. That is how agents make sounds, pictures, PDFs and the like. Python writes files as usual; JavaScript has `saveFile(name, data)`.
+
+- The app puts them there, not the program, and only if the program succeeds. The [folder boundary](#folder-boundary) applies.
+- Possible kinds are text, PDF, PNG, JPEG, GIF, WebP, WAV, MP3, OGG, FLAC, M4A, MIDI, MP4, MOV and WebM. The content has to be what the name says.
+- Text is recorded like any other change.
+- **Files that are not text have no history.** Only the latest version exists, in the folder. **Restore** does not bring earlier ones back, `compare_versions` and `move_file` do not work on them, and a cleared folder comes back without them; clearing lists them first. For the same reason a program can replace only such files that a program made in the same run, and never one of yours.
+- Teammates are told about them, and one that changes during a review withdraws approvals, as with any file.
+
+They are under **Made by programs** on the run's **Files**, where you can play or open them.
 
 #### Libraries
 
@@ -545,6 +574,7 @@ npm run smoke
 - The Windows folder window is prepared but never shown in the automated tests.
 - Updating has only been tested automatically against a stand-in for GitHub.
 - Running code has been tested with Chromium on Linux and scripted agents, and every library on the starting list has been fetched and imported there once, though not used further. It has not been tried with real models, nor by hand with Edge on Windows. Importing several large Python libraries at once can take 20 seconds or more of a program's 60.
+- Watching and listening have been tested with Chromium on Linux and scripted agents, not with Edge on Windows or with a real model.
 - PDFs, sound and video have been checked as far as what the app sends, against a stand-in, and not with a real model.
 - Looking at pages has been tested with Chromium on Linux and scripted agents, not yet with Edge on Windows outside automated tests, or with real models.
 
@@ -552,7 +582,7 @@ npm run smoke
 
 - Several runs can be active at once, rather than one.
 - A finished run can be continued with the same team.
-- Ten extra agent tools: `edit_file`, `delete_file`, `move_file`, `search_files`, `compare_versions`, `read_media`, `respond_to_post`, `look_at_page`, `inspect_dom` and `check_clock`.
+- Eleven extra agent tools: `edit_file`, `delete_file`, `move_file`, `search_files`, `compare_versions`, `read_media`, `respond_to_post`, `look_at_page`, `watch_page`, `inspect_dom` and `check_clock`.
 - Agents can check and run code, with two more tools: `check_code` and `run_code`.
 - An optional shared workspace, with one more tool: `shared_workspace`.
 - Optional diaries and boards that outlive a run, with three more tools: `diary`, `read_global_board` and `post_to_global_board`.

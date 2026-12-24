@@ -1,5 +1,5 @@
 import { createTwoFilesPatch } from 'diff';
-import type { FileChange, Workspace } from '../workspace.js';
+import type { FileChange, MadeFile, Workspace } from '../workspace.js';
 
 /** Longest diff shown for one file, and for all files together. Past that, reading the file again is cheaper. */
 const MAX_FILE_DIFF_CHARS = 6000;
@@ -24,10 +24,14 @@ export interface FileNews {
   /** Who did what, in order: "edited by Annie, Neo". */
   what: string;
   /** Where the agent stands: has it read the file, and is that still the current version? */
-  standing: 'unread' | 'older' | 'current' | 'deleted';
+  standing: 'unread' | 'older' | 'current' | 'deleted' | 'made';
   /** From the version the agent last read or wrote to the current one. Only filled in for a review. */
   diff: string | null;
 }
+
+export const describeMade = (file: MadeFile): FileNews => ({
+  path: file.path, what: file.op === 'deleted' ? `deleted by ${file.agent_name}` : `made with a program by ${file.agent_name} (${file.type}, ${Math.max(1, Math.round(file.bytes / 1024))} KB)`, standing: 'made', diff: null,
+});
 
 /**
  * What one agent knows about the files: the version of each it last read or
@@ -38,6 +42,8 @@ export class FileAwareness {
   /** The run's latest change when the agent last saw, wrote or deleted a file. Nothing up to then is news about that file. */
   private seenAt = new Map<string, number>();
   private told = 0;
+  /** The same for files that are not text, which nobody reads as such. */
+  private toldMade = 0;
 
   constructor(private workspace: Workspace, private agentId: string) {}
 
@@ -87,16 +93,22 @@ export class FileAwareness {
   /** Count every change so far as told, for an agent that is given the list another way. */
   startHere(): void {
     this.told = this.workspace.lastChangeId();
+    this.toldMade = this.workspace.lastMadeId();
+  }
+
+  private unheardMade(): MadeFile[] {
+    const latest = new Map(this.workspace.madeAfter(this.toldMade).map((file) => [file.path, file]));
+    return [...latest.values()].filter((file) => file.agent_id !== this.agentId);
   }
 
   hasNews(): boolean {
-    return this.unheard().size > 0;
+    return this.unheard().size > 0 || this.unheardMade().length > 0;
   }
 
   /** Teammates' changes since the agent was last told. Each is reported once. */
   takeNews(): FileNews[] {
-    const news = [...this.unheard()].map(([path, changes]) => this.describe(path, changes));
-    this.told = this.workspace.lastChangeId();
+    const news = [...[...this.unheard()].map(([path, changes]) => this.describe(path, changes)), ...this.unheardMade().map(describeMade)];
+    this.startHere();
     return news;
   }
 
@@ -126,7 +138,8 @@ export class FileAwareness {
       }
       view.push(entry);
     }
-    this.told = this.workspace.lastChangeId();
+    view.push(...(onlyNews ? this.unheardMade() : this.workspace.made()).map(describeMade));
+    this.startHere();
     return view;
   }
 

@@ -246,7 +246,7 @@ function LeftoverList() {
               <p className="error">These files would be lost for good:</p>
               <ul className="plain lost">
                 {losing.flatMap((entry) => [
-                  ...entry.plan.lost.map((file) => <li key={`${entry.id}:${file.path}`}><code>{file.path}</code> <span className="small muted">{runName(entry)}, {file.why === 'changed' ? 'changed after the run' : 'not made by the team'}</span></li>),
+                  ...entry.plan.lost.map((file) => <li key={`${entry.id}:${file.path}`}><code>{file.path}</code> <span className="small muted">{runName(entry)}, {WHY_LOST[file.why]}</span></li>),
                   ...(entry.plan.lostCount > entry.plan.lost.length ? [<li key={entry.id}>and {entry.plan.lostCount - entry.plan.lost.length} more in {runName(entry)}</li>] : []),
                 ])}
               </ul>
@@ -308,9 +308,11 @@ export interface RunPlace {
   canClear: boolean;
 }
 
+const WHY_LOST = { changed: 'changed after the run', made: 'made by a program, so there is no copy', added: 'not made by the team' };
+
 interface ClearPlan {
   bytes: number;
-  lost: Array<{ path: string; bytes: number; why: 'added' | 'changed' }>;
+  lost: Array<{ path: string; bytes: number; why: keyof typeof WHY_LOST }>;
   lostCount: number;
   kept: number;
   token: string;
@@ -340,7 +342,7 @@ export function RunFolder({ runId, folder, place }: { runId: string; folder: str
             <>
               <p className="error">{plan.lostCount === 1 ? 'One file would be lost for good:' : `${plan.lostCount} files would be lost for good:`}</p>
               <ul className="plain lost">
-                {plan.lost.map((file) => <li key={file.path}><code>{file.path}</code> <span className="small muted">{file.why === 'changed' ? 'changed after the run' : 'not made by the team'}</span></li>)}
+                {plan.lost.map((file) => <li key={file.path}><code>{file.path}</code> <span className="small muted">{WHY_LOST[file.why]}</span></li>)}
                 {plan.lostCount > plan.lost.length ? <li>and {plan.lostCount - plan.lost.length} more</li> : null}
               </ul>
             </>

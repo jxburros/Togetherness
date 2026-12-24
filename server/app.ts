@@ -409,6 +409,27 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin', 'Content-Security-Policy': "default-src 'none'" });
     res.end(image);
   }));
+  /** Sound and video, a part at a time when asked: some browsers play nothing otherwise. */
+  const play = (req: Request, res: Response, file: { type: string; data: Buffer } | null) => {
+    if (!file) {
+      res.status(404).json({ error: 'Not found.' });
+      return;
+    }
+    res.set({ 'Content-Type': file.type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin', 'Content-Security-Policy': "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'" });
+    const asked = req.range(file.data.length);
+    if (asked === -1) {
+      res.status(416).set('Content-Range', `bytes */${file.data.length}`).end();
+      return;
+    }
+    const part = Array.isArray(asked) && asked.type === 'bytes' && asked.length === 1 ? asked[0]! : null;
+    if (part) res.status(206).set('Content-Range', `bytes ${part.start}-${part.end}/${file.data.length}`);
+    res.end(part ? file.data.subarray(part.start, part.end + 1) : file.data);
+  };
+  api.get('/runs/:id/looks/:look/clip', wrap((req, res) => {
+    const data = runs.lookClip(param(req, 'id'), Number(param(req, 'look')));
+    play(req, res, data && { type: 'video/webm', data });
+  }));
+  api.get('/runs/:id/made/:made', wrap((req, res) => play(req, res, runs.madeFile(param(req, 'id'), Number(param(req, 'made'))))));
   api.get('/runs/:id/export', wrap((req, res) => {
     const { name, zip } = buildExport(db, runs, param(req, 'id'));
     res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${name}.zip"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });

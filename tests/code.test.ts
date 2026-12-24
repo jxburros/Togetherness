@@ -279,7 +279,7 @@ describe('checking code', () => {
 describe('running code', () => {
   const run = async (files: Record<string, string>, request: { path?: string; code?: string; args?: string[] }, libraries = library(registries({}).get)) => {
     const root = folder(files);
-    return new CodeRunner(libraries, new PageViewer(browser!)).run(root, listFiles(root).files, { language: 'javascript', args: [], ...request }, 500_000, signal);
+    return new CodeRunner(libraries, new PageViewer(browser!)).run(root, listFiles(root).files, { language: 'javascript', args: [], keep: [], ...request }, 500_000, signal);
   };
 
   inBrowser('runs TypeScript with its imports, and names the line that failed', async () => {

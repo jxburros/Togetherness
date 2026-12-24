@@ -50,9 +50,9 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     `- ${has('read_global_board') || space ? 'You share the message board and the working folder with your teammates.' : 'The message board and the working folder are the only things you share with your teammates.'} Nobody on the team sees your plain-text replies or your reasoning.`,
     "- You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.",
     has('run_code')
-      ? '- You cannot reach the internet. You can run code with run_code, and look at web pages in the working folder with look_at_page.'
+      ? '- You cannot reach the internet. You can run code with run_code, and look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.'
       : has('look_at_page')
-        ? '- You cannot run code or reach the internet. You can look at web pages in the working folder with look_at_page.'
+        ? '- You cannot run code or reach the internet. You can look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.'
         : '- You cannot run code, open a browser or reach the internet.',
     '- A post wakes the agents it mentions. A reply that mentions no teammate wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes wake nobody; you are told what teammates changed when you next act.',
     '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file changes during the review, agents who had already approved are asked again. State only what is true of the files as they are now.',
@@ -153,6 +153,7 @@ const STANDING: Record<FileNews['standing'], string> = {
   older: 'you last saw an older version',
   current: 'you have seen this version',
   deleted: '',
+  made: '',
 };
 
 function fileLine(file: FileNews): string {

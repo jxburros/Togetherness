@@ -331,6 +331,11 @@ export class Providers {
     return usesResponsesApi(row.base_url ?? profileFor(row.provider === 'custom' ? 'openai-compat' : row.provider).defaultBaseUrl);
   }
 
+  /** Kinds of media this connection's API has no way to send, whatever the model takes. */
+  cannotSend(row: ConnectionRow): Array<'audio' | 'video'> {
+    return this.responsesApi(row) ? ['audio', 'video'] : [];
+  }
+
   /**
    * Responses turns tool schemas strict unless told otherwise, which makes every
    * optional argument (base_revision, reply_to, ...) required. The library does

@@ -84,6 +84,22 @@ export const RUN_JAVASCRIPT = `(async () => {
   window.setInterval = (action, ms, ...values) => { const id = often(() => run(action, values), ms); waiting.add(id); return id; };
   window.clearTimeout = window.clearInterval = (id) => { waiting.delete(id); cancel(id); cease(id); };
 
+  // Files a program makes exist only here. Those the agent asked to keep go back with the result.
+  const made = new Map();
+  let saving = Promise.resolve();
+  window.saveFile = (name, data) => {
+    const path = String(name).replaceAll('\\\\', '/').replace(/^(\\.?\\/)+/, '');
+    const save = async () => {
+      const from = typeof AudioBuffer !== 'undefined' && data instanceof AudioBuffer ? null : typeof data === 'string' || data instanceof Blob || data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : undefined;
+      if (from === null) throw new TypeError('saveFile takes the bytes of a finished file. Turn an AudioBuffer into a WAV first.');
+      if (from === undefined) throw new TypeError('saveFile takes text, a typed array, an ArrayBuffer or a Blob.');
+      made.set(path, new Uint8Array(await new Blob([from]).arrayBuffer()));
+    };
+    const done = save();
+    saving = saving.then(() => done).catch(() => undefined);
+    return done;
+  };
+
   let failure = null;
   let left = null;
   class Exit extends Error {}
@@ -129,7 +145,21 @@ export const RUN_JAVASCRIPT = `(async () => {
   // Promises that are nobody's timer, such as reading a file, get a moment each time.
   do await new Promise((resolve) => later(resolve, 60)); while (waiting.size && left === null && !failure);
   const code = left === null ? Number(process.exitCode || 0) : left;
-  return { error: failure || (code ? 'It ended with exit code ' + code + '.' : null) };
+  await saving;
+  const error = failure || (code ? 'It ended with exit code ' + code + '.' : null);
+  const kept = {};
+  const notes = [];
+  let room = job.limit;
+  if (!error) for (const name of job.keep) {
+    const data = made.get(name);
+    if (!data) continue;
+    if (data.length > room) { notes.push(name + ' was not kept: together the files are larger than ' + job.limit / 1048576 + ' MB.'); continue; }
+    room -= data.length;
+    let text = '';
+    for (let i = 0; i < data.length; i += 32768) text += String.fromCharCode(...data.subarray(i, i + 32768));
+    kept[name] = btoa(text);
+  }
+  return { error, written: [...made.keys()].sort().slice(0, 100), kept, notes };
 })()`;
 
 const START_PYTHON = `
@@ -167,7 +197,7 @@ _find\`);
   const imports = new Set(texts.flatMap((text) => { const found = find(text); return found.toJs ? found.toJs() : found; }));
   const needed = Object.values(job.lock.packages).filter((entry) => entry.imports.some((name) => imports.has(name))).map((entry) => entry.name);
   if (needed.length) await python.loadPackage(needed, quiet);
-  python.globals.set('_job', python.toPy({ entry: job.entry, code: job.code, args: job.args }));
+  python.globals.set('_job', python.toPy({ entry: job.entry, code: job.code, args: job.args, keep: job.keep, limit: job.limit }));
   const result = await python.runPythonAsync(\`
 async def _run(job):
     import json, os, sys, traceback
@@ -206,7 +236,23 @@ async def _run(job):
             full = os.path.join(folder, name)
             if os.stat(full).st_mtime != 0:
                 written.append(full[len('/work/'):])
-    return json.dumps({'error': error, 'written': sorted(written)[:100]})
+    kept = {}
+    notes = []
+    room = job['limit']
+    if error is None:
+        import base64
+        for name in job['keep']:
+            full = '/work/' + name
+            if name not in written or not os.path.isfile(full):
+                continue
+            size = os.path.getsize(full)
+            if size > room:
+                notes.append(f"{name} was not kept: together the files are larger than {job['limit'] // 1048576} MB.")
+                continue
+            room -= size
+            with open(full, 'rb') as file:
+                kept[name] = base64.b64encode(file.read()).decode()
+    return json.dumps({'error': error, 'written': sorted(written)[:100], 'kept': kept, 'notes': notes})
 await _run(_job)\`);
   return JSON.parse(result);
 })()`;

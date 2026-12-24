@@ -14,7 +14,7 @@ import { InputError } from '../providers.js';
 import { meteredFetch } from '../meter.js';
 import { MAX_OPEN_MEDIA_BYTES, MAX_WHOLE_PDF_PAGES, MEDIA_WORDS, mediaTokens, priced, type MediaKind } from '../media.js';
 import { estimateRequestTokens, partChars, type Ledger } from '../usage.js';
-import type { PageViewer, PdfView } from '../viewer.js';
+import type { PageViewer, Watched, PdfView } from '../viewer.js';
 import { BoundaryError, ConflictError, FileError, Workspace } from '../workspace.js';
 import { changedLines, FileAwareness } from './awareness.js';
 import { RETRY_BASE_MS, type ProviderGate } from './gate.js';
@@ -22,7 +22,7 @@ import type { Conversation } from './cards.js';
 import { recap } from './recap.js';
 import { mergeLimits, type Limits } from './limits.js';
 import { briefing, midTurnUpdate, systemPrompt, type OpeningView, type ReviewRequest } from './prompt.js';
-import { toolsFor, checkArguments, inspectRequest, lookRequest, runRequest } from './tools.js';
+import { toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
 import { Space } from '../space.js';
@@ -276,7 +276,7 @@ export class RunController {
   private waived = new Set<number>();
   /** The board as it was when the team was brought back, for agents who have not had their recap. */
   private recaps = new Map<AgentRt, PostView[]>();
-  private changesBefore = 0;
+  private changesBefore = '';
   private unsubscribe: () => void = () => undefined;
   private onEnded: () => void = () => undefined;
   /** Turns under way. After the run has ended they still take a moment to notice. */
@@ -336,7 +336,7 @@ export class RunController {
         // Local models are often short on context and cost nothing to re-read, so theirs is trimmed every turn.
         compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
         askReasoning: true,
-        takes: Object.fromEntries(([['image', 'vision'], ['file', 'documents'], ['audio', 'audio'], ['video', 'video']] as const).filter(([, capability]) => seed.capabilities[capability] === false).map(([kind]) => [kind, false])),
+        takes: { ...Object.fromEntries(([['image', 'vision'], ['file', 'documents'], ['audio', 'audio'], ['video', 'video']] as const).filter(([, capability]) => seed.capabilities[capability] === false).map(([kind]) => [kind, false])), ...Object.fromEntries((row ? this.providers.cannotSend(row) : []).map((kind) => [kind, false])) },
         media: [],
         announcedDown: false,
         retrying: false,
@@ -368,7 +368,7 @@ export class RunController {
     if (earlier) {
       this.callsUsed = earlier.callsUsed;
       this.accumulatedMs = earlier.activeMs;
-      this.changesBefore = this.workspace.lastChangeId();
+      this.changesBefore = this.workspace.changeStamp();
       // The recap covers what was on the board, so none of it is news or still waited for.
       const posts = this.board.all();
       for (const post of posts) this.waived.add(post.id);
@@ -1033,7 +1033,7 @@ export class RunController {
       return;
     }
     const handoff = this.earlier?.handoffId ?? null;
-    if (handoff !== null && this.workspace.lastChangeId() === this.changesBefore) {
+    if (handoff !== null && this.workspace.changeStamp() === this.changesBefore) {
       this.finish('handoff', `The team was brought back and changed no files, so handoff #${handoff} stands.`);
       return;
     }
@@ -1585,6 +1585,8 @@ export class RunController {
           return await this.readMedia(agent, turn, args, exhibits);
         case 'look_at_page':
           return await this.lookAtPage(agent, turn, args, exhibits);
+        case 'watch_page':
+          return await this.watchPage(agent, turn, args, exhibits);
         case 'inspect_dom': {
           const checked = inspectRequest(args);
           if (!checked.ok) return checked;
@@ -1681,15 +1683,39 @@ export class RunController {
     const checked = runRequest(args);
     if (!checked.ok) return checked;
     const { request } = checked;
+    if (this.opening && request.keep.length) return { ok: false, error: 'Nothing was run. Files can be kept once the opening round is over; until then leave out keep.' };
+    // Also refuses paths that are out of bounds before anything runs.
+    const before = request.keep.map((name) => this.workspace.before(name));
+    request.keep = before.map((file) => file.path);
     const ran = await this.code!.run(this.workspace.root, this.workspace.list().files, request, this.workspace.limits.maxFileBytes, this.stopSignal.signal);
     const canceled = this.canceled(turn);
     if (canceled) return canceled;
     this.db.run('INSERT INTO code_runs (run_id, agent_id, agent_name, path, language, code, args, output, error, ms, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       this.id, agent.id, agent.name, ran.entry, request.language, request.code ?? null, JSON.stringify(request.args), ran.output, ran.error, ran.ms, Date.now());
     this.log(agent, 'code', `${agent.name} ran ${ran.entry ?? `some ${request.language === 'python' ? 'Python' : 'JavaScript'}`} (${(ran.ms / 1000).toFixed(1)} s): ${ran.error === null ? 'it finished' : 'it failed'}.`);
+    const kept: Array<Record<string, unknown>> = [];
+    const notKept: Array<Record<string, unknown>> = [];
+    for (const { path, revision } of before) {
+      const file = ran.kept.find((one) => one.path === path);
+      if (!file) {
+        if (ran.error === null) notKept.push({ path, why: ran.written.includes(path) ? 'See the notes.' : 'The program did not make it.' });
+        continue;
+      }
+      try {
+        const saved = this.workspace.keep({ id: agent.id, name: agent.name }, path, file.data, revision);
+        if (saved.text) this.fileTouched(agent, saved.path, saved.unchanged);
+        else if (!saved.unchanged) this.reopenApprovals(agent, saved.path);
+        this.log(agent, 'file', `${agent.name} made ${saved.path} with a program (${saved.bytes} bytes)${saved.unchanged ? ', the same as before' : ''}.`, { path: saved.path, revision: saved.revision });
+        kept.push({ path: saved.path, revision: saved.revision, bytes: saved.bytes });
+      } catch (error) {
+        if (!(error instanceof FileError || error instanceof ConflictError || error instanceof BoundaryError)) throw error;
+        notKept.push({ path, why: error.message });
+      }
+    }
+    const thrown = ran.written.filter((path) => !request.keep.includes(path) || ran.error !== null);
     return {
       ok: true, finished: ran.error === null, output: ran.output, ...(ran.error === null ? {} : { error: ran.error.slice(0, 4000) }), seconds: Number((ran.ms / 1000).toFixed(1)),
-      ...(ran.notes.length ? { notes: ran.notes } : {}), ...(ran.written.length ? { files_thrown_away: ran.written } : {}),
+      ...(ran.notes.length ? { notes: ran.notes } : {}), ...(kept.length ? { files_kept: kept } : {}), ...(notKept.length ? { not_kept: notKept } : {}), ...(thrown.length ? { files_thrown_away: thrown } : {}),
     };
   }
 
@@ -1714,9 +1740,38 @@ export class RunController {
     return { ok: true, path, from, to, changes: cut ? changes.slice(0, COMPARE_CHARS) : changes || '(no difference)', ...(cut ? { cut: 'The difference is longer than this. Read the file for the rest.' } : {}) };
   }
 
-  private keepLook(agent: AgentRt, path: string, screen: string, steps: unknown[], notes: string[], image: Buffer): void {
-    this.db.run('INSERT INTO looks (run_id, agent_id, agent_name, path, screen, steps, notes, image, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      this.id, agent.id, agent.name, path, screen, JSON.stringify(steps), JSON.stringify(notes), image, Date.now());
+  private keepLook(agent: AgentRt, path: string, screen: string, steps: unknown[], notes: string[], image: Buffer, watched?: Watched): void {
+    this.db.run('INSERT INTO looks (run_id, agent_id, agent_name, path, screen, steps, notes, image, ts, seconds, sound, clip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      this.id, agent.id, agent.name, path, screen, JSON.stringify(steps), JSON.stringify(notes), image, Date.now(), watched?.seconds ?? null, watched?.sound ? JSON.stringify(watched.sound) : null, watched?.clip ?? null);
+  }
+
+  /** What moves and what sounds. The words are for every model; the picture, the sound and the clip for those that take them. */
+  private async watchPage(agent: AgentRt, turn: Turn, args: Record<string, unknown>, exhibits: Exhibit[]): Promise<Record<string, unknown>> {
+    const checked = watchRequest(args);
+    if (!checked.ok) return checked;
+    const { request } = checked;
+    const shows = args.sound_only !== true && agent.takes.image !== false;
+    // Unlike a file somebody asked to open, sound is only sent when the model is known to take it.
+    const hears = agent.capabilities.audio === true && agent.takes.audio !== false;
+    const films = args.clip === true && agent.capabilities.video === true && agent.takes.video !== false;
+    if (exhibits.length + Number(shows) + Number(hears) + Number(films) > EXHIBITS_PER_RESPONSE) return TOO_MANY;
+    const seen = await this.viewer!.watch(this.workspace.root, request, this.stopSignal.signal);
+    const canceled = this.canceled(turn);
+    if (canceled) return canceled;
+    this.keepLook(agent, seen.path, request.screen, [...request.steps, ...request.during], [seen.movement, ...seen.notes], seen.image, seen);
+    this.log(agent, 'look', `${agent.name} watched ${seen.path} for ${request.seconds} second${request.seconds === 1 ? '' : 's'}${seen.sound?.length ? ', with sound' : ''}.`);
+    const about = `${seen.path} over ${request.seconds} s`;
+    const base = { mimeType: '', dataBase64: '' };
+    if (shows) exhibits.push({ part: { ...base, type: 'image', mimeType: 'image/jpeg', dataBase64: seen.image.toString('base64') }, caption: `${seen.frames} moments of ${about}, left to right and then down:`, text: seen.text, textIs: 'the text on the page' });
+    if (hears && seen.wav) exhibits.push({ part: priced({ ...base, type: 'audio', mimeType: 'audio/wav', dataBase64: seen.wav.toString('base64'), filename: 'sound.wav' }, Math.ceil(request.seconds * 32)) as Exhibit['part'], caption: `What ${about} sounded like:`, text: seen.sound!.join('; '), textIs: 'what was measured of it' });
+    if (films && seen.clip) exhibits.push({ part: priced({ ...base, type: 'video', mimeType: 'video/webm', dataBase64: seen.clip.toString('base64'), filename: 'clip.webm' }, Math.ceil(request.seconds * 300)) as Exhibit['part'], caption: `The recording of ${about}:`, text: '', textIs: '' });
+    return {
+      ok: true, path: seen.path, title: seen.title, seconds: request.seconds, movement: seen.movement,
+      sound: seen.sound === null ? 'It could not be recorded.' : seen.sound.length ? seen.sound : 'None.', notes: seen.notes,
+      ...(args.sound_only === true ? {} : { picture: shows ? 'In the next message.' : 'Not shown: vision is not available to you.', ...(shows ? {} : { text: seen.text }) }),
+      ...(seen.wav ? { sound_itself: hears ? 'In the next message.' : 'Not given: audio cannot be sent to your model here.' } : {}),
+      ...(args.clip === true ? { clip: films && seen.clip ? 'In the next message.' : seen.clip ? 'Not given: video cannot be sent to your model here.' : 'It could not be made.' } : {}),
+    };
   }
 
   /** The picture itself follows the tool results, in a message of its own: not every provider takes one inside a result. */
@@ -1759,7 +1814,9 @@ export class RunController {
         return this.showPdfPages(agent, path, first, exhibits);
       }
     } else if (agent.takes[type.kind] === false) {
-      return { ok: false, error: `${path} (${type.mime}, ${size}) was not opened: your model does not take ${MEDIA_WORDS[type.kind]}.` };
+      const row = this.providers.row(agent.connectionId);
+      const unsendable = !!row && (this.providers.cannotSend(row) as MediaKind[]).includes(type.kind);
+      return { ok: false, error: `${path} (${type.mime}, ${size}) was not opened: ${unsendable ? `${MEDIA_WORDS[type.kind]} cannot be sent over your connection` : `your model does not take ${MEDIA_WORDS[type.kind]}`}.` };
     }
     if (exhibits.reduce((sum, entry) => sum + entry.part.dataBase64.length * 0.75, 0) + data.length > MAX_OPEN_MEDIA_BYTES) return { ok: false, error: 'Too much for one response together with the other files. Open it in the next one.' };
     const part = priced({ type: type.kind, mimeType: type.mime, dataBase64: data.toString('base64'), filename: path.split('/').at(-1)! }, mediaTokens(type, data.length, first?.pages ?? null)) as Exhibit['part'];

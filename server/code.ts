@@ -22,7 +22,7 @@ const MAX_COPY_FILES = 1000;
 const MAX_COPY_BYTES = 30 * 1024 * 1024;
 
 export type RunLanguage = 'javascript' | 'python';
-export interface RunRequest { path?: string; code?: string; language: RunLanguage; args: string[] }
+export interface RunRequest { path?: string; code?: string; language: RunLanguage; args: string[]; /** Files it makes that should be brought back. */ keep: string[] }
 
 export interface CheckResult { checked: string[]; problems: Problem[]; more: number; notChecked: string[] }
 
@@ -68,7 +68,7 @@ export class CodeRunner {
       if (!python) throw new FileError('Python is not available here.');
       let bytes = 0;
       const copied = listed.filter((file, index) => index < MAX_COPY_FILES && (bytes += file.bytes) <= MAX_COPY_BYTES).map((file) => file.path);
-      const ran = await this.viewer.runPython(root, { dir: this.libraries.pythonDir!, packages: Object.values(python.packages) }, { entry, code: request.code ?? '', args: request.args, files: copied }, signal);
+      const ran = await this.viewer.runPython(root, { dir: this.libraries.pythonDir!, packages: Object.values(python.packages) }, { entry, code: request.code ?? '', args: request.args, files: copied, keep: request.keep }, signal);
       if (copied.length < listed.length) ran.notes.push(`Only ${copied.length} of the ${listed.length} files in the working folder were there, because together they are too large.`);
       return { ...ran, entry };
     }
@@ -79,7 +79,7 @@ export class CodeRunner {
     if (entry === null) files.push({ path: snippet, content: request.code ?? '' });
     else if (!files.some((file) => file.path === entry)) throw new FileError(`${entry} is not among the files that can be listed, so it cannot be run.`);
     const bundle = await work<Bundle>({ kind: 'bundle', files, entry: entry ?? snippet, libraries: this.map() }, signal);
-    const ran = await this.viewer.runJavaScript(root, bundle, request.args, signal);
+    const ran = await this.viewer.runJavaScript(root, bundle, request.args, request.keep, signal);
     return { ...ran, error: ran.error && originalPlaces(ran.error, bundle), entry };
   }
 
