@@ -23,7 +23,7 @@ import { recap } from './recap.js';
 import { mergeLimits, RULES, type Limits } from './limits.js';
 import { MAX_BOARD_CHARS, newest, Reader } from './reading.js';
 import { briefing, hasBoardNews, midTurnUpdate, NO_BOARD_NEWS, systemPrompt, type BoardNews, type OpeningView, type ReviewRequest } from './prompt.js';
-import { toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
+import { HOLD_MINUTES, MAX_HOLD_MINUTES, MIN_HOLD_MINUTES, toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
 import { Space } from '../space.js';
@@ -103,6 +103,8 @@ interface Turn {
   steps: number;
   nudges: number;
   finished: { action: string; note?: string } | null;
+  /** What a turn that ended with "wait" asked to sleep through. */
+  holdFor: AgentRt['hold'];
 }
 
 /** Whether an agent's provider lets it work: `posted` when the board already says it cannot. */
@@ -176,6 +178,12 @@ interface AgentRt extends AgentSeed {
   gone: number[];
   /** Private messages that it has not been shown. */
   privately: PrivateMessage[];
+  /** It asked to sleep until everyone has responded to this post, or until this much active run time has gone. */
+  hold: { postId: number; until: number } | null;
+  /** The post it was last woken from waiting for because nothing else was going on. Once is enough until a teammate has done something, or a run could never go idle. */
+  idledOn: number | null;
+  /** Its next turn is only because of that, so it is no news to others who wait. */
+  idleWake: boolean;
   /** Problems with a handoff's pages it has been told about once. If it proposes the same again, it means to. */
   toldOf: Set<string>;
 }
@@ -429,6 +437,9 @@ export class RunController {
         context: [],
         gone: [],
         privately: [],
+        hold: null,
+        idledOn: null,
+        idleWake: false,
         toldOf: new Set(),
       };
     });
@@ -487,7 +498,7 @@ export class RunController {
       if (this.status === 'ended') return;
       const agent = this.agents.find((candidate) => candidate.id === agentId);
       // An agent that is mid-turn keeps the message in its inbox; it is shown after its next tool calls.
-      if (agent && !agent.inTurn && agent.blocked?.kind !== 'absent') agent.wantsTurn = true;
+      if (agent && !agent.inTurn && agent.blocked?.kind !== 'absent' && !this.held(agent)) agent.wantsTurn = true;
       this.schedulePump();
     });
   }
@@ -535,7 +546,8 @@ export class RunController {
       return;
     }
     this.postHolds();
-    if (this.deliverDigests(false) || this.opening) this.schedulePump();
+    const released = this.releaseHolds(false);
+    if (this.deliverDigests(false) || released || this.opening) this.schedulePump();
     this.hub.emit(`run:${this.id}`);
   }
 
@@ -558,7 +570,7 @@ export class RunController {
     if (this.opening) return false;
     const due: string[] = [];
     for (const agent of this.agents) {
-      if (agent.inTurn || agent.wantsTurn || agent.blocked) continue;
+      if (agent.inTurn || agent.wantsTurn || agent.blocked || (!now && this.held(agent))) continue;
       const oldest = this.board.oldestUnaddressed(agent.id);
       if (oldest === null) continue;
       if (!now && Date.now() - oldest < this.limits.digestSeconds * 1000) continue;
@@ -566,6 +578,28 @@ export class RunController {
       due.push(agent.name);
     }
     if (due.length) this.log(null, 'run', `Unaddressed posts handed to ${due.join(', ')}.`);
+    return due.length > 0;
+  }
+
+  /** Whether this agent asked to be left asleep and what it waits for has not happened. The user and the runner reach it all the same. */
+  private held(agent: AgentRt): boolean {
+    if (!agent.hold || this.activeMs() >= agent.hold.until || this.board.hasUrgent(agent.id)) return false;
+    return !!this.board.waitingOn(agent.hold.postId, agent.id)?.length;
+  }
+
+  /** Give a turn to agents whose wait is over, or to all that wait (`now`) when nobody is left who could end it. */
+  private releaseHolds(now: boolean): boolean {
+    const due = this.agents.filter((agent) => agent.hold && !agent.inTurn && !agent.wantsTurn && !agent.blocked
+      && (!this.held(agent) || (now && (agent.idledOn !== agent.hold.postId || this.hasMail(agent)))));
+    for (const agent of due) {
+      const missing = this.board.waitingOn(agent.hold!.postId, agent.id) ?? [];
+      if (missing.length) agent.note = `You were waiting for responses to #${agent.hold!.postId}. Still missing: ${[...this.agents.filter((other) => missing.includes(other.id)).map((other) => other.name), ...(missing.includes(USER_ID) ? ['Jeffrey'] : [])].join(', ')}. ${now ? 'Nobody else has anything to do.' : 'The time you gave is over.'}`;
+      if (now) {
+        agent.idledOn = agent.hold!.postId;
+        agent.idleWake = true;
+      }
+      agent.wantsTurn = true;
+    }
     return due.length > 0;
   }
 
@@ -1196,8 +1230,9 @@ export class RunController {
         return;
       }
     }
-    // Posts nobody has read are pending messages: hand them over rather than going idle.
-    if (this.deliverDigests(true)) {
+    // Posts nobody has read are pending messages: hand them over rather than going idle. So is what an agent slept through.
+    const released = this.releaseHolds(true);
+    if (this.deliverDigests(true) || released) {
       this.schedulePump();
       return;
     }
@@ -1426,7 +1461,7 @@ export class RunController {
   // ---- turns -----------------------------------------------------------
 
   private startTurn(agent: AgentRt): void {
-    const turn: Turn = { startedAt: Date.now(), briefed: false, held: false, fenced: false, cutForCost: false, reviewing: null, approvalReturned: false, steps: 0, nudges: 0, finished: null };
+    const turn: Turn = { startedAt: Date.now(), briefed: false, held: false, fenced: false, cutForCost: false, reviewing: null, approvalReturned: false, steps: 0, nudges: 0, finished: null, holdFor: null };
     agent.inTurn = true;
     agent.wantsTurn = false;
     agent.turn = turn;
@@ -1460,6 +1495,9 @@ export class RunController {
 
   private async runTurn(agent: AgentRt, turn: Turn): Promise<void> {
     this.compact(agent);
+    agent.hold = null;
+    if (!agent.idleWake) for (const other of this.agents) if (other !== agent) other.idledOn = null;
+    agent.idleWake = false;
     agent.turns += 1;
     this.space?.turn(this.agents.reduce((sum, other) => sum + other.turns, 0));
     try {
@@ -1640,7 +1678,8 @@ export class RunController {
       this.setState(agent, 'ready', finished.note ?? null);
     } else {
       // Messages that arrived during the turn are pending work: the agent goes again rather than idling.
-      agent.wantsTurn = agent.note !== null || this.hasMail(agent) || agent.reviewDuty !== null;
+      agent.hold = turn.holdFor;
+      agent.wantsTurn = agent.note !== null || agent.reviewDuty !== null || (agent.hold ? !this.held(agent) : this.hasMail(agent));
       this.setState(agent, agent.wantsTurn ? 'ready' : 'waiting', finished.note ?? null);
     }
     this.log(agent, 'turn', `${agent.name} ended turn ${agent.turns}: ${finished.action}${finished.note ? ` (${finished.note})` : ''}.`);
@@ -2011,7 +2050,7 @@ export class RunController {
           const to = this.agents.filter((other) => message.to.includes(other.name));
           for (const other of to) {
             other.privately.push(message);
-            if (!other.inTurn && other.blocked?.kind !== 'absent') other.wantsTurn = true;
+            if (!other.inTurn && other.blocked?.kind !== 'absent' && !this.held(other)) other.wantsTurn = true;
           }
           this.schedulePump();
           const unavailable = to.filter((other) => other.blocked || this.blockFor(other)).map((other) => other.name);
@@ -2363,6 +2402,18 @@ export class RunController {
       return { ok: false, error: `You are reviewing handoff #${turn.reviewing}. End this turn with approve_handoff or object_to_handoff.` };
     }
     if (action === 'continue' || action === 'wait') {
+      if (action === 'wait' && args.until_answered !== undefined) {
+        const postId = Number(args.until_answered);
+        const missing = this.board.waitingOn(postId, agent.id);
+        if (!missing) return { ok: false, error: `#${postId} is not a post of yours that asks for responses. Give the number of one that does, or leave out until_answered.` };
+        if (!missing.length) {
+          // Nothing to sleep through. Holding on to it would wake the agent again at once, for ever.
+          turn.finished = { action, note };
+          return { ok: true, note: `Everyone has already responded to #${postId}, so this is an ordinary wait.` };
+        }
+        const minutes = Math.min(MAX_HOLD_MINUTES, Math.max(MIN_HOLD_MINUTES, Number(args.minutes ?? HOLD_MINUTES)));
+        turn.holdFor = { postId, until: this.activeMs() + minutes * 60_000 };
+      }
       turn.finished = { action, note };
       return { ok: true };
     }
