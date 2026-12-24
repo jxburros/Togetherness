@@ -535,3 +535,8 @@ a.btn.chipbtn.on { color: var(--accent-text); }
 .qr { image-rendering: pixelated; max-width: 100%; }
 .fact-line { display: block; }
 .fields > p.full { margin: 0; }
+.looks video { display: block; width: 100%; aspect-ratio: 4 / 3; background: #000; border: 1px solid var(--text); margin-bottom: .4rem; }
+.looks .small a { color: var(--link); text-decoration: underline; }
+.made-file { display: grid; gap: .5rem; padding: .7rem .4rem; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.made-file img, .made-file video { max-width: min(100%, 20rem); max-height: 14rem; }
+.made-file audio { width: min(100%, 24rem); }

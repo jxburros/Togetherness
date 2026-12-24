@@ -89,6 +89,9 @@ const MAX_PROBLEMS = 60;
 
 function check(task: Extract<CodeTask, { kind: 'check' }>): { problems: Problem[]; more: number } {
   const files = new Map(task.files.map((file) => [WORK + file.path, file.content]));
+  // What run_code gives programs besides what browsers have. Outside the working folder, so that it is no file of theirs.
+  const GIVEN = '/given.d.ts';
+  files.set(GIVEN, 'declare function saveFile(name: string, data: string | Blob | BufferSource): Promise<void>;');
   const problems: Problem[] = [];
   const only = new Set(task.only);
   for (const file of task.files) {
@@ -145,7 +148,7 @@ function check(task: Extract<CodeTask, { kind: 'check' }>): { problems: Problem[
     getNewLine: () => '\n',
     writeFile: () => undefined,
   };
-  const program = ts.createProgram({ rootNames: code.map((file) => WORK + file.path), options, host });
+  const program = ts.createProgram({ rootNames: [GIVEN, ...code.map((file) => WORK + file.path)], options, host });
   let more = 0;
   for (const file of code) {
     if (!only.has(file.path)) continue;

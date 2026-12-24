@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import type { Db } from './db.js';
-import { MAX_MEDIA_BYTES, mediaType, type MediaType } from './media.js';
+import { KEEPABLE_WORDS, keepableType, MAX_MEDIA_BYTES, mediaType, type MediaType } from './media.js';
 import { samePath } from './paths.js';
 
 export const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
@@ -355,6 +355,11 @@ export interface FileChange {
   moved: string | null;
 }
 
+/** A file that is not text, made by a program. */
+export interface MadeFile { id: number; path: string; agent_id: string; agent_name: string; op: 'made' | 'deleted'; type: string; bytes: number; revision: string; ts: number }
+
+export type Kept = { path: string; revision: string; bytes: number; text: boolean; unchanged: boolean };
+
 /** One version of a file, for compare_versions. */
 export interface FileVersion { revision: string | null; by: string | null; what: string; at: number | null }
 
@@ -381,7 +386,76 @@ export class Workspace {
   ) {}
 
   list() {
-    return listFiles(this.root, this.limits);
+    const listing = listFiles(this.root, this.limits);
+    // Larger files are not read for a list, but those that programs made have their revision on record.
+    const made = new Map(this.made().map((file) => [file.path, file]));
+    for (const file of listing.files) if (file.revision === null && made.get(file.path)?.bytes === file.bytes) file.revision = made.get(file.path)!.revision;
+    return listing;
+  }
+
+  // ---- files that are not text ----
+
+  /** The files that programs made in this run and that are not text, as they were last made. */
+  made(): MadeFile[] {
+    return this.db.all<MadeFile>("SELECT * FROM made_files WHERE id IN (SELECT MAX(id) FROM made_files WHERE run_id = ? GROUP BY path) AND op = 'made' ORDER BY path", this.runId);
+  }
+
+  madeAfter(id: number): MadeFile[] {
+    return this.db.all<MadeFile>('SELECT * FROM made_files WHERE run_id = ? AND id > ? ORDER BY id', this.runId, id);
+  }
+
+  lastMadeId(): number {
+    return this.db.get<{ id: number | null }>('SELECT MAX(id) AS id FROM made_files WHERE run_id = ?', this.runId)?.id ?? 0;
+  }
+
+  /** Differs whenever the run has changed any file. */
+  changeStamp(): string {
+    return `${this.lastChangeId()}/${this.lastMadeId()}`;
+  }
+
+  /** A made file's content, if it is still what the program left. */
+  madeContent(file: MadeFile): Buffer | null {
+    const state = this.currentState(file.path);
+    return state.ok && state.exists && state.hash === file.revision ? fs.readFileSync(state.abs) : null;
+  }
+
+  /** The clean path and the revision of whatever is there, for `keep` to compare with later. */
+  before(input: unknown): { path: string; revision: string | null } {
+    const resolved = resolveInside(this.root, input);
+    if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder.`);
+    return { path: resolved.rel, revision: resolved.exists ? revisionOf(fs.readFileSync(resolved.abs)) : null };
+  }
+
+  /**
+   * Put a file that a program made into the working folder. `seen` is what was
+   * there when the program started, so that nothing newer is replaced. Text goes
+   * through the run's records like any other change. The rest is not recorded,
+   * so it may only replace what a program of this run made: anything else could
+   * not be brought back.
+   */
+  keep(author: Author, input: string, data: Buffer, seen: string | null): Kept {
+    if (isText(data)) {
+      const result = this.commit(author, input, 'write', seen, () => data.toString('utf8'));
+      return { path: result.path, revision: result.revision, bytes: result.bytes, text: true, unchanged: result.unchanged };
+    }
+    const resolved = resolveInside(this.root, input);
+    if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder.`);
+    const type = keepableType(resolved.rel, data);
+    if (!type) throw new FileError(`${resolved.rel} is not of a kind that can be kept, or its name has another ending than its content. These can: ${KEEPABLE_WORDS}.`);
+    const now = resolved.exists ? revisionOf(fs.readFileSync(resolved.abs)) : null;
+    const revision = revisionOf(data);
+    if (now !== seen) throw new ConflictError(`${resolved.rel} was changed by someone else while the program ran.`, now);
+    if (this.db.get('SELECT 1 FROM file_originals WHERE run_id = ? AND path = ?', this.runId, resolved.rel)) throw new FileError(`${resolved.rel} has been a text file in this run. Use another name.`);
+    if (now !== null && !this.made().some((file) => file.path === resolved.rel && file.revision === now)) throw new FileError(`${resolved.rel} already exists and was not made by a program in this run, so it could not be brought back. Use another name.`);
+    if (now === revision) return { path: resolved.rel, revision, bytes: data.length, text: false, unchanged: true };
+    fs.mkdirSync(path.dirname(resolved.abs), { recursive: true });
+    fs.writeFileSync(resolved.abs, data);
+    this.recordMade(author, resolved.rel, 'made', type, data.length, revision);
+    return { path: resolved.rel, revision, bytes: data.length, text: false, unchanged: false };
+  }
+
+  private recordMade(author: Author, rel: string, op: MadeFile['op'], type: string, bytes: number, revision: string): void {
+    this.db.run('INSERT INTO made_files (run_id, path, agent_id, agent_name, op, type, bytes, revision, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', this.runId, rel, author.id, author.name, op, type, bytes, revision, Date.now());
   }
 
   read(input: unknown) {
@@ -400,6 +474,13 @@ export class Workspace {
     if (!resolved.exists) throw new ConflictError(`${resolved.rel} no longer exists.`, null);
     if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder; only files can be deleted.`);
     const bytes = fs.readFileSync(resolved.abs);
+    const made = this.made().find((file) => file.path === resolved.rel && file.revision === revisionOf(bytes));
+    if (made) {
+      if (base !== made.revision) throw new ConflictError(`${resolved.rel} changed since revision ${base}.`, made.revision);
+      fs.unlinkSync(resolved.abs);
+      this.recordMade(author, resolved.rel, 'deleted', made.type, 0, '');
+      return { path: resolved.rel, deleted: true };
+    }
     if (bytes.length > this.limits.maxFileBytes) throw new FileError(`${resolved.rel} is too large to delete from here.`);
     const before = decodeText(bytes, resolved.rel);
     const beforeRevision = revisionOf(bytes);

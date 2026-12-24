@@ -278,7 +278,7 @@ export class ReportCards {
         onErrorMessage: (full) => { explanation = full; },
       })), {
         model: who.model,
-        messages,
+        messages: this.providers.sendable(row, messages),
         tools: native ? who.tools : undefined,
         maxTokens: model?.max_output_tokens ?? undefined,
         providerOptions: { ...(native ? this.providers.toolOptions(row, who.tools) : undefined), ...(who.askReasoning ? this.providers.reasoningOptions(row, who.model) : undefined) },

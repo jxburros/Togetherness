@@ -48,7 +48,9 @@ interface RunState {
   files: Array<{ path: string; created: boolean; deleted: boolean; disk: string; changes: Array<{ id: number; agent_name: string; op: string; ts: number }> }>;
   usage: Array<{ connectionId: string; connectionName: string; usage: any; byModel: Array<{ model: string; requests: number; cost: number }> }>;
   connections: Array<{ id: string; name: string; kind: string; currency: string; cap: CapView }>;
-  looks: Array<{ id: number; agent: string; path: string; screen: string; steps: Array<{ action: string; selector?: string; text?: string; key?: string }>; notes: string[]; at: number }>;
+  looks: Array<{ id: number; agent: string; path: string; screen: string; steps: Array<{ action: string; selector?: string; text?: string; key?: string }>; notes: string[]; at: number; seconds: number | null; sound: string[] | null; clip: boolean }>;
+  /** Files that are not text, made by agents' programs. */
+  made: Array<{ id: number; path: string; agent: string; type: string; bytes: number; at: number; there: boolean }>;
   cards: Card[];
   diary: DiaryEntry[];
   /** Null when the run has no shared workspace. */
@@ -121,7 +123,7 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
         </aside>
       </div>
       {shown === 'workspace' && data.space ? <SpacePanel space={data.space} agents={data.agents} live={!ended} onView={view} /> : null}
-      {shown === 'files' ? <><FilesPanel state={data} open={openFile} onOpen={setOpenFile} />{ended && data.files.length && run.place.clearedAt === null ? <Restore state={data} /> : null}<ProgramsPanel state={data} /><LooksPanel state={data} /></> : null}
+      {shown === 'files' ? <><FilesPanel state={data} open={openFile} onOpen={setOpenFile} /><MadePanel state={data} />{ended && data.files.length && run.place.clearedAt === null ? <Restore state={data} /> : null}<ProgramsPanel state={data} /><LooksPanel state={data} /></> : null}
       {shown === 'team' ? <Team state={data} onView={view} /> : null}
       {shown === 'diaries' ? <DiaryPanel entries={data.diary} /> : null}
       {shown === 'global' && run.globalBoard ? <GlobalPostsPanel board={run.globalBoard} posts={data.globalPosts} /> : null}
@@ -295,7 +297,7 @@ function Summary({ state, onOpenFile, onView }: { state: RunState; onOpenFile: (
         <div className="left-open">
           <h2>Left open</h2>
           {open.length ? <ul>{open.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>The team listed nothing.</p>}
-          {run.outcome === 'handoff' ? <p className="small muted">Approval means the reviewers read the files. {looked ? `Agents looked at the pages in a browser ${looked === 1 ? 'once' : `${looked} times`}, but could not run anything else, so try it yourself.` : 'Nobody has tried it out yet.'}</p> : null}
+          {run.outcome === 'handoff' ? <p className="small muted">Approval means the reviewers read the files. {looked ? `Agents looked at or watched the pages in a browser ${looked === 1 ? 'once' : `${looked} times`}, but could not run anything else, so try it yourself.` : 'Nobody has tried it out yet.'}</p> : null}
         </div>
         <div>
           <h2>Files</h2>
@@ -549,7 +551,7 @@ function FilesPanel({ state, open, onOpen }: { state: RunState; open: string | n
   const opened = state.files.find((file) => file.path === open);
   return (
     <div className="files-panel">
-      {state.files.length === 0 ? <p className="muted">No file changes yet.</p> : null}
+      {state.files.length === 0 && !state.made.length ? <p className="muted">No file changes yet.</p> : null}
       <div className={state.files.length > 9 ? 'files many' : 'files'}>
         {state.files.map((file) => {
           const names = [...new Set(file.changes.map((change) => change.agent_name))];
@@ -568,6 +570,28 @@ function FilesPanel({ state, open, onOpen }: { state: RunState; open: string | n
           <FileDiff key={opened.path} runId={state.run.id} path={opened.path} writes={opened.changes.length} />
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** Files the run's history has no copy of, to play or open. */
+function MadePanel({ state }: { state: RunState }) {
+  if (!state.made.length) return null;
+  return (
+    <div className="looks-panel">
+      <h2>Made by programs</h2>
+      <p className="small muted">Sounds, pictures and other files that are not text. Only the latest version exists, in the working folder. Restore does not bring back earlier ones.</p>
+      <ul className="list">
+        {state.made.map((file) => {
+          const address = `/api/runs/${state.run.id}/made/${file.id}`;
+          return (
+            <li key={file.id} className="made-file">
+              <div><strong>{file.there ? <a href={address} target="_blank" rel="noreferrer">{file.path}</a> : file.path}</strong> <span className="small muted">{file.agent} · {file.type} · {Math.max(1, Math.round(file.bytes / 1024))} KB{file.there ? '' : ' · changed or removed since'}</span></div>
+              {!file.there ? null : /^audio\/(?!midi)/.test(file.type) ? <audio controls preload="none" src={address} aria-label={file.path} /> : /^video/.test(file.type) ? <video controls preload="none" src={address} aria-label={file.path} /> : /^image/.test(file.type) ? <img loading="lazy" src={address} alt={file.path} /> : null}
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -617,11 +641,16 @@ function LooksPanel({ state }: { state: RunState }) {
   return (
     <div className="looks-panel">
       <div className="row between">
-        <h2>What agents saw</h2>
+        <h2>What agents saw{state.looks.some((look) => look.sound?.length) ? ' and heard' : ''}</h2>
         {newest.length > 12 ? <button className="btn link small" onClick={() => setAll(!all)}>{all ? 'Show recent' : `Show all ${newest.length}`}</button> : null}
       </div>
       <div className="looks">
-        {(all ? newest : newest.slice(0, 12)).map((look) => (
+        {(all ? newest : newest.slice(0, 12)).map((look) => look.clip ? (
+          <div key={look.id}>
+            <video controls preload="none" poster={`/api/runs/${state.run.id}/looks/${look.id}`} src={`/api/runs/${state.run.id}/looks/${look.id}/clip`} aria-label={`Recording of ${look.path}`} />
+            <strong>{look.agent}</strong> <span className="small muted">{timeOfDay(look.at)} · watched {look.path} for {look.seconds} s, {look.screen.replace('_', ' ')} · {look.sound === null ? 'sound not recorded' : look.sound.length ? 'with sound' : 'no sound'} · <a href={`/api/runs/${state.run.id}/looks/${look.id}`} target="_blank" rel="noreferrer">what the agent got</a></span>
+          </div>
+        ) : (
           <a key={look.id} href={`/api/runs/${state.run.id}/looks/${look.id}`} target="_blank" rel="noreferrer">
             <img loading="lazy" src={`/api/runs/${state.run.id}/looks/${look.id}`} alt={look.screen === 'print' ? `${look.path} as it prints` : look.screen === 'pdf' ? `Pages of ${look.path}` : `${look.path} on a ${look.screen.replace('_', ' ')} screen`} />
             <strong>{look.agent}</strong> <span className="small muted">{timeOfDay(look.at)} · {look.path}, {look.screen.replace('_', ' ')}{look.steps.length ? `, after ${look.steps.length} step${look.steps.length === 1 ? '' : 's'}` : ''}{look.notes.length ? ` · ${look.notes.length} note${look.notes.length === 1 ? '' : 's'}` : ''}</span>

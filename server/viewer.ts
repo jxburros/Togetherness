@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { Browser, BrowserContext, Page, Route } from 'playwright-core';
 import type { Bundle, CodeFile, Problem } from './code-worker.js';
 import type { PyPackage } from './libraries.js';
+import { describeSound, samplesOf } from './sound.js';
+import { HEAR, MAKE_FILM, type Film } from './watching.js';
 import { CHECK_PYTHON, RUN_JAVASCRIPT, RUN_PYTHON } from './viewer-programs.js';
 import { BoundaryError, FileError, resolveInside } from './workspace.js';
 
@@ -65,6 +67,38 @@ export interface LookRequest extends Visit {
   region?: Region;
   /** Show the page as it prints, from this sheet on. */
   printFrom?: number;
+}
+
+/** A step taken while watching. */
+export interface TimedStep extends Step {
+  /** Seconds after the watching began. */
+  at: number;
+  /** For a key: how long it is held down, in seconds. */
+  hold?: number;
+}
+
+export interface WatchRequest extends Visit {
+  seconds: number;
+  during: TimedStep[];
+  /** Watch only this element's place on the screen, or this part of the screen. */
+  element?: string;
+  region?: Region;
+}
+export const MAX_WATCH_SECONDS = 10;
+
+/** What happened on a page over some seconds. */
+export interface Watched extends Look {
+  seconds: number;
+  /** How many moments the picture shows. */
+  frames: number;
+  /** When the screen changed and when it did not. */
+  movement: string;
+  /** When there was sound and what kind. Null when it could not be recorded. */
+  sound: string[] | null;
+  /** The sound itself, if there was any. */
+  wav: Buffer | null;
+  /** WebM, with the sound. For the user, and for models that take video. */
+  clip: Buffer | null;
 }
 
 export interface InspectRequest extends Visit {
@@ -132,10 +166,18 @@ export interface Ran {
   notes: string[];
   /** Files it made or changed in its copy of the folder. Python only. */
   written: string[];
+  /** The ones that were asked for, in full. */
+  kept: Array<{ path: string; data: Buffer }>;
   ms: number;
 }
 
-interface PythonProgram { entry: string | null; code: string; args: string[]; files: string[] }
+interface PythonProgram { entry: string | null; code: string; args: string[]; files: string[]; keep: string[] }
+/** What a program's page gives back. Files are Base64. */
+interface Outcome { error: string | null; written?: string[]; kept?: Record<string, string>; notes?: string[] }
+
+/** Of the files a program may have kept, together. */
+export const MAX_KEPT_BYTES = 10 * 1024 * 1024;
+export const MAX_KEPT_FILES = 10;
 
 /** All looks together, from starting the browser to the picture. */
 const LOOK_MS = Number(process.env.TOGETHERNESS_LOOK_MS ?? 30_000);
@@ -145,6 +187,11 @@ const RUN_MS = Number(process.env.TOGETHERNESS_RUN_CODE_MS ?? 60_000);
 const OUTPUT_CHARS = { first: 8000, last: 4000 };
 /** What a program may use. Without this, it could take all of the computer's memory. */
 const RUN_MEMORY_MB = 1024;
+/** Watching, from starting the browser to the finished clip. */
+const WATCH_MS = Number(process.env.TOGETHERNESS_WATCH_MS ?? 60_000);
+/** Between two frames while watching, at least. */
+const FRAME_MS = 80;
+const STRIP_FRAMES = 12;
 const CLOSE_MS = 3000;
 /** A program that has not let the browser answer for this long is taken for dead. Only a single step of its own that takes longer, such as sorting many millions of numbers, could be wronged. */
 const SILENT_MS = Number(process.env.TOGETHERNESS_SILENT_MS ?? 8000);
@@ -296,6 +343,13 @@ export class PageViewer {
     return this.withBrowser(signal, (browser) => this.show(browser, root, rel, request));
   }
 
+  /** What moves on a page over some seconds, and what it sounds like. */
+  async watch(root: string, request: WatchRequest, signal: AbortSignal): Promise<Watched> {
+    const rel = pageFile(root, request.path);
+    // The recorder has to run before anyone has clicked. What a visitor's browser would hold back is in the notes.
+    return this.withBrowser(signal, (browser) => this.film(browser, root, rel, request), WATCH_MS, ['--autoplay-policy=no-user-gesture-required']);
+  }
+
   /** What a picture cannot tell: the page's text, its console and facts about its elements. */
   async inspect(root: string, request: InspectRequest, signal: AbortSignal): Promise<Inspection> {
     const rel = pageFile(root, request.path);
@@ -308,13 +362,13 @@ export class PageViewer {
   }
 
   /** Runs a program that has been put together by code-worker.ts. */
-  async runJavaScript(root: string, bundle: Bundle, args: string[], signal: AbortSignal): Promise<Ran> {
-    return this.runProgram(root, signal, RUN_JAVASCRIPT, (name) => (name === 'job' ? { type: 'application/json', body: JSON.stringify({ ...bundle, args }) } : null));
+  async runJavaScript(root: string, bundle: Bundle, args: string[], keep: string[], signal: AbortSignal): Promise<Ran> {
+    return this.runProgram(root, signal, RUN_JAVASCRIPT, (name) => (name === 'job' ? { type: 'application/json', body: JSON.stringify({ ...bundle, args, keep, limit: MAX_KEPT_BYTES }) } : null));
   }
 
   /** Runs a Python program with the packages that have been fetched. `dir` holds Python itself and those packages. */
   async runPython(root: string, python: { dir: string; packages: PyPackage[] }, program: PythonProgram, signal: AbortSignal): Promise<Ran> {
-    return this.runProgram(root, signal, RUN_PYTHON, pythonFiles(python.dir, { ...program, lock: lockOf(python.dir, python.packages) }));
+    return this.runProgram(root, signal, RUN_PYTHON, pythonFiles(python.dir, { ...program, limit: MAX_KEPT_BYTES, lock: lockOf(python.dir, python.packages) }));
   }
 
   /** Mistakes in how Python files are written. They are read, not run. */
@@ -329,7 +383,10 @@ export class PageViewer {
     const notes = new Notes(['disk', 'missing files']);
     const output = new Output();
     let started = Date.now();
-    const done = (error: string | null, written: string[] = []): Ran => ({ output: output.all(), error, notes: notes.all(), written, ms: Date.now() - started });
+    const done = (error: string | null, outcome: Partial<Outcome> = {}): Ran => ({
+      output: output.all(), error, notes: [...notes.all(), ...(outcome.notes ?? []).map((line) => oneLine(line))], written: outcome.written ?? [], ms: Date.now() - started,
+      kept: Object.entries(outcome.kept ?? {}).map(([name, data]) => ({ path: name, data: Buffer.from(data, 'base64') })),
+    });
     try {
       return await this.withBrowser(signal, async (browser) => {
         started = Date.now();
@@ -341,10 +398,10 @@ export class PageViewer {
         // Told directly: the call into the page may not notice that the page is gone.
         const crashed = new Promise<never>((_resolve, reject) => { page.on('crash', () => reject(new CrashError('It ended abruptly.'))); });
         const watch = new AbortController();
-        const result = await Promise.race([page.evaluate<{ error: string | null; written?: string[] }>(runner), crashed, gone(page, watch.signal)]).finally(() => watch.abort());
+        const result = await Promise.race([page.evaluate<Outcome>(runner), crashed, gone(page, watch.signal)]).finally(() => watch.abort());
         // What was printed last may still be on its way.
         await pause(50);
-        return done(result.error, result.written);
+        return done(result.error, result);
       }, RUN_MS, [`--js-flags=--max-old-space-size=${RUN_MEMORY_MB} --wasm-max-mem-pages=${RUN_MEMORY_MB * 16}`]);
     } catch (error) {
       if (error instanceof LateError) return done(`Stopped after ${Math.round(RUN_MS / 1000)} seconds: it was still running.`);
@@ -444,8 +501,9 @@ export class PageViewer {
   }
 
   /** Opens the page and carries out the steps. */
-  private async open(browser: Browser, root: string, rel: string, request: Visit, notes: Notes, heard?: ConsoleLines): Promise<Page> {
+  private async open(browser: Browser, root: string, rel: string, request: Visit, notes: Notes, heard?: ConsoleLines, first?: string): Promise<Page> {
     const context = await this.newContext(browser, SCREENS[request.screen], root, notes);
+    if (first) await context.addInitScript(first);
     const page = await context.newPage();
     this.listen(context, page, notes, heard);
 
@@ -499,6 +557,71 @@ export class PageViewer {
     }
     const image = await page.screenshot({ type: 'jpeg', quality: 85, timeout: LOOK_MS, ...shot });
     return { ...about, notes: notes.all(), image, width: shot.clip?.width ?? screen.width, height: shot.clip?.height ?? screen.height };
+  }
+
+  private async film(browser: Browser, root: string, rel: string, request: WatchRequest): Promise<Watched> {
+    const notes = new Notes();
+    const screen = SCREENS[request.screen];
+    const page = await this.open(browser, root, rel, request, notes, undefined, HEAR);
+    const facts = await page.evaluate<Facts>(MEASURE(screen.width));
+    let clip: Region = { x: 0, y: 0, width: screen.width, height: screen.height };
+    if (request.element !== undefined || request.region) {
+      let wanted = request.region;
+      if (!wanted) {
+        const shot = await elementShot(page, request.element!, screen);
+        const scrolled = shot.fullPage ? await page.evaluate<{ x: number; y: number }>('({ x: Math.round(scrollX), y: Math.round(scrollY) })') : { x: 0, y: 0 };
+        wanted = { ...shot.clip, x: shot.clip.x - scrolled.x, y: shot.clip.y - scrolled.y };
+      }
+      const [x, y] = [Math.max(0, Math.round(wanted.x)), Math.max(0, Math.round(wanted.y))];
+      clip = { x, y, width: Math.min(screen.width - x, Math.round(wanted.width)), height: Math.min(screen.height - y, Math.round(wanted.height)) };
+      if (clip.width < 1 || clip.height < 1) throw new FileError(`That part is not on the screen, which is ${screen.width}x${screen.height} pixels. Scroll to it with a step first.`);
+      notes.add('layout', `Shows only the ${clip.width}x${clip.height} pixels at ${x}, ${y} on the screen.`);
+    }
+
+    // A page can take away what the recorder needs; the pictures are still worth having.
+    const hears = await page.evaluate<boolean>('window.__togethernessHearing ? __togethernessHearing.begin().then(() => true, () => false) : false').catch(() => false);
+    const began = Date.now();
+    const since = () => (Date.now() - began) / 1000;
+    const acting = (async () => {
+      for (const [index, step] of request.during.entries()) {
+        await pause(Math.max(0, step.at * 1000 - (Date.now() - began)));
+        if (since() >= request.seconds) { notes.add('steps', `Step ${index + 1} while watching (${describeStep(step)}) was not reached in time.`); break; }
+        try {
+          if (step.action === 'press') await page.keyboard.press(step.key ?? '', { delay: Math.min((step.hold ?? 0.08) * 1000, Math.max(80, (request.seconds - since()) * 1000)) });
+          else await perform(page, step);
+        } catch (error) {
+          notes.add('steps', `Step ${index + 1} while watching (${describeStep(step)}) did not work, and the steps after it were skipped: ${whyNot(error)}`);
+          break;
+        }
+      }
+    })();
+    const frames: Array<{ at: number; data: Buffer }> = [];
+    do {
+      const at = since();
+      frames.push({ at, data: await page.screenshot({ type: 'jpeg', quality: 80, timeout: LOOK_MS, clip }) });
+      await pause(Math.max(0, FRAME_MS - (since() - at) * 1000));
+    } while (since() < request.seconds);
+    const heard = hears ? await page.evaluate<{ sound: string; early: boolean }>('__togethernessHearing.end()').catch(() => null) : null;
+    await acting;
+    const after = await page.evaluate<Facts>(MEASURE(screen.width));
+    // So that a busy page does not disturb what is put together next.
+    await page.context().close();
+
+    const strip = pick(frames.map((frame) => frame.at), request.seconds);
+    const columns = Math.min(strip.length, clip.width > clip.height ? 4 : 6);
+    const fit = (width: number, height: number) => { const scale = Math.min(2, width / clip.width, height / clip.height); return { width: Math.max(1, Math.round(clip.width * scale)), height: Math.max(1, Math.round(clip.height * scale)) }; };
+    const film = await makeFilm(browser, frames.map((frame) => frame.data), heard && Buffer.from(heard.sound, 'base64'), {
+      times: frames.map((frame) => frame.at), strip, columns, cell: fit(Math.floor(1560 / columns) - 6, 560), clip: fit(Math.min(640, clip.width), Math.min(844, clip.height)), seconds: request.seconds, sound: heard !== null,
+    });
+    const wav = film.wav === null ? null : Buffer.from(film.wav, 'base64');
+    const { samples, rate } = wav ? samplesOf(wav) : { samples: new Float32Array(), rate: 1 };
+    const sound = wav && describeSound(samples, rate);
+    if (sound?.length && heard!.early) notes.add('sound', 'Some of the sound was started before anyone had clicked or pressed a key. Browsers usually keep a page silent until then, so a visitor might not hear it.');
+    return {
+      path: rel, title: oneLine(after.title || facts.title, 200), text: clipText(after.text), notes: notes.all(), seconds: request.seconds,
+      image: Buffer.from(film.strip, 'base64'), width: film.width, height: film.height, frames: strip.length,
+      movement: movementOf(frames), sound, wav: sound?.length ? wav : null, clip: film.clip === null ? null : Buffer.from(film.clip, 'base64'),
+    };
   }
 
   private async describe(browser: Browser, root: string, rel: string, request: InspectRequest): Promise<Inspection> {
@@ -577,6 +700,46 @@ export class PageViewer {
       notes.add('new windows', 'The page opened another window, which was closed.');
       other.close().catch(() => undefined);
     });
+  }
+}
+
+/** The frames nearest to moments spread evenly over the time. */
+function pick(times: number[], seconds: number): number[] {
+  const count = Math.min(STRIP_FRAMES, times.length);
+  const wanted = Array.from({ length: count }, (_, i) => (count > 1 ? (i * seconds) / (count - 1) : 0));
+  return [...new Set(wanted.map((moment) => times.reduce((best, at, i) => (Math.abs(at - moment) < Math.abs(times[best]! - moment) ? i : best), 0)))];
+}
+
+/** Two pictures of the same thing are the same to the byte. */
+function movementOf(frames: Array<{ at: number; data: Buffer }>): string {
+  const changes = frames.flatMap((frame, i) => (i && !frame.data.equals(frames[i - 1]!.data) ? [i] : []));
+  if (!changes.length) return 'Nothing on the screen changed.';
+  const spans: Array<[number, number]> = [];
+  for (const i of changes) {
+    const last = spans.at(-1);
+    if (last && frames[i]!.at - last[1] < 0.3) last[1] = frames[i]!.at; else spans.push([frames[i - 1]!.at, frames[i]!.at]);
+  }
+  const shown = spans.slice(0, 10).map(([from, to]) => `${from.toFixed(1)} to ${to.toFixed(1)} s`).join(', ');
+  return `The screen was changing from ${shown}${spans.length > 10 ? ' and later' : ''}. Otherwise it stood still.`;
+}
+
+/** Puts frames and sound together in a tab that has only those. */
+async function makeFilm(browser: Browser, frames: Buffer[], sound: Buffer | null, job: Parameters<typeof MAKE_FILM>[0]): Promise<Film> {
+  const context = await browser.newContext({ acceptDownloads: false, serviceWorkers: 'block', permissions: [] });
+  try {
+    await context.route('**/*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== ORIGIN) return route.abort('blockedbyclient');
+      if (url.pathname === '/') return route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html>' });
+      if (url.pathname === '/sound' && sound) return route.fulfill({ status: 200, contentType: 'audio/webm', body: sound });
+      const frame = frames[Number(/^\/frame\/(\d+)$/.exec(url.pathname)?.[1] ?? NaN)];
+      return frame ? route.fulfill({ status: 200, contentType: 'image/jpeg', body: frame }) : route.fulfill({ status: 404, body: '' });
+    });
+    const page = await context.newPage();
+    await page.goto(`${ORIGIN}/`);
+    return await page.evaluate<Film>(MAKE_FILM(job));
+  } finally {
+    await context.close().catch(() => undefined);
   }
 }
 

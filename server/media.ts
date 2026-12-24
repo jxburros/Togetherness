@@ -41,6 +41,20 @@ export function mediaType(data: Buffer): MediaType | null {
   return null;
 }
 
+/** Files that are not text and that a program may leave in the working folder, by the ending each kind must have. */
+const KEEPABLE: Record<string, RegExp> = {
+  'application/pdf': /\.pdf$/i, 'image/png': /\.png$/i, 'image/jpeg': /\.jpe?g$/i, 'image/gif': /\.gif$/i, 'image/webp': /\.webp$/i,
+  'audio/wav': /\.wav$/i, 'audio/ogg': /\.(ogg|oga|opus)$/i, 'audio/flac': /\.flac$/i, 'audio/mpeg': /\.mp3$/i, 'audio/mp4': /\.m4a$/i, 'audio/midi': /\.midi?$/i,
+  'video/mp4': /\.mp4$/i, 'video/quicktime': /\.mov$/i, 'video/webm': /\.webm$/i,
+};
+export const KEEPABLE_WORDS = 'text, PDF, PNG, JPEG, GIF, WebP, WAV, MP3, OGG, FLAC, M4A, MIDI, MP4, MOV and WebM';
+
+/** The type of a file a program made, if its content is of a kind that may be kept and its name says the same. */
+export function keepableType(name: string, data: Buffer): string | null {
+  const mime = data.toString('latin1', 0, 4) === 'MThd' ? 'audio/midi' : mediaType(data)?.mime;
+  return mime && KEEPABLE[mime]!.test(name) ? mime : null;
+}
+
 /**
  * About what a file costs to send, in tokens. Providers charge for a PDF by the
  * page and for sound and video by the second, which is guessed here from

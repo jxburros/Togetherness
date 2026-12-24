@@ -3,7 +3,8 @@ import { validateToolArgs, type ToolSpec } from '@jxburros/ai-nugget/agent';
 import type { RunLanguage, RunRequest } from '../code.js';
 import { MAX_GLOBAL_POST_CHARS, MAX_TITLE_CHARS } from '../global-board.js';
 import { SPACE_WORDS } from '../space.js';
-import { MAX_STEPS, SCREENS, SHEETS_AT_ONCE, type InspectRequest, type LookRequest, type Region, type Step, type Visit } from '../viewer.js';
+import { KEEPABLE_WORDS } from '../media.js';
+import { MAX_KEPT_FILES, MAX_STEPS, MAX_WATCH_SECONDS, SCREENS, SHEETS_AT_ONCE, type InspectRequest, type TimedStep, type WatchRequest, type LookRequest, type Region, type Step, type Visit } from '../viewer.js';
 
 /**
  * What every agent can do. toolsFor adds what a run has besides. The list a run
@@ -223,6 +224,46 @@ export const LOOK_TOOL: ToolSchema = {
   },
 };
 
+const REGION = {
+  type: 'object',
+  description: 'Only this part of the screen, in pixels from its top left corner.',
+  properties: { x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' } },
+  required: ['x', 'y', 'width', 'height'],
+};
+
+/** Offered together with look_at_page. */
+export const WATCH_TOOL: ToolSchema = {
+  name: 'watch_page',
+  description: 'Watch a web page from the working folder for some seconds and listen to it. Returns one picture with moments in order and their times, when the screen was changing, and when there was sound, how loud and how high. A model that takes audio also gets the sound itself. Like look_at_page, it opens the page fresh.',
+  parameters: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'The .html file, relative to the working folder.' },
+      seconds: { type: 'number', description: `How long to watch, up to ${MAX_WATCH_SECONDS}. Default 3. A shorter time shows moments closer together.` },
+      screen: SCREEN,
+      steps: { ...STEPS, description: `Up to ${MAX_STEPS} things to do on the page before the watching begins, in order.` },
+      while_watching: {
+        type: 'array',
+        description: `Up to ${MAX_STEPS} things to do during it, in order.`,
+        items: {
+          type: 'object',
+          properties: {
+            at: { type: 'number', description: 'Seconds after the watching began. Default 0.' },
+            ...STEPS.items.properties,
+            hold: { type: 'number', description: 'For "press": seconds to hold the key down.' },
+          },
+          required: ['action'],
+        },
+      },
+      element: { type: 'string', description: 'CSS selector: watch only the place where this element is at the start.' },
+      region: REGION,
+      sound_only: { type: 'boolean', description: 'Leave out the picture.' },
+      clip: { type: 'boolean', description: 'Also get the recording itself. Needs a model that takes video.' },
+    },
+    required: ['path'],
+  },
+};
+
 /** Offered together with look_at_page. */
 export const INSPECT_TOOL: ToolSchema = {
   name: 'inspect_dom',
@@ -258,13 +299,14 @@ export function codeTools(languages: Languages): ToolSchema[] {
   const libraries = known.map(([language, names]) => `${NAMES[language]}${language === 'python' ? ' (with its standard library)' : ''}: ${names.join(', ') || 'none'}.`).join(' ');
   return [check, {
     name: 'run_code',
-    description: `Run a program and get what it prints. It runs by itself in a browser on a copy of the working folder: no internet, no input, no Node.js, about a minute and 1 GB of memory at most. The files it makes are thrown away. JavaScript includes TypeScript and JSX. Libraries it can import: ${libraries} No others can be added.`,
+    description: `Run a program and get what it prints. It runs by itself in a browser on a copy of the working folder: no internet, no input, no Node.js, about a minute and 1 GB of memory at most. The files it makes are thrown away, except those named in keep. ${languages.python ? 'Python makes files as usual. ' : ''}In JavaScript, saveFile(name, data) makes one from text, bytes or a Blob. JavaScript includes TypeScript and JSX. Libraries it can import: ${libraries} No others can be added.`,
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'The file to run, relative to the working folder.' },
         code: { type: 'string', description: 'Instead of path: the code to run, as if it were a file in the working folder.' },
         language: { type: 'string', enum: known.map(([language]) => language), description: 'With code: what it is written in.' },
+        keep: { type: 'array', items: { type: 'string' }, description: `Up to ${MAX_KEPT_FILES} files the program makes that should be put in the working folder if it succeeds, by their paths there. Possible kinds: ${KEEPABLE_WORDS}. Earlier versions are kept only of text.` },
         args: { type: 'array', items: { type: 'string' }, description: `Arguments for the program${languages.python ? ', in process.argv or sys.argv' : ', in process.argv'}.` },
       },
     },
@@ -274,12 +316,14 @@ export function codeTools(languages: Languages): ToolSchema[] {
 export function runRequest(args: Record<string, unknown>): Checked<RunRequest> {
   if ((args.path === undefined) === (args.code === undefined)) return { ok: false, error: 'Pass either path or code.' };
   const list = (Array.isArray(args.args) ? args.args : []).map(String);
+  const keep = [...new Set((Array.isArray(args.keep) ? args.keep : []).map(String))];
+  if (keep.length > MAX_KEPT_FILES) return { ok: false, error: `At most ${MAX_KEPT_FILES} files can be kept.` };
   if (args.path !== undefined) {
     const path = String(args.path);
-    return { ok: true, request: { path, language: /\.py$/i.test(path.trim()) ? 'python' : 'javascript', args: list } };
+    return { ok: true, request: { path, language: /\.py$/i.test(path.trim()) ? 'python' : 'javascript', args: list, keep } };
   }
   if (args.language === undefined) return { ok: false, error: 'code needs a language.' };
-  return { ok: true, request: { code: String(args.code), language: args.language as RunLanguage, args: list } };
+  return { ok: true, request: { code: String(args.code), language: args.language as RunLanguage, args: list, keep } };
 }
 
 /**
@@ -381,7 +425,7 @@ export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: bool
   const base = run.diary || run.globalBoard || run.space
     ? TOOL_SCHEMAS.map((tool) => (tool.name === 'post_message' ? { ...tool, description: "Publish a message on your team's message board, for teammates or Jeffrey." } : tool))
     : TOOL_SCHEMAS;
-  return [...base, ...(run.look ? [LOOK_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : [])];
+  return [...base, ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : [])];
 }
 
 type Checked<T> = { ok: true; request: T } | { ok: false; error: string };
@@ -389,14 +433,35 @@ type Checked<T> = { ok: true; request: T } | { ok: false; error: string };
 /** What look_at_page and inspect_dom have in common, checked beyond its shape. */
 function visit(args: Record<string, unknown>): Checked<Visit> {
   const steps = (Array.isArray(args.steps) ? args.steps : []) as Step[];
-  if (steps.length > MAX_STEPS) return { ok: false, error: `At most ${MAX_STEPS} steps.` };
+  const wrong = wrongStep(steps);
+  if (wrong) return { ok: false, error: wrong };
+  return { ok: true, request: { path: String(args.path), screen: (args.screen as Visit['screen']) ?? 'desktop', steps } };
+}
+
+function wrongStep(steps: Step[]): string | null {
+  if (steps.length > MAX_STEPS) return `At most ${MAX_STEPS} steps.`;
   for (const [index, step] of steps.entries()) {
     const missing = step.action === 'press' ? (step.key ? null : 'a key')
       : step.action === 'type' ? (step.selector && typeof step.text === 'string' ? null : 'a selector and text')
         : step.selector || step.text ? null : 'a selector or text';
-    if (missing) return { ok: false, error: `Step ${index + 1} (${step.action}) needs ${missing}.` };
+    if (missing) return `Step ${index + 1} (${step.action}) needs ${missing}.`;
   }
-  return { ok: true, request: { path: String(args.path), screen: (args.screen as Visit['screen']) ?? 'desktop', steps } };
+  return null;
+}
+
+export function watchRequest(args: Record<string, unknown>): Checked<WatchRequest> {
+  const checked = visit(args);
+  if (!checked.ok) return checked;
+  const seconds = args.seconds === undefined ? 3 : Number(args.seconds);
+  if (!(seconds >= 0.5 && seconds <= MAX_WATCH_SECONDS)) return { ok: false, error: `seconds goes from 0.5 to ${MAX_WATCH_SECONDS}.` };
+  const during = (Array.isArray(args.while_watching) ? args.while_watching : []) as Array<Step & { at?: number; hold?: number }>;
+  const wrong = wrongStep(during);
+  if (wrong) return { ok: false, error: `while_watching: ${wrong}` };
+  const timed: TimedStep[] = during.map((step) => ({ ...step, at: Number(step.at ?? 0) }));
+  if (timed.some((step, i) => step.at < 0 || step.at >= seconds || (i > 0 && step.at < timed[i - 1]!.at))) return { ok: false, error: 'while_watching: the times go up from 0 and stay below seconds.' };
+  const region = args.region as Region | undefined;
+  if (region && args.element !== undefined) return { ok: false, error: 'Use element or region, not both.' };
+  return { ok: true, request: { ...checked.request, seconds, during: timed, ...(args.element !== undefined ? { element: String(args.element) } : {}), ...(region ? { region } : {}) } };
 }
 
 export function lookRequest(args: Record<string, unknown>): Checked<LookRequest> {

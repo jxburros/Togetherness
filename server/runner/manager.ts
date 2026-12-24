@@ -490,6 +490,7 @@ export class RunManager {
       usage: this.ledger.runUsage(id),
       connections,
       looks: this.looks(id),
+      made: this.made(id),
       codeRuns: this.codeRuns(id),
       cards: this.cards.list(id),
       diary: diaryOf(this.db, id),
@@ -529,14 +530,34 @@ export class RunManager {
 
   /** What agents saw when they looked at pages, without the pictures themselves. */
   looks(id: string) {
-    return this.db.all<{ id: number; agent_name: string; path: string; screen: string; steps: string; notes: string; ts: number }>(
-      'SELECT id, agent_name, path, screen, steps, notes, ts FROM looks WHERE run_id = ? ORDER BY id', id,
-    ).map((look) => ({ id: look.id, agent: look.agent_name, path: look.path, screen: look.screen, steps: parseJson<Step[]>(look.steps, []), notes: parseJson<string[]>(look.notes, []), at: look.ts }));
+    return this.db.all<{ id: number; agent_name: string; path: string; screen: string; steps: string; notes: string; ts: number; seconds: number | null; sound: string | null; clip: number }>(
+      'SELECT id, agent_name, path, screen, steps, notes, ts, seconds, sound, clip IS NOT NULL AS clip FROM looks WHERE run_id = ? ORDER BY id', id,
+    ).map((look) => ({ id: look.id, agent: look.agent_name, path: look.path, screen: look.screen, steps: parseJson<Step[]>(look.steps, []), notes: parseJson<string[]>(look.notes, []), at: look.ts, seconds: look.seconds, sound: parseJson<string[] | null>(look.sound, null), clip: look.clip === 1 }));
   }
 
   lookImage(id: string, look: number): Buffer | null {
     const row = this.db.get<{ image: Uint8Array }>('SELECT image FROM looks WHERE run_id = ? AND id = ?', id, look);
     return row ? Buffer.from(row.image) : null;
+  }
+
+  lookClip(id: string, look: number): Buffer | null {
+    const row = this.db.get<{ clip: Uint8Array | null }>('SELECT clip FROM looks WHERE run_id = ? AND id = ?', id, look);
+    return row?.clip ? Buffer.from(row.clip) : null;
+  }
+
+  /** Files that are not text and that programs made, with whether they are still there as they were made. */
+  made(id: string) {
+    const workspace = this.workspace(id);
+    const cleared = this.row(id).cleared_at !== null;
+    return workspace.made().map((file) => ({ id: file.id, path: file.path, agent: file.agent_name, type: file.type, bytes: file.bytes, at: file.ts, there: !cleared && workspace.madeContent(file) !== null }));
+  }
+
+  madeFile(id: string, made: number): { type: string; data: Buffer } | null {
+    if (this.row(id).cleared_at !== null) return null;
+    const workspace = this.workspace(id);
+    const file = workspace.made().find((one) => one.id === made);
+    const data = file && workspace.madeContent(file);
+    return file && data ? { type: file.type, data } : null;
   }
 
   files(id: string) {

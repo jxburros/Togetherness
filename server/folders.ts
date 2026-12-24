@@ -28,8 +28,8 @@ interface FolderRow {
 export interface Leftover {
   path: string;
   bytes: number;
-  /** `added`: the run never wrote it. `changed`: something else changed it after the run did. */
-  why: 'added' | 'changed';
+  /** `made`: by a program of the run; not text, so there is no copy. `added`: the run never wrote it. `changed`: something else changed it after the run did. */
+  why: 'added' | 'changed' | 'made';
 }
 
 /** What deleting a run's folder would lose, because the run's records do not have it. */
@@ -214,6 +214,7 @@ export class Folders {
   /** What would be lost if this run's folder were deleted now. */
   plan(runId: string, folder: string): ClearPlan {
     const written = new Map(this.db.all<{ path: string; last_hash: string | null }>('SELECT path, last_hash FROM file_originals WHERE run_id = ?', runId).map((row) => [row.path, row.last_hash]));
+    const made = new Set(this.db.all<{ path: string }>('SELECT DISTINCT path FROM made_files WHERE run_id = ?', runId).map((row) => row.path));
     const lost: Leftover[] = [];
     const seal = crypto.createHash('sha256');
     let kept = 0;
@@ -240,7 +241,7 @@ export class Folders {
           kept += 1;
           continue;
         }
-        lost.push({ path: rel, bytes: stat.size, why: written.has(rel) ? 'changed' : 'added' });
+        lost.push({ path: rel, bytes: stat.size, why: written.has(rel) ? 'changed' : made.has(rel) ? 'made' : 'added' });
         seal.update(`${rel}\0${stat.size}\0${stat.mtimeMs}\0`);
       }
     };
