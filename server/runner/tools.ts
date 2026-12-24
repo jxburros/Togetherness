@@ -19,6 +19,11 @@ import { MAX_KEPT_FILES, MAX_STEPS, MAX_WATCH_SECONDS, SCREENS, SHEETS_AT_ONCE, 
  * The schemas stay within what every provider's function-calling accepts: no
  * union types and no additionalProperties.
  */
+/** How long finish_turn can wait for responses to a post, in minutes of the run. */
+export const MIN_HOLD_MINUTES = 1;
+export const MAX_HOLD_MINUTES = 30;
+export const HOLD_MINUTES = 10;
+
 export const TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: 'list_files',
@@ -179,6 +184,8 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       properties: {
         action: { type: 'string', enum: ['continue', 'wait', 'propose_handoff', 'approve_handoff', 'object_to_handoff'] },
         note: { type: 'string', description: 'One short line on what you did or what you are waiting for. Shown in the activity log.' },
+        until_answered: { type: 'integer', description: 'For wait: the number of a post of yours that asks for responses. Teammates\' posts and messages then do not wake you one by one; you get them all together once everyone you asked has responded, or when "minutes" are over.' },
+        minutes: { type: 'number', description: `For until_answered: the longest to wait, ${MIN_HOLD_MINUTES} to ${MAX_HOLD_MINUTES} minutes. Default ${HOLD_MINUTES}.` },
         handoff: { type: 'string', description: 'For propose_handoff: the handoff for Jeffrey, in Markdown: the outcome, and anything Jeffrey needs to know, including what is unfinished or unchecked. It can show pictures, sound, video and PDFs from the working folder as ![caption](path), what a look_at_page showed you as ![caption](look:12), and charts as a code block of the language "chart" with JSON: {"type":"bar","title":"...","unit":"...","x":["A","B"],"series":[{"name":"...","values":[1,2]}]}. Types: bar, stacked_bar, line.' },
         start: {
           type: 'array',
@@ -596,7 +603,7 @@ export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHE
     const record = { ...(normalized as Record<string, unknown>) };
     // Only the global board's numbers start with G: elsewhere G12 must not be taken for post #12.
     const numbered = GLOBAL_BOARD_TOOLS.some((tool) => tool.name === call.name) ? /^[#G]?(\d+)$/i : /^#?(\d+)$/;
-    for (const key of ['reply_to', 'post_id', 'thread', 'page', 'since', 'seen_by_author_of']) {
+    for (const key of ['reply_to', 'post_id', 'thread', 'page', 'since', 'seen_by_author_of', 'until_answered']) {
       const value = record[key];
       const number = typeof value === 'string' ? numbered.exec(value.trim()) : null;
       if (number) record[key] = Number(number[1]);
@@ -608,7 +615,7 @@ export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHE
       if (Array.isArray(record[key]) && !record[key].every(Number.isInteger)) return { ok: false, error: `Tool ${call.name}: ${key} takes post numbers, such as 12.` };
     }
     // Optional arguments some models fill in with nothing. (move_file's required `to` is then reported as missing.)
-    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to', 'open', 'start', 'show_page', 'do', 'agent', 'powers', 'vote', 'what', 'tool', 'agents', 'rule', 'reason', 'view', 'posts', 'author', 'file', 'since', 'order', 'responding', 'next_time', 'seen_by_author_of']) if (record[key] === null || record[key] === '') delete record[key];
+    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to', 'open', 'start', 'show_page', 'do', 'agent', 'powers', 'vote', 'what', 'tool', 'agents', 'rule', 'reason', 'view', 'posts', 'author', 'file', 'since', 'order', 'responding', 'next_time', 'seen_by_author_of', 'until_answered', 'minutes']) if (record[key] === null || record[key] === '') delete record[key];
     if (['search_files', 'check_code', 'run_code'].includes(call.name) && !record.path) delete record.path;
     if (call.name === 'run_code') for (const key of ['code', 'language', 'args']) if (record[key] === null || record[key] === '') delete record[key];
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;
