@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Board timeline mockup</title>
-<meta name="claude:search" content="Interactive mockup of a message board timeline for Togetherness. Time runs down the page, each team member has a column of the threads they started, and each post is a rectangle from when its prompt was gathered to when it was posted. Select a post to see what its author had seen. Bright, borderless colour blocks. Similar to a swimlane chart or Gantt view of a conversation.">
+<meta name="claude:search" content="Interactive mockup of a message board timeline for Togetherness. Time runs down the page, each team member has a column of the threads they started, and each post is a rectangle from when its prompt was gathered to when it was posted. Select a post to see what its author had seen. Bright square blocks on faint grid lines, sized to fit the window. Similar to a swimlane chart or Gantt view of a conversation.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;500;700;800&family=Eczar:wght@600&display=swap">
 <style>
 :root{color-scheme:light dark;
---bg:light-dark(#fcfbff,#131219);--field:light-dark(#fff,#1d1b26);--empty:light-dark(#efedf6,#24222f);--rule:light-dark(#dcd8e8,#383548);--wash:light-dark(#f2effa,#1b1924);
+--bg:light-dark(#fcfbff,#131219);--field:light-dark(#fff,#1d1b26);--empty:light-dark(#efedf6,#24222f);--rule:light-dark(#dcd8e8,#383548);--line:light-dark(#e9e6f1,#292635);--wash:light-dark(#f2effa,#1b1924);
 --text:light-dark(#17141f,#f5f3fa);--muted:light-dark(#625d70,#aba6ba);--accent:light-dark(#17141f,#f5f3fa);--onaccent:light-dark(#fcfbff,#131219);--link:light-dark(#4a35e8,#a99cff);--ink:#17141f;--you:#d6f74c;--you2:#4d5c00;
 --ada:#8ea2ff;--ada2:#3a37d6;--ben:#ff9f5a;--ben2:#cf3a00;
 --cy:#4fe0b5;--cy2:#00694f;--dee:#ff96d5;--dee2:#b0187c;
@@ -16,72 +16,68 @@
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:17px/1.4 'Alegreya Sans','Gill Sans','Trebuchet MS',sans-serif;font-variant-numeric:lining-nums tabular-nums}
-main{max-width:1480px;margin:auto;padding:20px clamp(16px,2.5vw,36px) 48px}
+main{max-width:1760px;margin:auto;padding:14px clamp(14px,2vw,32px) 24px}
 h1{font:600 2.1rem/1.15 var(--head);margin:0}h2{font:600 1.35rem/1.2 var(--head);margin:0}h3{font-size:1rem;font-weight:800;margin:16px 0 4px}
 p{margin:6px 0}.muted{color:var(--muted)}.small{font-size:.92rem}
 button{font:inherit;color:inherit;cursor:pointer}
 :focus-visible{outline:3px solid var(--ben2);outline-offset:2px}
-.bar{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;margin:16px 0 12px}
+.bar{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;margin:0 0 8px}.bar h1{font-size:1.75rem;margin-right:6px}
 .set{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.chip{min-height:44px;min-width:44px;padding:4px 18px;border:0;border-radius:22px;background:var(--empty);font-weight:700}
+.chip{min-height:44px;min-width:44px;padding:4px 18px;border:0;background:var(--empty);font-weight:700}
 .chip:hover{background:var(--rule)}.chip[aria-pressed=true]{background:var(--accent);color:var(--onaccent)}
 .chip:disabled{opacity:.4;cursor:default}
 label.set{min-height:44px;cursor:pointer}input[type=checkbox]{width:20px;height:20px;accent-color:var(--link)}
-.work{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:28px;align-items:start}
-.view{overflow:auto;height:min(80vh,900px);position:relative}
+.work{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:22px;align-items:start}
+.view{position:relative}
 .canvas{position:relative}
-.heads{position:sticky;top:0;z-index:6;height:58px;background:var(--bg)}
-.corner{position:sticky;left:0;z-index:2;width:58px;height:57px;background:var(--bg);display:inline-block}
-.colhead{position:absolute;top:0;height:57px;display:flex;align-items:center;gap:9px;border:0;background:none;padding:0 6px;font:600 1.15rem var(--head);text-align:left;overflow:hidden;white-space:nowrap}
-.colhead.slim{flex-direction:column;justify-content:center;gap:0;padding:0;font-size:.95rem}.colhead.slim svg{width:24px;height:24px}.colhead:hover{background:var(--empty);border-radius:14px}.colhead svg{border-radius:9px;width:32px;height:32px;flex:none}.colhead small{font:400 .9rem 'Alegreya Sans',sans-serif;color:var(--muted)}
-.axis{position:sticky;left:0;z-index:5;width:58px;background:var(--bg);float:left}
+.heads{position:sticky;top:0;z-index:6;height:50px;background:var(--bg)}
+.colhead{position:absolute;top:0;height:50px;display:flex;align-items:center;gap:9px;border:0;background:none;padding:0 6px;font:600 1.15rem var(--head);text-align:left;overflow:hidden;white-space:nowrap}
+.colhead.slim{flex-direction:column;justify-content:center;gap:0;padding:0;font-size:.95rem}.colhead.slim svg{width:24px;height:24px}.colhead:hover{background:var(--empty);}.colhead svg{width:32px;height:32px;flex:none}.colhead small{font:400 .9rem 'Alegreya Sans',sans-serif;color:var(--muted)}
+.axis{position:absolute;left:0;top:50px;width:50px}
 .axis span{position:absolute;right:8px;transform:translateY(-50%);font-size:14px;color:var(--muted)}
-.grid{position:absolute;left:0;right:0;top:58px}
-.after{position:absolute;left:58px;right:0;bottom:0;border-radius:18px 18px 0 0;background:var(--wash)}
-.gap{position:absolute;left:58px;right:0;z-index:1}.gap span{position:sticky;left:76px;display:inline-block;padding:0 12px;font-size:15px;color:var(--muted)}
+.grid{position:absolute;left:0;right:0;top:50px}
+.tick{position:absolute;left:50px;right:0;height:1px;background:var(--line)}.col{position:absolute;top:0;bottom:0;width:1px;background:var(--line)}
+.after{position:absolute;left:50px;right:0;bottom:0;background:var(--wash)}
+.gap{position:absolute;left:50px;right:0;z-index:1}.gap{background:var(--bg)}.gap span{padding:0 12px;font-size:15px;color:var(--muted)}
 .fold{position:absolute;z-index:3;min-height:26px;border:0;background:none;padding:0 4px;font-size:14px;color:var(--muted);white-space:nowrap;text-align:left}
 .fold:hover{text-decoration:underline;color:var(--text)}
-.post{position:absolute;z-index:2;text-align:left;border:0;border-radius:12px;padding:0;overflow:hidden;background:var(--c);color:var(--ink);font-size:15px;line-height:1.28;display:block}
-.post .in{position:absolute;inset:7px 11px auto}.post b{font-size:15.5px;font-weight:800}.post .no{float:right;margin-left:4px}
+.post{position:absolute;z-index:2;text-align:left;border:0;padding:0;overflow:hidden;background:var(--c);color:var(--ink);font-size:15px;line-height:1.28;display:block}
+.post .in{position:absolute;inset:5px 11px auto}.post b{font-size:15.5px;font-weight:800}.post .no{float:right;margin-left:4px}
 .post .txt{display:block;margin-top:2px;overflow-wrap:break-word}
 .post .tag{display:block;font-weight:700;font-size:14px;margin-top:3px}
 .post:hover{filter:brightness(1.05)}
-.post.live{background:linear-gradient(var(--c),color-mix(in srgb,var(--c) 12%,var(--bg)))}
-.z0 .post{font-size:13px;border-radius:7px}.z0 .post .in{inset:1px 6px auto}.z0 .post .txt,.z0 .post .tag,.z0 .post b{display:none}.z0 .post .no{float:none;margin:0}
-.z1 .post .txt{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--n);overflow:hidden}
-.z1 .post .tag{white-space:nowrap}
+.post.live{background:linear-gradient(var(--c),color-mix(in srgb,var(--c) 38%,var(--bg)))}
+.snug .post .in{inset:5px 6px auto}.z0 .post{font-size:13px;}.z0 .post .in{inset:1px 6px auto}.z0 .post .txt,.z0 .post .tag,.z0 .post b{display:none}.z0 .post .no{float:none;margin:0}
+.post .txt{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--n);overflow:hidden}.post .tag{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .post.sel{background:var(--c2);color:#fff;z-index:4}
 .post.alert{background:color-mix(in srgb,var(--c) 26%,var(--bg));color:var(--text)}.post.open{background:color-mix(in srgb,var(--c) 12%,var(--bg));color:var(--text)}
 .post.later{background:light-dark(#e2deec,#2d2a3a);color:var(--muted)}
-.mark{position:absolute;left:58px;right:0;z-index:4;pointer-events:none}
-.mark span{position:sticky;left:66px;display:inline-block;background:var(--text);color:var(--bg);font-size:14px;font-weight:700;padding:2px 11px;border-radius:12px;transform:translateY(-50%)}
+.mark{position:absolute;left:50px;right:0;z-index:4;pointer-events:none}
+.mark span{position:absolute;left:0;white-space:nowrap;background:var(--text);color:var(--bg);font-size:14px;font-weight:700;padding:2px 8px;transform:translateY(-50%)}
+.mark .side{left:-50px;width:50px;padding:2px 0;text-align:center}
 .now span{background:var(--you);color:var(--ink)}
-.earlier{position:absolute;z-index:3;width:5px;border-radius:3px;background:var(--c2)}:root[data-theme=dark] .earlier{background:var(--c)}
-.strip{position:absolute;z-index:2;border:0;border-radius:7px;padding:0;background:var(--c)}
+.earlier{position:absolute;z-index:3;width:5px;background:var(--c2)}:root[data-theme=dark] .earlier{background:var(--c)}
+.strip{position:absolute;z-index:2;border:0;padding:0;background:var(--c)}
 .panel .who{display:flex;gap:10px;align-items:center;font:600 1.35rem var(--head)}.panel .who svg{width:42px;height:42px}
-.panel{max-height:min(80vh,900px);overflow:auto;padding-right:6px}.panel ul{list-style:none;margin:0;padding:0}.panel .who svg{border-radius:12px}
-.panel li>button,.panel li>span{display:block;width:100%;min-height:40px;border-radius:10px;padding:7px 8px;border:0;background:none;text-align:left}
-.panel li>button:hover{background:var(--empty)}
-.key{display:inline-block;width:20px;height:14px;margin-right:8px;vertical-align:-1px;border-radius:5px}
-.key.front{background:var(--c)}.key.alert{background:color-mix(in srgb,var(--c) 34%,var(--bg))}.key.open{background:color-mix(in srgb,var(--c) 15%,var(--bg))}.key.later{background:light-dark(#d5d0e2,#3b374b)}
-.person{max-width:760px}.entry{background:color-mix(in srgb,var(--c) 30%,var(--bg));border-radius:16px;padding:14px 18px;margin:10px 0}.entry .muted{color:var(--text)}.entry p{font-size:1.08rem}
+.panel{position:sticky;top:10px}.panel ul{list-style:none;margin:0;padding:0}.panel .who svg{}
+.person{max-width:760px}.entry{background:color-mix(in srgb,var(--c) 30%,var(--bg));padding:14px 18px;margin:10px 0}.entry .muted{color:var(--text)}.entry p{font-size:1.08rem}
 .callrow{padding:8px 0 8px 14px;color:var(--muted)}
 [hidden]{display:none!important}
-@media(max-width:960px){.panel{max-height:none}.work{grid-template-columns:minmax(0,1fr)}.view{height:66vh}}
+.refs{display:flex;flex-wrap:wrap;gap:5px}.refs button,.refs span{min-height:32px;padding:5px 9px;border:0;font-size:15px;font-weight:700;background:var(--b);color:var(--f)}.refs button:hover{filter:brightness(1.06)}.panel h3{margin:14px 0 6px}
+@media(max-width:960px){.panel{position:static}.work{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
 <main>
-<h1>Message board</h1>
-<p class="muted small">A mockup with an invented conversation. In the app, these two views would sit beside In order and By thread.</p>
-<div class="bar">
+<div class="bar"><h1>Message board</h1>
   <div class="set" role="group" aria-label="View"><button class="chip" id="v-time">Timeline</button><button class="chip" id="v-agent">By agent</button></div>
   <div class="set" id="tools"><button class="chip" id="out" aria-label="Zoom out">−</button><span id="level" aria-live="polite"></span><button class="chip" id="in" aria-label="Zoom in">+</button>
   <label class="set" style="margin-left:14px"><input type="checkbox" id="squeeze" checked> Squeeze quiet stretches</label></div>
   <div class="set" id="people" role="group" aria-label="Agent" hidden></div>
 </div>
-<div class="work" id="work"><div class="view" id="view" tabindex="0" aria-label="Timeline of posts"></div><aside tabindex="0" aria-label="Selected post" class="panel" id="panel" aria-live="polite"></aside></div>
+<div class="work" id="work"><div class="view" id="view" role="group" aria-label="Timeline of posts"></div><aside aria-label="Selected post" class="panel" id="panel" aria-live="polite"></aside></div>
 <div class="person" id="person" hidden></div>
+<p class="muted small">A mockup with an invented conversation. In the app, these two views would sit beside In order and By thread.</p>
 </main>
 <script>
 {
@@ -114,55 +110,64 @@ const roots=p=>p.re.length?[...new Set(p.re.flatMap(id=>roots(by.get(id))))]:[p.
 const threads=posts.filter(p=>!p.re.length).map(p=>({id:p.id,by:p.by,posts:posts.filter(q=>roots(q).includes(p.id))}));
 const state=(p,q)=>p===q?'sel':q.live||q.e>p.s?'later':p.front.includes(q.id)?'front':p.alert.includes(q.id)?'alert':'open';
 const crossed=p=>posts.filter(q=>q!==p&&!q.live&&q.e>p.s&&q.e<p.e&&roots(q).some(r=>roots(p).includes(r)));
-const zooms=[{px:.62,lane:46,name:'Overview'},{px:1.65,lane:134,name:'Normal'},{px:2.5,lane:214,name:'Reading'}];
-let zoom=1,sel=18,person='ben',mode='time';const shutT=new Set(),shutC=new Set();
+const zooms=['Fit','Taller','Tallest'];
+let zoom=0,sel=18,person='ben',mode='time';const shutT=new Set(),shutC=new Set();
 const GAP=[332,834];
-const pack=(items,start,end,width)=>{const lanes=[];for(const x of items){let i=lanes.findIndex(l=>l<=start(x));if(i<0)i=lanes.length;lanes[i]=end(x);x[width]=i}return lanes.length};
+
+// Everything across is measured in lanes, so the grid can be made to fit any width.
+function layout(lane){
+ let x=54;const out=[];
+ for(const c of cols){
+  const col={c,x,threads:threads.filter(t=>t.by===c),shut:shutC.has(c)};let inner=0;
+  if(col.shut)inner=30;
+  else for(const [n,t] of col.threads.entries()){
+   const ends=[];t.at=t.posts.slice().sort((a,b)=>a.s-b.s).map(q=>{let i=ends.findIndex(e=>e<=q.s);if(i<0)i=ends.length;ends[i]=q.e;return [q,i]});
+   t.w=shutT.has(t.id)?24:ends.length*(lane+4)-4;t.s=t.posts[0].s;t.e=Math.max(...t.posts.map(q=>q.e));t.x=0;
+   for(const o of col.threads.slice(0,n))if(o.e>t.s&&t.e>o.s)t.x=Math.max(t.x,o.x+o.w+10);
+   inner=Math.max(inner,t.x+t.w)}
+  col.w=Math.max(inner,30)+12;x+=col.w;out.push(col)}
+ return {out,width:x}}
 
 function draw(){
- const z=zooms[zoom],YOU=zoom?62:30,sq=$('squeeze').checked,gapH=sq?80:(GAP[1]-GAP[0])*z.px,TOP=34;
- const y=s=>TOP+(s<=GAP[0]?s*z.px:s>=GAP[1]?GAP[0]*z.px+gapH+(s-GAP[1])*z.px:GAP[0]*z.px+(s-GAP[0])/(GAP[1]-GAP[0])*gapH);
- const H=y(NOW)+44,p=by.get(sel);let x=66,heads='',body='';const at={};
- for(const c of cols){
-  const mine=threads.filter(t=>t.by===c),shut=shutC.has(c),x0=x;let inner=0;
-  if(shut){inner=44;for(const t of mine)for(const q of t.posts)body+=`<button class="strip" data-post="${q.id}" aria-label="${num(q)} by ${name(q)}" style="${paint(q.by)};left:${x+17}px;width:14px;top:${y(q.s)}px;height:${Math.max(5,y(q.e)-y(q.s))}px"></button>`}
-  else{
-   for(const t of mine){t.lanes=[];const l=[];for(const q of t.posts.slice().sort((a,b)=>a.s-b.s)){let i=l.findIndex(e=>e<=q.s);if(i<0)i=l.length;l[i]=q.e;t.lanes.push([q,i])}
-    t.w=shutT.has(t.id)?40:Math.max(1,l.length)*(z.lane+6)+6;t.s=t.posts[0].s;t.e=Math.max(...t.posts.map(q=>q.e))}
-   const placed=[];
-   for(const t of mine){let tx=0;for(const o of placed)if(o.e>t.s&&t.e>o.s)tx=Math.max(tx,o.x+o.w+10);t.x=tx;placed.push(t);inner=Math.max(inner,tx+t.w);
-    const L=x+8+tx,a=t.by==='you'?y(t.s)-YOU:y(t.s),h=y(t.e)-a,one=t.posts.length;
-    body+=`<button class="fold" data-thread="${t.id}" aria-expanded="${!shutT.has(t.id)}" aria-label="${shutT.has(t.id)?'Open':'Collapse'} thread ${t.id}" style="left:${L}px;top:${a-26}px">${shutT.has(t.id)?'+ '+one:zoom?`− Thread #${t.id}`:'−'}</button>`;
-    if(shutT.has(t.id)){body+=`<button class="strip" data-thread="${t.id}" aria-label="Open thread ${t.id}, ${one} posts" style="${paint(t.by)};left:${L+6}px;width:28px;top:${a}px;height:${Math.max(12,h)}px"></button>`;continue}
-    for(const [q,i] of t.lanes){const you=q.by==='you',h=you?YOU:Math.max(18,y(q.e)-y(q.s)),top=you?y(q.e)-YOU:y(q.s),left=L+6+i*(z.lane+6),st=state(p,q),others=roots(q).filter(r=>r!==t.id);
-     (at[q.id]??=[]).push({x:left,y:top,w:z.lane,h});
-     const extra=[q.tag,others.length&&`Also in #${others.join(', #')}`].filter(Boolean),n=Math.max(1,Math.floor((h-34-extra.length*21)/19.2));
-     body+=`<button class="post ${q.by==='you'?'you':''} ${q.live&&st!=='sel'?'live':q.live?'live sel':st}" data-post="${q.id}" aria-pressed="${q===p}" style="${paint(q.by)};--n:${n};left:${left}px;width:${z.lane}px;top:${top}px;height:${h}px"><span class="in"><span class="no">${q.id?num(q):''}</span><b>${name(q)}</b><span class="txt">${q.live?'is responding…':q.t}</span>${extra.map(e=>`<span class="tag">${e}</span>`).join('')}</span></button>`}
-   }
-   inner=Math.max(inner,zoom?96:58)+16}
-  heads+=`<button class="colhead ${shut||inner<110?'slim':''}" data-col="${c}" aria-expanded="${!shut}" title="${shut?'Open':'Collapse'} column" style="left:${x0}px;width:${inner}px">${icon(c)}<span>${who[c][0]} <small>${zoom&&!shut&&inner>160?`${mine.length} thread${mine.length===1?'':'s'}`:''}</small></span></button>`;
-  x+=inner+10}
- let ticks='',axis='';
- for(let s=0;s<=NOW;s+=60){if(sq&&s>GAP[0]&&s<GAP[1])continue;if(zoom||s%120===0)axis+=`<span style="top:${y(s)}px">${clock(s).slice(0,5)}</span>`}
- let marks=`<div class="mark now" style="top:${y(NOW)}px"><span>Now</span></div>`;
- if(p.by!=='you'){ticks=`<div class="after" style="top:${y(p.s)}px"></div>`;marks+=`<div class="mark" style="top:${y(p.s)}px"><span>Prompt at ${clock(p.s)}</span></div>`}
- for(const b of at[p.id]||[])if(p.calls)marks+=`<div class="earlier" title="Earlier calls in this turn" style="${paint(p.by)};left:${b.x-6}px;top:${y(p.calls[0][0])}px;height:${y(p.s)-y(p.calls[0][0])}px"></div>`;
- const v=$('view'),keep=[v.scrollLeft,v.scrollTop];
- v.innerHTML=`<div class="canvas z${zoom}" style="width:${x+8}px;height:${H+58}px"><div class="heads"><div class="corner"></div>${heads}</div><div class="axis" style="height:${H}px">${axis}</div><div class="grid" style="height:${H}px">${ticks}${sq?`<div class="gap" style="top:${y(GAP[0])}px;height:${sq?24:0}px;line-height:24px"><span>About 9 minutes with no posts</span></div>`:''}${body}${marks}</div></div>`;
- [v.scrollLeft,v.scrollTop]=keep;
- $('level').textContent=z.name;$('out').disabled=!zoom;$('in').disabled=zoom===2;panel(p)}
+ const v=$('view'),W=v.clientWidth,p=by.get(sel),sq=$('squeeze').checked;
+ let lane=230;while(lane>18&&layout(lane).width>W)lane--;
+ const {out}=layout(lane),tiny=lane<60,YOU=tiny?22:51,TOP=30,LABEL=22,span=GAP[0]+NOW-GAP[1];
+ const quiet=px=>sq?Math.max(26,24+LABEL+YOU+4-(860-GAP[1])*px):(GAP[1]-GAP[0])*px;
+ const room=innerHeight-(v.getBoundingClientRect().top+scrollY)-50-TOP-38-64;
+ let fit=1.65;while(fit>.8&&span*fit+quiet(fit)>room)fit-=.01;
+ const px=[fit,Math.max(1.65,fit*1.4),Math.max(2.5,fit*2)][zoom],gapH=quiet(px);
+ const y=s=>TOP+(s<=GAP[0]?s*px:s>=GAP[1]?GAP[0]*px+gapH+(s-GAP[1])*px:GAP[0]*px+(s-GAP[0])/(GAP[1]-GAP[0])*gapH),H=y(NOW)+38;
+ let heads='',body='',lines='',axis='',marks='';const at=[];
+ for(const {c,x,threads:mine,shut,w} of out){
+  heads+=`<button class="colhead ${w<112?'slim':''}" data-col="${c}" aria-expanded="${!shut}" title="${shut?'Open':'Collapse'} column" style="left:${x}px;width:${w-4}px">${icon(c)}<span>${who[c][0]}</span></button>`;
+  lines+=`<div class="col" style="left:${x-5}px"></div>`;
+  if(shut){for(const t of mine)for(const q of t.posts)body+=`<button class="strip" data-post="${q.id}" aria-label="${num(q)} by ${name(q)}" style="${paint(q.by)};left:${x+7}px;width:14px;top:${y(q.s)}px;height:${Math.max(5,y(q.e)-y(q.s))}px"></button>`;continue}
+  for(const t of mine){const L=x+t.x,a=t.by==='you'?y(t.s)-YOU:y(t.s),off=shutT.has(t.id),n=t.posts.length;
+   body+=`<button class="fold" data-thread="${t.id}" aria-expanded="${!off}" aria-label="${off?'Open':'Collapse'} thread ${t.id}" style="left:${L}px;top:${a-LABEL-3}px">${off?'+'+n:tiny?'−':`− Thread #${t.id}`}</button>`;
+   if(off){body+=`<button class="strip" data-thread="${t.id}" aria-label="Open thread ${t.id}, ${n} posts" style="${paint(t.by)};left:${L}px;width:24px;top:${a}px;height:${Math.max(12,y(t.e)-a)}px"></button>`;continue}
+   for(const [q,i] of t.at){const you=q.by==='you',h=you?YOU:Math.max(16,y(q.e)-y(q.s)-2),top=you?y(q.e)-YOU-2:y(q.s),left=L+i*(lane+4),st=state(p,q),also=roots(q).filter(r=>r!==t.id);
+    if(q===p)at.push(left);
+    let free=Math.floor((h-30)/19.6);const tags=[q.tag,also.length&&`Also in #${also.join(', #')}`].filter(Boolean).filter(()=>free>1&&free--);
+    body+=`<button class="post ${q.live?(st==='sel'?'live sel':'live'):st}" data-post="${q.id}" aria-pressed="${q===p}" aria-label="${num(q)} ${name(q)}: ${q.live?'is responding':q.t}" style="${paint(q.by)};--n:${free};left:${left}px;width:${lane}px;top:${top}px;height:${h}px"><span class="in"><span class="no">${q.id?num(q):''}</span><b>${name(q)}</b>${free>0?`<span class="txt">${q.live?'is responding…':q.t}</span>`:''}${tags.map(e=>`<span class="tag">${e}</span>`).join('')}</span></button>`}}}
+ for(let s=0;s<=NOW;s+=60){if(sq&&s>GAP[0]&&s<GAP[1])continue;lines+=`<div class="tick" style="top:${y(s)}px"></div>`;axis+=`<span style="top:${y(s)}px">${clock(s).slice(0,5)}</span>`}
+ marks=`<div class="mark now" style="top:${y(NOW)+12}px"><span>Now</span></div>`;
+ if(p.by!=='you'){lines=`<div class="after" style="top:${y(p.s)}px"></div>`+lines;marks+=`<div class="mark" style="top:${y(p.s)}px"><span ${out[0].w<130?'class="side"':''}>${out[0].w<130?clock(p.s).slice(0,5):`Prompt at ${clock(p.s)}`}</span></div>`}
+ if(p.calls)for(const l of at)marks+=`<div class="earlier" title="Earlier calls in this turn" style="${paint(p.by)};left:${l-5}px;top:${y(p.calls[0][0])}px;height:${y(p.s)-y(p.calls[0][0])}px"></div>`;
+ v.innerHTML=`<div class="canvas z${tiny?0:1} ${lane<100?'snug':''}" style="height:${H+50}px"><div class="heads">${heads}</div><div class="axis">${axis}</div><div class="grid" style="height:${H}px">${lines}${sq?`<div class="gap" style="top:${y(GAP[0])}px;height:24px;line-height:24px"><span>About 9 minutes with no posts</span></div>`:''}${body}${marks}</div></div>`;
+ $('level').textContent=zooms[zoom];$('out').disabled=!zoom;$('in').disabled=zoom===2;panel(p)}
 
-const row=q=>`<li><button data-post="${q.id}"><b>${q.live?'':num(q)} ${name(q)}</b> ${q.live?'is still writing':q.t.length>52?q.t.slice(0,q.t.lastIndexOf(' ',52))+'…':q.t}</button></li>`;
+const fills={later:'--b:light-dark(#e2deec,#2d2a3a);--f:var(--text)',open:'--b:color-mix(in srgb,var(--c) 12%,var(--bg));--f:var(--text)',alert:'--b:color-mix(in srgb,var(--c) 26%,var(--bg));--f:var(--text)',front:'--b:var(--c);--f:var(--ink)'};
+const row=(q,k)=>`<button data-post="${q.id}" title="${q.t}" style="${paint(q.by)};${fills[k]}">${num(q)} ${name(q)}</button>`;
 function panel(p){
  const list=k=>posts.filter(q=>q!==p&&state(p,q)===k&&(k!=='later'||q.e<p.e));
- const sect=(k,title,files=[])=>{const l=list(k);return l.length||files.length?`<h3><span class="key ${k}"></span>${title}</h3><ul>${files.map(f=>`<li><span>${f}</span></li>`).join('')}${l.map(row).join('')}</ul>`:''};
+ const sect=(k,title,files=[])=>{const l=list(k);return l.length||files.length?`<h3>${title}</h3><div class="refs">${l.map(q=>row(q,k)).join('')}${files.map(f=>`<span style="--b:var(--empty);--f:var(--text)">${f}</span>`).join('')}</div>`:''};
  const c=crossed(p),after=posts.filter(q=>q!==p&&!q.live&&q.e>=p.e&&q.id>p.id).length;
  $('panel').style.cssText=paint(p.by);$('panel').innerHTML=`<div class="who">${icon(p.by)}<span>${name(p)} ${p.live?'is responding':num(p)}</span></div>`+
  (p.by==='you'?`<p>Posted ${clock(p.e)}</p>`:`<p>${p.live?`Started ${clock(p.s)}`:`Written ${clock(p.s)} to ${clock(p.e)}`}${p.re.length?`<br>Replies to ${p.re.map(i=>'#'+i).join(', ')}`:''}</p>`)+
  (p.t?`<p>${p.t}</p>`:'')+(c.length?`<p><b>Written without seeing ${c.map(num).join(', ')}</b></p>`:'')+
  (p.by==='you'?'<p class="muted">Your posts have no prompt, so there is nothing to compare.</p>':
- sect('later',`Posted or changed while ${name(p)} was writing`,p.lateFiles)+(after?`<p class="muted small">${after} more post${after===1?'':'s'} came after ${num(p)}.</p>`:'')+sect('open','Available, no alert')+sect('alert','Alert only, not opened')+sect('front','In front of '+name(p),p.files)+
- (p.calls?`<h3>Earlier in this turn</h3><ul>${p.calls.map(k=>`<li><span>${clock(k[0])} ${k[2]}</span></li>`).join('')}</ul>`:''))}
+ sect('later',`Arrived while ${name(p)} was writing`,p.lateFiles)+(after?`<p class="muted small">${after} more post${after===1?'':'s'} came after ${num(p)}.</p>`:'')+sect('open','Available, no alert')+sect('alert','Alert only, not opened')+sect('front','In front of '+name(p),p.files)+
+ (p.calls?`<h3>Earlier in this turn</h3><div class="small">${p.calls.map(k=>`${clock(k[0])} ${k[2]}`).join('<br>')}</div>`:''))}
 
 function agent(){
  $('people').innerHTML=cols.slice(1).map(c=>`<button class="chip" data-person="${c}" aria-pressed="${c===person}">${who[c][0]}</button>`).join('');
@@ -180,6 +185,7 @@ document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b
  else if(b.id==='in')zoom++;else if(b.id==='out')zoom--;else if(b.id==='v-time')mode='time';else if(b.id==='v-agent')mode='agent';else return;
  show();if(find&&!b.closest('#panel'))document.querySelector(find)?.focus({preventScroll:true});else if(d.post!==undefined)document.querySelector(find)?.scrollIntoView({block:'nearest',inline:'nearest'})});
 $('squeeze').addEventListener('change',draw);
+addEventListener('resize',()=>mode==='time'&&draw());document.fonts?.ready.then(()=>mode==='time'&&draw());
 show();
 }
 </script>

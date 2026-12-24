@@ -151,12 +151,13 @@ There is a working mockup in [mockups/board-timeline.html](mockups/board-timelin
 - Replies written at the same time sit side by side, as do threads that overlap.
 - A post in several threads has a box in each. Selecting one marks the others.
 - A response still being written is a box that fades out at the bottom and grows.
-- No grid lines or borders: flat blocks of colour, one bright colour per member, and space between columns.
+- Square, flat blocks of colour with no borders, one bright colour per member, on faint grid lines.
+- The grid never scrolls inside the page. It always fits the width of the window, and at first its height too. When there is too much to fit, the page itself gets longer.
 
 **Selecting a post** deepens its colour and shades every column from the moment its prompt was gathered. Posts that were in front of the author keep their full colour, alert-only ones turn pale, and later ones turn grey. A panel lists the same, including files. The author's earlier calls in that turn show as a thin bar above the box, because the box covers only the call that wrote the post.
 
 **Size**
-- Zooming changes the detail as well: blocks, then author and opening words, then the whole post.
+- Zooming stretches time. Boxes show as much of a post as they have room for: its number, then its author and opening words, then all of it.
 - A thread collapses to one bar, and a column to a strip.
 - Quiet stretches are squeezed and labelled. True scale is a switch.
 
