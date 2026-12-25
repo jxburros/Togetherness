@@ -177,9 +177,9 @@ a.btn { text-decoration: none; }
 
 input, select, textarea { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--text); border-radius: 0; padding: .25rem .5rem; }
 ::placeholder { color: var(--muted); opacity: 1; }
-input:not([type='checkbox']):not([type='file']), select { min-height: var(--control); }
+input:not([type='checkbox']):not([type='radio']):not([type='file']), select { min-height: var(--control); }
 textarea { width: 100%; resize: vertical; }
-input[type='checkbox'] { width: 1.15rem; height: 1.15rem; margin: 0; flex: none; accent-color: var(--link); }
+input[type='checkbox'], input[type='radio'] { width: 1.15rem; height: 1.15rem; margin: 0; flex: none; accent-color: var(--link); }
 input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible, .file-tile:focus-visible, .upload:focus-within { outline: 3px solid var(--cut-1); outline-offset: 2px; }
 label { display: flex; flex-direction: column; gap: .25rem; font-size: .95rem; font-weight: 700; }
 label input, label select, label textarea, label .muted, label .hint { font-weight: 400; }
@@ -825,3 +825,47 @@ body:has(.timeline.whole) { overflow: hidden; }
   .btn.link, .star { min-height: 2.2rem; min-width: 2.2rem; }
 }
 @media (max-width: 700px) { .allowance-count { grid-template-columns: minmax(0, 1fr) auto; } }
+
+/* ---- locked agents, their timeline and their profile ---- */
+fieldset.bare { border: 0; margin: 0; padding: 0; min-width: 0; }
+fieldset.bare:disabled { opacity: .72; }
+.notice.lock { align-items: flex-start; justify-content: space-between; }
+.notice.lock > span { flex: 1 1 20rem; }
+.unlock { border: 2px solid var(--text); background: var(--bg); padding: .8rem 1rem; margin: .8rem 0; }
+.unlock > h3 { margin-top: 0; }
+.unlock .choice { display: grid; gap: .25rem; margin: .5rem 0; }
+.unlock .check { align-items: flex-start; }
+.unlock .check input { margin-top: .3rem; }
+/* A heavy mark is a break across the timeline. A light one sits beside it. */
+.mark { margin: .95rem 0 0; padding: .5rem .75rem; }
+.mark > p { margin: 0 0 .2rem; }
+.mark > ul { margin: .2rem 0; padding-left: 1.1rem; }
+.mark.heavy { border-top: 6px solid var(--text); border-bottom: 2px solid var(--text); background: var(--empty); }
+.mark.light { border-left: 4px solid var(--rule); background: transparent; color: var(--muted); padding: .2rem .75rem; }
+.mark.light strong { color: var(--text); }
+.mark del { color: var(--muted); }
+.stint .mark.light { margin-top: .35rem; }
+.inherited { margin-top: 2.2rem; border-top: 6px double var(--text); padding-top: .8rem; }
+.inherited > h2 { margin: 0 0 .3rem; }
+.inherited .stint { opacity: .86; }
+.profile-view { margin-top: .6rem; }
+.profile-editor textarea { width: 100%; }
+.skill-row { grid-template-columns: minmax(8rem, 1fr) 9rem minmax(10rem, 2fr) auto auto; align-items: end; margin: .35rem 0; }
+@media (max-width: 720px) { .skill-row { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---- new run: profiles, leaders, takeovers, decision models ---- */
+.grid-choice { width: auto; }
+.grid-choice caption { text-align: left; font-weight: 600; padding-bottom: .2rem; }
+.grid-choice td { text-align: center; }
+.grid-choice th[scope="row"] { color: var(--text); font-size: 1rem; padding-right: 1.4rem; }
+.reserved { display: grid; gap: .15rem; margin: .45rem 0 0 1.6rem; }
+.fold h4 { margin: 1rem 0 .3rem; }
+.fold h4:first-of-type { margin-top: .4rem; }
+
+/* ---- a run: standby, takeovers, decisions ---- */
+.takeover { border-top: 1px solid var(--rule); padding: .45rem 0; }
+.takeover > summary { cursor: pointer; }
+.table.decisions td { font-size: .97rem; }
+.table.decisions td:nth-child(3) { min-width: 16rem; }
+.grants { margin: .2rem 0 .4rem; padding-left: 1.1rem; }
+.team-status .chip { margin-left: .4rem; }

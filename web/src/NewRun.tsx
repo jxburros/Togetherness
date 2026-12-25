@@ -1,7 +1,6 @@
 import { useState, type SyntheticEvent } from 'react';
 import { AgentPicker } from './AgentPicker';
 import type { AgentView } from './Agents';
-import { CAPABILITY_VIEWS, type CapabilityView } from './Capabilities';
 import { api, count, money, useAction, useLive } from './api';
 import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
 import type { GlobalBoardSummary } from './GlobalBoard';
@@ -14,6 +13,7 @@ import { SpendingChoice } from './Free';
 import { useHost } from './session';
 import { SetupTools } from './Setups';
 import { ToolChoice, toolsGiven, type ToolsState } from './Tools';
+import { DecisionChoices, ProfileGrid, ReservedChoice, StandbyChoice, TakeoverChoices, decisionModels } from './Team';
 
 interface Meta {
   defaults: DefaultValues;
@@ -56,6 +56,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   });
 
   const chosen = chosenIds(form.agentIds, agents.data ?? []);
+  // An agent that was put on the team since is not also standing by.
+  const waiting = chosenIds(form.standbyIds, agents.data ?? []).filter((id) => !chosen.includes(id));
   // The order agents are selected in is also the chosen posting order.
   const move = (index: number, by: number) => {
     const next = [...chosen];
@@ -69,6 +71,21 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     .map((id) => byId.get(id)).filter((connection): connection is ConnectionView => !!connection);
 
   const team = chosen.map((id) => agents.data!.find((agent) => agent.id === id)!);
+  const bench = waiting.map((id) => agents.data!.find((agent) => agent.id === id)!);
+  const { profiles, reserved, takeover, decisions } = form;
+  const decisionModel = decisionModels(connections.data ?? []).find((one) => JSON.stringify(one.ref) === JSON.stringify(decisions.model)) ?? null;
+  // What is left of the takeover and the decision model when agents or models they named are gone.
+  const onRun = [...chosen, ...waiting];
+  const still = (id: string | null) => (id !== null && onRun.includes(id) ? id : null);
+  const kept = <T extends { mode: 'wait' | 'team' | 'agent'; to: string | null; then: string | null }>(choice: T): T => (choice.mode !== 'agent' ? choice : still(choice.to) ? { ...choice, then: still(choice.then) } : { ...choice, mode: 'team', to: null, then: null });
+  const takeoverSent = { ...kept(takeover), agents: Object.fromEntries(Object.entries(takeover.agents).filter(([id]) => chosen.includes(id)).map(([id, choice]) => [id, kept(choice)])) };
+  const decisionsSent = { ...decisions, model: decisionModel?.ref ?? null, ...(decisionModel ? {} : { ask: false, routing: 'off' as const, circles: 'off' as const, help: 'off' as const, opinion: 'off' as const }) };
+  const asks = [...(decisionsSent.ask ? ['agents can ask it'] : []), ...(['routing', 'circles', 'help', 'opinion'] as const).filter((use) => decisionsSent[use] !== 'off').map((use) => ({ routing: 'who a post matters to', circles: 'going in circles', help: 'who could help', opinion: 'a second opinion' })[use])];
+  const others = [
+    waiting.length ? `${bench.map((agent) => agent.name).join(', ')} on standby` : 'nobody on standby',
+    { wait: 'an agent that cannot go on waits', team: 'work of an agent that cannot go on goes to the team', agent: `work of an agent that cannot go on goes to ${team.concat(bench).find((agent) => agent.id === takeoverSent.to)?.name ?? 'an agent'}` }[takeoverSent.mode],
+    decisionModel ? `${decisionModel.ref.model}${asks.length ? `: ${asks.join(', ')}` : ', for nothing yet'}` : team.some((agent) => agent.decider) ? 'a decision model on the team' : 'no decision model',
+  ].join(', ');
   const keepers = team.filter((agent) => secrets[agent.id]?.trim());
 
   const placeholders = defaults ? { ...defaults, maxCalls: defaultCalls, maxMinutes: defaults.minutes } : {};
@@ -84,7 +101,9 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     leaders ? 'may name leaders' : 'no leader',
     chosenBoard ? `global board: ${chosenBoard === 'new' ? 'a new one' : openBoards.find((candidate) => candidate.id === chosenBoard)?.name}` : 'no global board',
     reportCards ? 'report cards at the end' : 'no report cards',
-    { hidden: 'not told what they can do', own: 'each told what it can do', all: 'all told what everyone can do' }[capabilityView],
+    { hidden: 'not told what they can do', own: 'each told what it can do', all: 'all can look up what everyone can do' }[capabilityView],
+    ...(profiles.own.description || profiles.own.skills ? ['shown their own profile'] : []),
+    ...(profiles.mates.description || profiles.mates.skills ? ["can look up teammates' profiles"] : []),
   ].join(', ');
   const changed = Object.entries(filled(limits)).filter(([key, value]) => (OTHER_LIMITS as readonly string[]).includes(key) && Number(value) !== (defaults as unknown as Record<string, number> | undefined)?.[key]).length;
   const tuned = `${ordering === 'chosen' ? 'First posts in your order' : 'First posts in random order'}, ${changed ? `${count(changed, 'limit')} changed` : 'other limits at their defaults'}`;
@@ -118,6 +137,11 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       secrets: Object.fromEntries(keepers.map((agent) => [agent.id, secrets[agent.id]])),
       spending: form.spending,
       fallback: form.fallback && form.spending !== 'free_first' ? JSON.parse(form.fallback) : null,
+      standbyIds: waiting,
+      profiles,
+      reserved: leaders ? { ...reserved, activate: reserved.activate && waiting.length > 0 } : { activate: false, handoff: false, rules: false },
+      takeover: takeoverSent,
+      decisions: decisionsSent,
       ...filled(limits),
     });
     if (setup) await api('PATCH', `/setups/${setup.id}`, { used: true }).catch(() => undefined);
@@ -142,6 +166,15 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
         <h3>Team</h3>
         {agents.data?.length === 0 ? <p className="muted">No agents yet. <a href="#/agents">Create some</a>.</p> : null}
         <AgentPicker agents={agents.data ?? []} connections={connections.data ?? []} chosen={chosen} onChange={(agentIds) => changeForm({ agentIds })} />
+        <details className="fold" {...fold('others')}>
+          <summary><strong>Standby, takeovers and decision models</strong> <span className="muted">{others}</span></summary>
+          <h4>Standby agents</h4>
+          <StandbyChoice agents={agents.data ?? []} connections={connections.data ?? []} team={chosen} chosen={waiting} onChange={(standbyIds) => changeForm({ standbyIds })} />
+          <h4>When an agent cannot go on</h4>
+          <TakeoverChoices takeover={takeover} team={team} standby={bench} onChange={(next) => changeForm({ takeover: next })} />
+          <h4>Decision models</h4>
+          <DecisionChoices decisions={decisions} connections={connections.data ?? []} team={team} onChange={(next) => changeForm({ decisions: next })} />
+        </details>
 
         <h3>Limits and spending</h3>
         <LimitFields keys={MAIN_LIMITS} values={limits} placeholders={placeholders} onChange={(next) => changeForm({ limits: next })} />
@@ -150,14 +183,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
 
         <details className="fold" {...fold('gets')}>
           <summary><strong>What agents get</strong> <span className="muted">{gets}</span></summary>
-        <div className="run-choice">
-          <label>Who knows what the agents can do
-            <select value={capabilityView} onChange={(event) => changeForm({ capabilityView: event.target.value as CapabilityView })}>
-              {CAPABILITY_VIEWS.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-            </select>
-            <span className="muted small">{CAPABILITY_VIEWS.find(([id]) => id === capabilityView)![2]}</span>
-          </label>
-        </div>
+        <ProfileGrid profiles={profiles} capabilityView={capabilityView} standby={waiting.length > 0} onChange={changeForm} />
 
         <div className="run-choice">
           <label>How agents get posts
@@ -214,7 +240,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
 
         <div className="run-choice">
           <label className="check"><input type="checkbox" checked={leaders} onChange={(event) => changeForm({ leaders: event.target.checked })} /> Let the team name leaders</label>
-          <span className="muted small">By vote, and only if they want one. There can be one leader or several. The team chooses each leader's powers: deciding who can change or read files, use tools or propose the handoff. The app enforces them. Agents find this among their tools and are not told to use it. You can remove a leader on the run.</span>
+          <span className="muted small">By vote, and only if they want one. There can be one leader or several. The team chooses each leader's powers: deciding who can change or read files, use tools{waiting.length ? ', activate standby agents' : ''} or propose the handoff, for everything or for one folder. A leader that was given the right can pass a power on, the same or narrower, and whoever got it ranks below. A vote can also make a single rule, with no leader. The app enforces all of it. Agents find this among their tools and are not told to use it. You can remove a leader on the run, which shows how many calls went to all this.</span>
+          {leaders ? <ReservedChoice reserved={reserved} standby={waiting.length > 0} onChange={(next) => changeForm({ reserved: next })} /> : null}
         </div>
 
         <div className="run-choice">

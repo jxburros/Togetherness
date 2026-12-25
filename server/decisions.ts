@@ -349,7 +349,13 @@ export const NO_DECISIONS: DecisionSetup = {
 
 export function readDecisions(input: unknown): DecisionSetup {
   const from = (typeof input === 'object' && input !== null ? input : {}) as Record<string, any>;
-  const mode = (key: string): UseMode => MODES.find((one) => one === from[key]) ?? 'off';
+  const mode = (key: string): UseMode => {
+    if (from[key] === undefined || from[key] === null || from[key] === '') return 'off';
+    const found = MODES.find((one) => one === from[key]);
+    // Said aloud: a use that was meant to be on and is silently off would be found out late.
+    if (!found) throw new InputError(`What a decision model is used for is one of: ${MODES.join(', ')}.`);
+    return found;
+  };
   const model = from.model && typeof from.model === 'object' && from.model.model ? { connectionId: String(from.model.connectionId ?? ''), model: String(from.model.model) } : null;
   const maxCalls = from.maxCalls === undefined || from.maxCalls === null || from.maxCalls === '' ? DEFAULT_DECISION_CALLS : Number(from.maxCalls);
   if (!Number.isInteger(maxCalls) || maxCalls < 0 || maxCalls > 1_000_000) throw new InputError('The most requests to decision models is a whole number of 0 or more.');

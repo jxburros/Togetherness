@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api, count, day, useAction, useLive } from './api';
 import { BadgeRecord } from './Badges';
+import { LabelRecord } from './Decisions';
 import { runName } from './Runs';
 
 interface SavedTool {
@@ -10,17 +11,17 @@ interface SavedTool {
   rules: Array<{ block: string; name: string; by: string; text: string }>;
 }
 
-/** What outlives runs: the badges you gave, and the tools teams made. */
+/** What outlives runs: the badges you gave, the tools teams made, and labels to compare runs by. */
 export function Records({ show }: { show: string }) {
-  const tools = show === 'tools';
+  const kinds: Array<[string, string]> = [['', 'Badges'], ['tools', 'Tools teams made'], ['labels', 'Labels']];
+  const shown = kinds.find(([key]) => key === show)?.[0] ?? '';
   return (
     <section>
       <h1>Records</h1>
       <nav className="subtabs" aria-label="Kinds of records">
-        <a href="#/records" className={tools ? '' : 'on'} aria-current={tools ? undefined : 'true'}>Badges</a>
-        <a href="#/records/tools" className={tools ? 'on' : ''} aria-current={tools ? 'true' : undefined}>Tools teams made</a>
+        {kinds.map(([key, title]) => <a key={key} href={`#/records${key ? `/${key}` : ''}`} className={shown === key ? 'on' : ''} aria-current={shown === key ? 'true' : undefined}>{title}</a>)}
       </nav>
-      {tools ? <SavedTools /> : <BadgeRecord />}
+      {shown === 'tools' ? <SavedTools /> : shown === 'labels' ? <LabelRecord /> : <BadgeRecord />}
     </section>
   );
 }

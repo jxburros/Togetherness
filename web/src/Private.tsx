@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, timeOfDay, useAction } from './api';
+import { api, count, timeOfDay, useAction } from './api';
 import { Markdown } from './Markdown';
 
 export interface PrivateMessage { id: number; fromId: string; from: string; to: string[]; body: string; at: number }
@@ -33,36 +33,50 @@ export function PrivatePanel({ messages }: { messages: PrivateMessage[] }) {
 }
 
 export interface LeadershipView {
-  leaders: Array<{ name: string; powers: string[] }>;
-  rules: Array<{ id: number; by: string; text: string }>;
-  vote: { about: 'lead' | 'remove'; agents: string[]; yes: string[]; no: string[] } | null;
+  leaders: Array<{ name: string; powers: string[]; title: string | null; /** Voted in by the team, and so an equal of the others who were. */ voted: boolean; grants: Array<{ id: number; power: string; words: string; reach: string; from: string; pass: boolean }> }>;
+  rules: Array<{ id: number; by: string; text: string; /** Made by a vote of the team, with no leader. */ team: boolean }>;
+  exceptions: Array<{ id: number; by: string; text: string }>;
+  /** Activated agents that review handoffs like the team. */
+  approvers: string[];
+  vote: { about: 'lead' | 'remove' | 'rule' | 'lift' | 'approval'; agents: string[]; yes: string[]; no: string[] } | null;
+  /** Model calls that went to votes, rules and powers. */
+  calls: number;
 }
 
-const POWER_WORDS: Record<string, string> = { files: 'who changes files', reading: 'which files can be read', tools: 'who uses which tools', handoff: 'who proposes the handoff' };
+const VOTE_WORDS: Record<string, (agents: string[]) => string> = {
+  lead: (agents) => `whether ${agents.join(', ')} should lead`, remove: (agents) => `whether ${agents.join(', ')} should stop leading`, rule: () => 'a rule of the team', lift: () => 'ending a rule',
+  approval: (agents) => `whether ${agents.join(', ')} should review handoffs`,
+};
 
-/** Who leads the team, once somebody does or a vote is open. */
-export function LeaderPanel({ runId, leadership, live }: { runId: string; leadership: LeadershipView; live: boolean }) {
+/** Who holds which power, where it comes from and what rules there are, once there is any of it. */
+export function LeaderPanel({ runId, leadership, live, callsUsed }: { runId: string; leadership: LeadershipView; live: boolean; callsUsed: number }) {
   const action = useAction();
-  const { leaders, rules, vote } = leadership;
-  if (!leaders.length && !vote) return null;
+  const { leaders, rules, exceptions, approvers, vote, calls } = leadership;
+  if (!leaders.length && !vote && !rules.length && !exceptions.length && !approvers.length) return null;
   const several = leaders.length > 1;
   const remove = (name: string) => {
-    if (window.confirm(`Take ${name}'s powers away? ${several ? `The restrictions ${name} made end` : 'All restrictions end'}, and the team is told that you decided it.`)) void action.run(() => api('POST', `/runs/${runId}/leader/remove`, { agent: name }));
+    if (window.confirm(`Take ${name}'s powers away? What ${name} passed on and the restrictions made with it end too, and the team is told that you decided it.`)) void action.run(() => api('POST', `/runs/${runId}/leader/remove`, { agent: name }));
   };
+  const byTeam = rules.filter((rule) => rule.team);
   return (
     <div>
-      <h2>{several ? 'Leaders' : 'Leader'}</h2>
-      {leaders.map(({ name, powers }) => {
-        const own = rules.filter((rule) => rule.by === name);
+      <h2>{leaders.length ? (several ? 'Leaders' : 'Leader') : 'Rules'}</h2>
+      {leaders.map(({ name, title, grants }) => {
+        const own = rules.filter((rule) => rule.by === name && !rule.team);
         return (
           <div key={name} className="leader">
-            <p><strong>{name}</strong> decides {powers.map((power) => POWER_WORDS[power] ?? power).join('; ')}.</p>
+            <p><strong>{name}</strong>{title ? <span className="muted"> ({title})</span> : null} decides:</p>
+            <ul className="small grants">{grants.map((grant) => <li key={grant.id}>{grant.words}{grant.reach ? <>, in <code>{grant.reach}</code></> : null}{grant.pass ? ', and can pass this on' : ''}. <span className="muted">From: {grant.from}.</span></li>)}</ul>
             {own.length ? <ul className="small">{own.map((rule) => <li key={rule.id}>{rule.text}</li>)}</ul> : null}
             {live ? <button className="btn" disabled={action.busy} onClick={() => remove(name)}>Remove {several ? name : ''} as leader</button> : null}
           </div>
         );
       })}
-      {vote ? <p className="small">{live ? 'Voting' : 'The vote was still open'} on whether {vote.agents.join(', ')} should {vote.about === 'lead' ? 'lead' : 'stop leading'}. For: {vote.yes.join(', ') || 'nobody'}. Against: {vote.no.join(', ') || 'nobody'}.</p> : null}
+      {byTeam.length ? <div className="leader"><p className="small"><strong>By a vote of the team</strong></p><ul className="small">{byTeam.map((rule) => <li key={rule.id}>{rule.text}</li>)}</ul></div> : null}
+      {exceptions.length ? <div className="leader"><p className="small"><strong>Exceptions made in advance</strong></p><ul className="small">{exceptions.map((one) => <li key={one.id}>{one.text} <span className="muted">({one.by})</span></li>)}</ul></div> : null}
+      {approvers.length ? <p className="small">{approvers.join(', ')} {approvers.length === 1 ? 'was' : 'were'} activated and {approvers.length === 1 ? 'reviews' : 'review'} handoffs like the team.</p> : null}
+      {vote ? <p className="small">{live ? 'Voting' : 'The vote was still open'} on {(VOTE_WORDS[vote.about] ?? (() => 'a proposal'))(vote.agents)}. For: {vote.yes.join(', ') || 'nobody'}. Against: {vote.no.join(', ') || 'nobody'}.</p> : null}
+      {calls ? <p className="small muted">{count(calls, 'call')} went to votes, rules and powers{callsUsed ? `, of ${callsUsed} so far` : ''}.</p> : null}
       {action.error ? <p className="error">{action.error}</p> : null}
     </div>
   );

@@ -379,7 +379,7 @@ async function fill() {
   await h.api('POST', `/agents/${ids.Ann}/sunset`);
   ids['Ann II'] = (await h.api('POST', `/agents/${ids.Ann}/successor`, { connectionId: main, model: 'fake-two' })).id;
   await h.api('POST', '/setups', { name: 'Usual', runId: run });
-  await h.api('POST', '/setups', { name: 'By hand', form: { directive: 'x', agentIds: [ids.Ada], standbyIds: [ids.Bo], place: named, takeover: { mode: 'agent', to: ids.Ada, awayMinutes: 9 }, decisions: { model, circles: 'on' } } });
+  await h.api('POST', '/setups', { name: 'By hand', form: { directive: 'x', agentIds: [ids.Ada], standbyIds: [ids.Bo], place: named, takeover: { mode: 'agent', to: ids.Ada, awayMinutes: 9 }, decisions: { model, circles: 'act' } } });
 
   // What needs a browser, the internet or a program of Jeffrey's to come about is put in as it would have been written.
   const db = h.app.db;

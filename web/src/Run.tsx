@@ -19,6 +19,8 @@ import { Markdown, type FileRef } from './Markdown';
 import { CapBar, type CapView, type ConnectionView } from './Providers';
 import { RunStatus, duration, runName } from './Runs';
 import { useRunSetup } from './Setups';
+import { DecisionsPanel, type Decision, type DecisionTotals, type LabelCount } from './Decisions';
+import type { DecisionSetup, ProfileView, Reserved, TakeoverSetup } from './draft';
 import { SpacePanel, type SpaceState } from './Space';
 import { ToolCalls, type OutsideCall } from './Tools';
 
@@ -46,6 +48,12 @@ interface RunState {
     /** The user's tools it was given; `agents` is null for everyone. */
     tools: Array<{ id: string; name: string; agents: string[] | null }>;
     globalBoard: { id: string; name: string } | null;
+    leaders: boolean;
+    /** Who sees which part of profiles, what is reserved for leadership, what becomes of an agent's work, and what decision models are used for. */
+    profiles: ProfileView;
+    reserved: Reserved;
+    takeover: TakeoverSetup;
+    decisionSetup: DecisionSetup;
     callsUsed: number;
     activeMs: number;
     inFlight: number;
@@ -53,7 +61,7 @@ interface RunState {
     startedAt: number;
     endedAt: number | null;
   };
-  agents: Array<Look & { id: string; name: string; model: string; connectionId: string; connectionName: string; instructions: string; secret: string | null; capabilities: Capabilities | null; facts: Facts; state: string; detail: string | null; /** What it went on with when its free usage was gone. */ movedTo: { connection: string; model: string } | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
+  agents: Array<Look & TeamPart & { id: string; name: string; model: string; connectionId: string; connectionName: string; instructions: string; secret: string | null; capabilities: Capabilities | null; facts: Facts; state: string; detail: string | null; /** What it went on with when its free usage was gone. */ movedTo: { connection: string; model: string } | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
   posts: Post[];
   codeRuns: Array<{ id: number; agent: string; path: string | null; language: string; failed: boolean; ms: number; at: number }>;
   outsideCalls: OutsideCall[];
@@ -61,6 +69,11 @@ interface RunState {
   handoffs: Array<{ id: number; proposerId: string; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ agentId?: string; name: string; verdict: string; issue?: string }>; extras: Extras; createdAt: number }>;
   privateMessages: PrivateMessage[];
   leadership: LeadershipView;
+  takeovers: Takeover[];
+  /** What decision models were asked, newest first, without labels. */
+  decisions: Decision[];
+  decisionTotals: DecisionTotals;
+  labels: LabelCount[];
   files: Array<{ path: string; created: boolean; deleted: boolean; disk: string; changes: Array<{ id: number; agent_name: string; op: string; ts: number }> }>;
   usage: Array<{ connectionId: string; connectionName: string; usage: any; byModel: Array<{ model: string; requests: number; cost: number }> }>;
   /** What the run cost so far, per currency. */
@@ -80,6 +93,24 @@ interface RunState {
   web: WebState | null;
   unresolved: string[];
 }
+
+/** What part an agent has on the run. */
+interface TeamPart {
+  /** It was picked to stand by. Until somebody activates it, it takes no part. */
+  standby: boolean;
+  activatedBy: string | null;
+  activatedAt: number | null;
+  task: { task: string; files: string[]; posts: number[]; narrow: { change: string[] | null; read: string[] | null; tools: string[] } | null; takeover?: boolean } | null;
+  /** A decision model as a teammate: it answers and votes, and cannot write. */
+  voter: boolean;
+  /** A decision model that chooses each of its steps. */
+  lead: { connectionName: string; model: string } | null;
+  agentVersion: number | null;
+  sawOwn: boolean;
+  mayMove: boolean;
+}
+
+interface Takeover { id: number; from: string; to: string | null; reason: string; package: string; writtenBy: string; at: number; givenBackAt: number | null }
 
 interface Card {
   id: number;
@@ -111,7 +142,8 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
     ['board', 'Board', data.posts.length],
     ...(data.space ? [['workspace', 'Shared workspace', data.space.objects.length] as [string, string, number]] : []),
     ['files', 'Files', data.files.length],
-    ['team', data.cards.length ? 'Team and report cards' : 'Team', data.agents.length],
+    ['team', data.cards.length ? 'Team and report cards' : 'Team', data.agents.filter(tookPart).length],
+    ...(data.decisionTotals.asked || data.labels.length || data.run.decisionSetup.model || data.agents.some((agent) => agent.voter || agent.lead) || ended ? [['decisions', 'Decisions', data.decisionTotals.asked] as [string, string, number]] : []),
     ...(run.privateMessages ? [['private', 'Private messages', data.privateMessages.length] as [string, string, number]] : []),
     ...(run.diary ? [['diaries', 'Diaries', data.diary.length] as [string, string, number]] : []),
     ...(run.globalBoard ? [['global', 'Global board', data.globalPosts.filter((post) => !post.deleted).length] as [string, string, number]] : []),
@@ -139,16 +171,18 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
       {shown === 'summary' ? <Summary state={data} onOpenFile={showFile} onView={view} /> : null}
       {/* Kept while another part is open, so that a message being written is not lost. */}
       <div className="with-aside" hidden={shown !== 'board'}>
-        <Board runId={run.id} live={!ended} posts={data.posts} agents={data.agents} files={data.files} handoffs={data.handoffs} activity={data.activity} onOpen={view} />
+        {/* One that stands by and was never activated gets no posts, so nobody can address it. */}
+        <Board runId={run.id} live={!ended} posts={data.posts} agents={data.agents.filter(tookPart)} files={data.files} handoffs={data.handoffs} activity={data.activity} onOpen={view} />
         <aside>
           <TeamStatus state={data} />
-          <LeaderPanel runId={run.id} leadership={data.leadership} live={!ended} />
+          <LeaderPanel runId={run.id} leadership={data.leadership} live={!ended} callsUsed={run.callsUsed} />
           {ended ? null : <Directive run={run} />}
         </aside>
       </div>
-      {shown === 'workspace' && data.space ? <SpacePanel space={data.space} agents={data.agents} live={!ended} onView={view} /> : null}
+      {shown === 'workspace' && data.space ? <SpacePanel space={data.space} agents={data.agents.filter(tookPart)} live={!ended} onView={view} /> : null}
       {shown === 'files' ? <><FilesPanel state={data} open={openFile} onOpen={setOpenFile} /><MadePanel state={data} />{ended && data.files.length && run.place.clearedAt === null ? <Restore state={data} /> : null}<ProgramsPanel state={data} /><ToolCalls runId={data.run.id} tools={data.run.tools} calls={data.outsideCalls} /><LooksPanel state={data} /></> : null}
       {shown === 'team' ? <Team state={data} onView={view} /> : null}
+      {shown === 'decisions' ? <DecisionsPanel runId={run.id} ended={ended} decisions={data.decisions} totals={data.decisionTotals} labels={data.labels} privately={run.privateMessages} diaries={run.diary} /> : null}
       {shown === 'private' ? <PrivatePanel messages={data.privateMessages} /> : null}
       {shown === 'diaries' ? <DiaryPanel entries={data.diary} /> : null}
       {shown === 'global' && run.globalBoard ? <GlobalPostsPanel board={run.globalBoard} posts={data.globalPosts} /> : null}
@@ -298,9 +332,9 @@ function BringBack({ state, onClose }: { state: RunState; onClose: () => void })
         <label>For
           <select value={to} onChange={(event) => setTo(event.target.value)}>
             <option value="">Everyone</option>
-            {state.agents.map((agent) => <option key={agent.id} value={agent.name}>{agent.name}</option>)}
+            {state.agents.filter((agent) => tookPart(agent) && !agent.voter).map((agent) => <option key={agent.id} value={agent.name}>{agent.name}</option>)}
           </select>
-          <span className="muted small">{to ? `Only ${to} starts; ${to} can call on the others.` : 'Everyone starts, which uses at least one call each.'}</span>
+          <span className="muted small">{to ? `Only ${to} starts; ${to} can call on the others.` : 'Everyone starts, which uses at least one call each.'}{state.agents.some((agent) => agent.standby) ? ' Agents that were activated come back with the team. The others stand by again.' : ''}</span>
         </label>
         <label>Model calls for this
           <input inputMode="numeric" value={limits.maxCalls ?? ''} placeholder={defaults ? String(defaults.calls) : ''} onChange={(event) => setLimits({ ...limits, maxCalls: event.target.value })} />
@@ -506,6 +540,22 @@ const STATES: Record<string, string> = { ready: 'Ready', working: 'Working', wai
 const TOLD: Record<CapabilityView, string> = { hidden: ' (not told)', own: ' (told only this agent)', all: ' (told everyone)' };
 
 /** What an agent's calls have cost, per currency. */
+/** On standby and never activated: it made no call and had no part. */
+const tookPart = (agent: TeamPart) => !agent.standby || agent.activatedAt !== null;
+
+/** What is different about an agent's part, in a few words. */
+function partOf(agent: RunState['agents'][number]): string[] {
+  const narrow = agent.task?.narrow;
+  return [
+    ...(agent.voter ? ['A decision model: it answers posts that ask it something and votes, and cannot write'] : []),
+    ...(agent.lead ? [`Each step is chosen by ${agent.lead.model}`] : []),
+    ...(agent.standby && agent.activatedBy ? [`Was on standby; activated by ${agent.activatedBy}${agent.task?.takeover ? ' to take over work' : ''}`] : []),
+    ...(narrow?.change ? [`can change only ${narrow.change.map((path) => path || 'the whole folder').join(', ')}`] : []),
+    ...(narrow?.read ? [`can read only ${narrow.read.map((path) => path || 'the whole folder').join(', ')}`] : []),
+    ...(narrow?.tools.length ? [`without ${narrow.tools.join(', ')}`] : []),
+  ];
+}
+
 function spentBy(state: RunState, agentId: string): Spent[] {
   const sums = new Map<string, number>();
   for (const entry of state.costs) if (entry.agentId === agentId) sums.set(entry.currency, (sums.get(entry.currency) ?? 0) + entry.cost);
@@ -523,11 +573,11 @@ function TeamStatus({ state }: { state: RunState }) {
     <div>
       <h2>Team</h2>
       <ul className="plain team-status">
-        {state.agents.map((agent) => (
+        {state.agents.filter(tookPart).map((agent) => (
           <li key={agent.id}>
             <AgentIcon agent={agent} size={40} />
             <div>
-              <a href={`#/agents/${agent.id}`}><strong>{agent.name}</strong></a>
+              <a href={`#/agents/${agent.id}`}><strong>{agent.name}</strong></a>{agent.voter ? <span className="chip">answers and votes</span> : agent.standby ? <span className="chip">activated</span> : null}
               <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>
                 {live || agent.state === 'blocked' ? `${activityOf(agent, live)}${live && agent.turnMs !== null && agent.turnMs >= 60_000 ? `, ${clock(agent.turnMs)} into this turn` : ''}${agent.reviewing && live ? ', reviewing' : ''} · ` : ''}{count(agent.calls, 'call')} · {spending(spentBy(state, agent.id))}
               </div>
@@ -537,6 +587,84 @@ function TeamStatus({ state }: { state: RunState }) {
           </li>
         ))}
       </ul>
+      {state.agents.some((agent) => !tookPart(agent)) ? <p className="small muted">On standby: {state.agents.filter((agent) => !tookPart(agent)).map((agent, index) => <span key={agent.id}>{index ? ', ' : ''}<a href={`#/agents/${agent.id}`}>{agent.name}</a></span>)}. {live ? <a href={`#/run/${state.run.id}/team`}>Activate one</a> : 'Not activated, so they had no part in it'}.</p> : null}
+    </div>
+  );
+}
+
+/** Those who stand by, for Jeffrey to activate one. Agents do it with a tool. */
+function Standby({ state }: { state: RunState }) {
+  const live = state.run.status !== 'ended';
+  const waiting = state.agents.filter((agent) => !tookPart(agent));
+  const [who, setWho] = useState<string | null>(null);
+  const [task, setTask] = useState('');
+  const action = useAction();
+  if (!waiting.length) return null;
+  const activate = (name: string) => action.run(async () => { await api('POST', `/runs/${state.run.id}/activate`, { agent: name, task }); setWho(null); setTask(''); });
+  return (
+    <div className="card">
+      <h2>On standby</h2>
+      <p className="small muted">{live ? 'They make no calls and get no posts until somebody activates one. Any agent on the team can, with a task' : 'Nobody activated them, so they made no calls and had no part in this run'}{live && state.run.reserved.activate ? ', if it holds the power "standby"' : ''}{live ? '. If you do it, only your settings and the rules of leaders limit what it may do.' : '.'}</p>
+      <ul className="plain team-status">
+        {waiting.map((agent) => (
+          <li key={agent.id}>
+            <AgentIcon agent={agent} size={40} />
+            <div className="grow">
+              <a href={`#/agents/${agent.id}`}><strong>{agent.name}</strong></a> <span className="small muted">{agent.connectionName} · {agent.model}</span>
+              {agent.detail ? <div className="small error">{agent.detail}</div> : null}
+              {who === agent.id ? (
+                <div>
+                  <label>Task for {agent.name}<textarea rows={3} value={task} placeholder="What it is activated for. It is added to what it is told; its instructions stay as they are." onChange={(event) => setTask(event.target.value)} /></label>
+                  <div className="row"><button className="btn primary" disabled={action.busy || !task.trim()} onClick={() => activate(agent.name)}>Activate {agent.name}</button><button className="btn" onClick={() => setWho(null)}>Cancel</button></div>
+                </div>
+              ) : live ? <div><button className="btn" onClick={() => { setWho(agent.id); setTask(''); }}>Activate…</button></div> : null}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {action.error ? <p className="error">{action.error}</p> : null}
+    </div>
+  );
+}
+
+/** Work that went from one agent to another, or to the team, with the package that went with it. */
+function Takeovers({ state }: { state: RunState }) {
+  const live = state.run.status !== 'ended';
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const action = useAction();
+  const { takeover } = state.run;
+  const name = (id: string | null) => state.agents.find((agent) => agent.id === id)?.name ?? 'an agent';
+  const workers = state.agents.filter((agent) => tookPart(agent) && !agent.voter);
+  const takers = state.agents.filter((agent) => !agent.voter && agent.name !== from);
+  const chosen = { wait: 'it waits for the agent, and nothing is passed on', team: 'it goes to the team', agent: `it goes to ${name(takeover.to)}${takeover.then ? `, or else to ${name(takeover.then)}` : ''}` }[takeover.mode];
+  const pass = () => action.run(async () => { await api('POST', `/runs/${state.run.id}/takeovers`, { from, to: to || undefined }); setFrom(''); setTo(''); });
+  if (!live && !state.takeovers.length) return null;
+  return (
+    <div className="card">
+      <h2>Takeovers</h2>
+      <p className="small muted">When an agent cannot go on, {chosen}{takeover.mode === 'wait' ? '' : `, after ${takeover.awayMinutes} ${takeover.awayMinutes === 1 ? 'minute' : 'minutes'} away if its provider does not answer`}.{Object.entries(takeover.agents).map(([id, choice]) => ` For ${name(id)}: ${{ wait: 'it waits', team: 'to the team', agent: `to ${name(choice.to)}` }[choice.mode]}.`).join('')}</p>
+      {state.takeovers.map((one) => (
+        <details key={one.id} className="takeover">
+          <summary><strong>{one.from}</strong>'s work went to <strong>{one.to ?? 'the team'}</strong> <span className="small muted">{timeOfDay(one.at)} · {one.reason}{one.givenBackAt ? ` · given back ${timeOfDay(one.givenBackAt)}` : ''}</span></summary>
+          <p className="small muted">{one.writtenBy === 'agent' ? `${one.from} wrote this itself.` : 'The app put this together from the record, without a model call.'} Only what is shared is in it: never another agent's transcript, diary or private messages.</p>
+          <p className="pre small">{one.package}</p>
+        </details>
+      ))}
+      {live && workers.length > 1 ? (
+        <div className="fields">
+          <label>Pass on the work of
+            <select value={from} onChange={(event) => { setFrom(event.target.value); setTo(''); }}><option value="">Choose an agent</option>{workers.map((agent) => <option key={agent.id} value={agent.name}>{agent.name}</option>)}</select>
+          </label>
+          {from ? (
+            <label>To
+              <select value={to} onChange={(event) => setTo(event.target.value)}><option value="">As this run sends such work</option><option value="team">The team</option>{takers.map((agent) => <option key={agent.id} value={agent.name}>{agent.name}{tookPart(agent) ? '' : ' (on standby: it is activated for it)'}</option>)}</select>
+            </label>
+          ) : null}
+          {from ? <div className="row"><button className="btn" disabled={action.busy} onClick={pass}>Pass it on</button></div> : null}
+        </div>
+      ) : null}
+      {action.error ? <p className="error">{action.error}</p> : null}
     </div>
   );
 }
@@ -553,7 +681,7 @@ function Team({ state, onView }: { state: RunState; onView: (ref: FileRef) => vo
       {state.run.spending === 'as_set' ? null : <p className="small muted">Spending on this run: {SPENDINGS.find(([key]) => key === state.run.spending)![1].toLowerCase()}.</p>}
       <CardsIntro state={state} />
       <div className={asked ? 'team asked' : 'team'}>
-        {state.agents.map((agent) => {
+        {state.agents.filter(tookPart).map((agent) => {
           // Newest first; earlier ones come from asking again.
           const [card, ...older] = state.cards.filter((candidate) => candidate.agentId === agent.id);
           return (
@@ -565,8 +693,11 @@ function Team({ state, onView }: { state: RunState; onView: (ref: FileRef) => vo
                   <div className={agent.state === 'blocked' ? 'error' : ''}>
                     {live || agent.state === 'blocked' ? `${activityOf(agent, live)}, ` : ''}{agent.reviewing && live ? 'reviewing, ' : ''}{agent.unread && live ? `${agent.unread} unread, ` : ''}{count(agent.calls, 'call')} in {count(agent.turns, 'turn')}, {spending(spentBy(state, agent.id))}
                   </div>
-                  <div className="small muted">{agent.connectionName} · {agent.model} {live && !agent.movedTo ? <FreeChip free={freeOf(connections?.find((one) => one.id === agent.connectionId), agent.model)} /> : null}</div>
-                  {agent.movedTo ? <div className="small">Went on with <strong>{agent.movedTo.model}</strong> on {agent.movedTo.connection}, because its free usage was used up.</div> : null}
+                  {partOf(agent).length ? <div className="small">{partOf(agent).join('; ')}.</div> : null}
+                  {agent.task?.task ? <details className="small"><summary className="muted">The task it was activated for</summary><p className="pre">{agent.task.task}</p>{agent.task.files.length ? <p>Files: {agent.task.files.join(', ')}</p> : null}{agent.task.posts.length ? <p>Posts: {agent.task.posts.map((post) => `#${post}`).join(', ')}</p> : null}</details> : null}
+                  <div className="small muted">{agent.connectionName} · {agent.model}{agent.agentVersion && agent.agentVersion > 1 ? ` · version ${agent.agentVersion} of ${agent.name}` : ''} {live && !agent.movedTo ? <FreeChip free={freeOf(connections?.find((one) => one.id === agent.connectionId), agent.model)} /> : null}</div>
+                  {agent.movedTo ? <div className="small">Went on with <strong>{agent.movedTo.model}</strong> on {agent.movedTo.connection}, because its free usage was used up. From there to the end of the run it is on another model, which is marked in its timeline.</div> : null}
+                  {agent.sawOwn ? <div className="small muted">Was shown its own profile.</div> : null}
                   {agent.capabilities ? <div className="small muted">Can do: <CapabilityList capabilities={agent.capabilities} />{factsLine(agent.facts) ? ` · ${factsLine(agent.facts)}` : ''}{TOLD[state.run.capabilityView]}</div> : null}
                   {agent.detail ? <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>{agent.detail}</div> : null}
                   <AgentBadges runId={state.run.id} agent={agent} awards={awards} badges={badges} />
@@ -594,6 +725,8 @@ function Team({ state, onView }: { state: RunState; onView: (ref: FileRef) => vo
           );
         })}
       </div>
+      <Standby state={state} />
+      <Takeovers state={state} />
     </>
   );
 }
