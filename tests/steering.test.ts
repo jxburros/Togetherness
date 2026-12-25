@@ -11,7 +11,8 @@ const root = path.resolve(import.meta.dirname, '..');
 
 describe('what agents are told and given', () => {
   it('is listed in one place, with the exact text the app uses', () => {
-    const written = fs.readFileSync(path.join(root, 'STEERING.md'), 'utf8');
+    // Git on Windows may check the file out with its own line endings.
+    const written = fs.readFileSync(path.join(root, 'STEERING.md'), 'utf8').replace(/\r\n/g, '\n');
     // A text or a tool was changed: run `npm run steering`, and read what it now says.
     expect(steeringInventory(root) === written, 'STEERING.md is not what the app says any more. Run "npm run steering", and read the difference.').toBe(true);
     for (const part of ['## The standing prompt', '## The first briefing', '## Tools', '### `activate`', '### `ask_decision`', '## Guides that open on demand', '### Refusals', '## What is on by default', '## What an agent is told that others have']) expect(written).toContain(part);

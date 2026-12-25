@@ -1,6 +1,7 @@
 import { AgentPicker } from './AgentPicker';
 import type { AgentView } from './Agents';
 import type { CapabilityView } from './Capabilities';
+import { freeOf } from './Free';
 import type { ConnectionView } from './Providers';
 import { DEFAULT_CERTAINTY, type DecisionSetup, type ProfileView, type Reserved, type TakeoverChoice, type TakeoverSetup, type UseMode } from './draft';
 
@@ -15,13 +16,15 @@ export function decisionModels(connections: ConnectionView[]) {
   return connections.flatMap((connection) => connection.models.filter((model) => model.enabled && model.decision).map((model) => ({ key: JSON.stringify({ connectionId: connection.id, model: model.model }), text: `${model.model} on ${connection.name}`, ref: { connectionId: connection.id, model: model.model } })));
 }
 
-export function StandbyChoice({ agents, connections, team, chosen, onChange }: { agents: AgentView[]; connections: ConnectionView[]; team: string[]; chosen: string[]; onChange: (ids: string[]) => void }) {
+export function StandbyChoice({ agents, connections, team, chosen, freeOnly, onChange }: { agents: AgentView[]; connections: ConnectionView[]; team: string[]; chosen: string[]; /** The run uses only what is free. */ freeOnly: boolean; onChange: (ids: string[]) => void }) {
   // An agent is on the team or stands by, and a decision model answers and cannot write, so it cannot be given a task.
-  const offered = agents.filter((agent) => !team.includes(agent.id) && !agent.decider);
+  // On a run that only uses what is free, one without free usage could never be activated.
+  const hasFree = (agent: AgentView) => freeOf(connections.find((connection) => connection.id === agent.connectionId), agent.model) !== null;
+  const offered = agents.filter((agent) => !team.includes(agent.id) && !agent.decider && (!freeOnly || hasFree(agent) || chosen.includes(agent.id)));
   if (!offered.length && !chosen.length) return <p className="small muted">Every agent is on the team already, so nobody is left to stand by.</p>;
   return (
     <>
-      <p className="small muted">Standby agents make no calls and get no posts until an agent on the team activates one, with a task. Until then the run goes as if they were not there. The roster cannot be changed once the run has started. You can activate one yourself from the run.</p>
+      <p className="small muted">Standby agents make no calls and get no posts until an agent on the team activates one, with a task. Until then the run goes as if they were not there. The roster cannot be changed once the run has started. You can activate one yourself from the run.{freeOnly ? ' This run uses only what is free, so only agents with free usage are offered, and one whose free usage is gone cannot be activated until it starts again.' : ''}</p>
       <AgentPicker agents={offered} connections={connections} chosen={chosen} onChange={onChange} />
     </>
   );

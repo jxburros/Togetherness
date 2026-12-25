@@ -169,7 +169,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
         <details className="fold" {...fold('others')}>
           <summary><strong>Standby, takeovers and decision models</strong> <span className="muted">{others}</span></summary>
           <h4>Standby agents</h4>
-          <StandbyChoice agents={agents.data ?? []} connections={connections.data ?? []} team={chosen} chosen={waiting} onChange={(standbyIds) => changeForm({ standbyIds })} />
+          <StandbyChoice agents={agents.data ?? []} connections={connections.data ?? []} team={chosen} chosen={waiting} freeOnly={form.spending === 'free_only'} onChange={(standbyIds) => changeForm({ standbyIds })} />
           <h4>When an agent cannot go on</h4>
           <TakeoverChoices takeover={takeover} team={team} standby={bench} onChange={(next) => changeForm({ takeover: next })} />
           <h4>Decision models</h4>

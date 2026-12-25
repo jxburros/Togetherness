@@ -157,7 +157,8 @@ function sentences(root: string): Found[] {
   for (const file of SOURCES) {
     const full = path.join(root, file);
     if (!fs.existsSync(full)) continue;
-    const code = fs.readFileSync(full, 'utf8');
+    // The same text whatever line endings the file was checked out with.
+    const code = fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n');
     const slice = (node: Node) => code.slice(node.start, node.end);
     const textOf = (node: Node): string | null => {
       if (node.type === 'Literal') return typeof node.value === 'string' ? node.value : null;

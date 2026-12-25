@@ -170,6 +170,10 @@ describe('moving to another computer', () => {
     const id = await h.addAgent('Ada', connection);
     const { id: run } = await h.api('POST', '/runs', { directive: 'x', agentIds: [id], folder: h.folder });
     expect((await download(h.app, '')).status).toBe(400);
+    // Nor while one is paused: it could be resumed, and would then go on in two places.
+    await h.api('POST', `/runs/${run}/pause`);
+    await h.waitFor(async () => (await h!.api('GET', `/runs/${run}`)).run.status === 'paused', 'the run to pause');
+    expect((await download(h.app, '')).status).toBe(400);
     await h.api('POST', `/runs/${run}/stop`);
   });
 });

@@ -131,8 +131,14 @@ describe('moving everything', () => {
 
     // Paths are those of the new place, and nothing else in a record is different.
     const folder = path.join(into, path.basename(made.state.run.folder));
-    const moved = (value: unknown) => JSON.parse(JSON.stringify(value).replaceAll(JSON.stringify(made.state.run.folder).slice(1, -1), JSON.stringify(folder).slice(1, -1))
-      .replaceAll(JSON.stringify(made.project).slice(1, -1), JSON.stringify(path.join(into, path.basename(made.project))).slice(1, -1)).replaceAll(JSON.stringify(made.home).slice(1, -1), JSON.stringify(into).slice(1, -1)));
+    const swaps: Array<[string, string]> = [[made.state.run.folder, folder], [made.project, path.join(into, path.basename(made.project))], [made.home, into]];
+    // A path inside text that is itself JSON is escaped once more for each layer, which shows on Windows.
+    const escaped = (text: string, depth: number): string => (depth ? escaped(JSON.stringify(text).slice(1, -1), depth - 1) : text);
+    const moved = (value: unknown) => {
+      let text = JSON.stringify(value);
+      for (const depth of [3, 2, 1]) for (const [was, is] of swaps) text = text.replaceAll(escaped(was, depth), escaped(is, depth));
+      return JSON.parse(text);
+    };
     for (const [table, what] of Object.entries(TABLES)) {
       const [was, is] = [before.tables[table]!, rows(to, table)];
       if (what === 'stays behind') expect(is, table).toEqual([]);

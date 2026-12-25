@@ -1,6 +1,21 @@
 # Design: standby agents, takeovers, decision models, leadership and lasting agents
 
-Decided and not built. This records the design and the reasons for it, before any of it is made. Written against 0.21.0. It extends its [leaders](README.md#leaders) and carries on from several parts of [FUTURE-IDEAS.md](FUTURE-IDEAS.md). What follows once it is built is under [After the build](#after-the-build). An [illustrated version](mockups/teams-and-agents.html) opens in a browser.
+Built in 0.22.0, except for what is under [Later](#later-agents-that-read-their-own-diaries). How to use it is in the README, from [Locked agents](README.md#locked-agents) to [Decision models](README.md#decision-models). This records the design and the reasons for it, as it was written against 0.21.0 before any of it was made; where the app came out differently, [As built](#as-built) says so. It extends the [leaders](README.md#leaders) of that version and carries on from several parts of [FUTURE-IDEAS.md](FUTURE-IDEAS.md). An [illustrated version](mockups/teams-and-agents.html) opens in a browser.
+
+## As built
+
+All eight parts, the storage, the tests and both pieces of work under [After the build](#after-the-build) are in 0.22.0. What is different from the text below, or was left open by it:
+
+- **Decision models were built from the services' own client libraries**, not from their documentation, which could not be reached from where this was built: `openai` 7.82.1, `@google/genai` 3.12.0 and `ollama` 0.6.4. The libraries say 1 to 400 questions and 2 to 255 choices for OpenAI, and 2 to 255 options for Gemini. Gemini's 1,000 questions is the figure from the table under [What the services offer](#what-the-services-offer) and was not found in its library, and the limits the app uses for the form Ollama takes are its own caution. No real request has been sent to any of them. Jev is only reported to take the form Ollama uses, and nothing could be found out about Ollaya.
+- **The adapters are in the app**, in `server/decisions.ts`, one for each of the three forms. Whether AI Nugget should hold them is still open.
+- **No price for decision models comes with the app.** The user enters it on the model.
+- **A real change and a correction both start a new version** of the agent, so that a run always says exactly which text it used. They differ in the word that marks them.
+- **An agent led by a decision model** is asked for one tool at each step, which its own model then fills in. It is not led when it has more tools than the decision model takes options.
+- **"Go on with another model"** stays where it was, under Spending, and is not one of the choices for takeovers on New run.
+- **A paused run** also keeps a move from starting, like one that is going.
+- **Starting prompts** ([After the build](#1-starting-prompts-and-what-is-available)): everything is listed in [STEERING.md](STEERING.md), which is written from the code and kept current by a test. The review reworded three messages of the runner, among them the one this document names. The comparison with real models, one text or tool changed at a time, has not been run.
+- **Moving** ([After the build](#2-moving-to-another-computer)): the test is `tests/move-everything.test.ts`. It also fails when a page is added that it does not know. Windows to Linux has not been tried with real data.
+- **Agents that read their own diaries** is not built, as planned.
 
 ## In short
 
