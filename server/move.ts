@@ -8,7 +8,7 @@ import zlib from 'node:zlib';
 import type { Request } from 'express';
 import type { Db } from './db.js';
 import { isInside } from './paths.js';
-import { InputError } from './providers.js';
+import { InputError, MOVED_LOCAL, onThisComputer } from './providers.js';
 import { archiveEnd, fileEnd, fileHeader, tarFiles } from './tar.js';
 import { compareVersions } from './updates.js';
 import { safeName } from './zip.js';
@@ -189,7 +189,16 @@ async function* fileParts(name: string, full: string): AsyncGenerator<Buffer> {
 
 // ---- taking one in ----
 
-export interface Arrival { runs: number; agents: number; folders: number; keys: boolean; /** Of the connections that came along without a key that works here. */ needKeys: string[]; notMoved: string[]; from: string }
+export interface Arrival {
+  runs: number; agents: number; folders: number; keys: boolean;
+  /** Of the connections that came along without a key that works here. */
+  needKeys: string[];
+  notMoved: string[];
+  /** Connections to a program on the old computer, such as Ollama. The connection came along; what it served did not. */
+  local: Array<{ connection: string; models: string[]; /** Those of them that are decision models. */ decision: string[] }>;
+  from: string;
+}
+
 
 /** The folder that is offered for the files. */
 export const suggestedFolder = () => path.join(os.homedir(), 'Togetherness');
@@ -374,6 +383,15 @@ function settle(file: string, manifest: Manifest, targets: string[], into: strin
       for (const device of current.all<{ id: string; token_hash: string; place: string; name: string; created_at: number; last_seen: number }>('SELECT * FROM devices')) run('INSERT INTO devices (id, token_hash, place, name, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)', device.id, device.token_hash, device.place, device.name, device.created_at, device.last_seen);
     }
     if (known(raw, 'outside_tools')) run('DELETE FROM outside_tools');
+    // What a program on the old computer served is not here. Its connection says so until it has been tested here.
+    const own = all<{ id: string; name: string; kind: string; base_url: string | null }>('SELECT id, name, kind, base_url FROM connections WHERE deleted_at IS NULL ORDER BY created_at').filter(onThisComputer);
+    const hasDecision = tables(raw).has('models') && all<{ name: string }>("SELECT name FROM pragma_table_info('models')").some((column) => column.name === 'decision');
+    const local = own.map((conn) => {
+      const models = (raw.prepare(`SELECT model, ${hasDecision ? 'decision' : '0 AS decision'} FROM models WHERE connection_id = ? ORDER BY model`).all(conn.id)) as Array<{ model: string; decision: number }>;
+      run('UPDATE connections SET last_test_ok = NULL, last_test_message = NULL, last_test_at = NULL WHERE id = ?', conn.id);
+      return { connection: conn.name, models: models.map((row) => row.model), decision: models.filter((row) => row.decision === 1).map((row) => row.model) };
+    });
+    set(MOVED_LOCAL, own.map((conn) => conn.id));
     raw.exec('COMMIT');
     const count = (sql: string) => all<{ n: number }>(sql)[0]!.n;
     const secrets = new Map(all<{ connection_id: string; api_key: string }>('SELECT connection_id, api_key FROM secrets').map((row) => [row.connection_id, row.api_key]));
@@ -384,7 +402,7 @@ function settle(file: string, manifest: Manifest, targets: string[], into: strin
         const name = key && variable(key);
         return !key || (!!name && !process.env[name]?.trim());
       }).map((conn) => conn.name),
-      notMoved: [...new Set(notMoved)], from: manifest.platform,
+      notMoved: [...new Set(notMoved)], local, from: manifest.platform,
     };
   } finally { raw.close(); }
 }

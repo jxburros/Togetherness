@@ -12,6 +12,8 @@ import { parseJson, type Db } from './db.js';
 import { spaceMarkdown } from './space.js';
 import { Chart, CHART_STYLE, readChart } from './chart.js';
 import { shownThing } from './handoff.js';
+import { decisionsOf, USE_WORDS } from './decisions.js';
+import { narrowWords } from './runner/team.js';
 import type { RunManager } from './runner/manager.js';
 import { chosenParts, contents, pack, type Download, type Part } from './export-parts.js';
 import type { ZipEntry } from './zip.js';
@@ -24,7 +26,7 @@ import type { ZipEntry } from './zip.js';
  * parts, so nothing left out comes along inside them.
  */
 
-const RUN_PARTS = ['report', 'data', 'handoffs', 'board', 'cards', 'private', 'diary', 'global', 'space', 'changes', 'files', 'looks', 'code', 'web', 'transcripts', 'log'] as const;
+const RUN_PARTS = ['report', 'data', 'handoffs', 'board', 'cards', 'private', 'diary', 'global', 'space', 'changes', 'files', 'looks', 'code', 'web', 'decisions', 'transcripts', 'log'] as const;
 type Has = Set<(typeof RUN_PARTS)[number]>;
 
 type State = ReturnType<RunManager['state']>;
@@ -287,7 +289,76 @@ for(const item of document.querySelectorAll('.item'))item.hidden=off.has('kind:'
 for(const box of boxes)box.addEventListener('change',apply);apply();
 `;
 
-function page(has: Has, state: State, items: Item[], hasTranscript: boolean, files: HandoffFile[], pictures: Picture[]): string {
+/** Which part an agent had on the run. */
+function partOf(agent: State['agents'][number]): string {
+  if (agent.voter) return 'Answers posts that ask it something, and votes';
+  const led = agent.lead ? `, led by ${agent.lead.model}` : '';
+  if (!agent.standby) return `Team${led}`;
+  if (!agent.activatedBy) return 'Stood by and was not activated';
+  const narrow = agent.task?.narrow ? narrowWords(agent.task.narrow) : [];
+  return `Standby, activated by ${agent.activatedBy}${agent.task?.takeover ? ' to take over work' : ''}${agent.task?.task ? `: ${agent.task.task.replace(/\s*\n\s*/g, ' ')}` : ''}${narrow.length ? ` (${narrow.join('; ')})` : ''}${led}`;
+}
+
+/** What New run chose about the team beyond who is on it, as sentences. */
+function teamChoices(state: State): string[] {
+  const { run } = state;
+  const shown = (group: Record<string, boolean>) => Object.entries(group).filter(([, on]) => on).map(([part]) => part);
+  const profiles = [['its own', shown(run.profiles.own)], ["its teammates'", shown(run.profiles.mates)], ["standby agents'", shown(run.profiles.standby)]].filter(([, parts]) => parts!.length).map(([whose, parts]) => `${whose} ${(parts as string[]).join(' and ')}`);
+  const name = (id: string | null) => state.agents.find((agent) => agent.id === id)?.name ?? 'an agent that is gone';
+  const goes = (choice: { mode: string; to: string | null; then: string | null }) => (choice.mode === 'wait' ? 'waits for it' : choice.mode === 'team' ? 'goes to the team' : `goes to ${name(choice.to)}${choice.then ? `, or else to ${name(choice.then)}` : ''}`);
+  const reserved = [...(run.reserved.activate ? ['activating standby agents'] : []), ...(run.reserved.handoff ? ['proposing the handoff'] : []), ...(run.reserved.rules ? ['making rules'] : [])];
+  const setup = run.decisionSetup;
+  const uses = ([['routing', 'who a post matters to'], ['circles', 'going in circles'], ['help', 'who could help'], ['opinion', 'a second opinion on the handoff']] as const).flatMap(([key, words]) => (setup[key] === 'off' ? [] : [`${words}${setup[key] === 'record' ? ' (recorded only)' : ''}`]));
+  return [
+    ...(profiles.length ? [`Each agent was shown ${profiles.join(', ')}.`] : []),
+    ...(reserved.length ? [`Only leadership could do this: ${reserved.join(', ')}.`] : []),
+    `The work of an agent that cannot go on ${goes(run.takeover)}${run.takeover.mode === 'wait' ? '' : `, after ${run.takeover.awayMinutes} minutes away`}.${Object.entries(run.takeover.agents).map(([id, choice]) => ` ${name(id)}'s ${goes(choice)}.`).join('')}`,
+    ...(setup.model ? [`Decision model: ${setup.model.model}.${setup.ask ? ' Agents could ask it.' : ''}${uses.length ? ` Also used for: ${uses.join(', ')}.` : ''}`] : []),
+  ];
+}
+
+const percent = (value: number | null) => (value === null ? '' : `${Math.round(value * 100)}%`);
+
+function leadershipHtml(state: State): string {
+  const { leaders, rules, exceptions, approvers } = state.leadership;
+  if (!leaders.length && !rules.length && !exceptions.length && !approvers.length) return '';
+  return `<h2>Leadership at the end</h2>${leaders.length ? `<div class="scroll"><table><tr><th>Agent</th><th>Power</th><th>Over</th><th>From</th><th>Can pass it on</th></tr>
+${leaders.flatMap((leader) => leader.grants.map((grant) => `<tr><td>${escape(leader.name)}${leader.title ? ` (${escape(leader.title)})` : ''}</td><td>${escape(grant.words)}</td><td>${escape(grant.reach || 'everything')}</td><td>${escape(grant.from)}</td><td>${grant.pass ? 'yes' : 'no'}</td></tr>`)).join('\n')}</table></div>` : ''}
+${rules.length ? `<p>Rules:</p><ul>${rules.map((rule) => `<li>${escape(rule.text)} <span class="muted">(${rule.team ? 'by a team vote' : `by ${escape(rule.by)}`})</span></li>`).join('')}</ul>` : ''}
+${exceptions.length ? `<p>Exceptions made in advance:</p><ul>${exceptions.map((one) => `<li>${escape(one.text)} <span class="muted">(by ${escape(one.by)})</span></li>`).join('')}</ul>` : ''}
+${approvers.length ? `<p>Approved handoffs: ${escape(approvers.join(', '))}.</p>` : ''}
+${state.leadership.calls ? `<p class="muted">${state.leadership.calls} calls went to leadership: votes, rules and powers.</p>` : ''}`;
+}
+
+function takeoversHtml(state: State): string {
+  if (!state.takeovers.length) return '';
+  return `<h2>Takeovers</h2>${state.takeovers.map((one) => block(`${clock(one.at)} ${one.from}'s work went to ${one.to ?? 'the team'}. ${one.reason}${one.givenBackAt ? ` Given back at ${clock(one.givenBackAt)}.` : ''}`, `<p class="muted">${one.writtenBy === 'agent' ? `${escape(one.from)} wrote this.` : 'The app put this together from the record, without a model.'}</p><pre>${escape(one.package)}</pre>`)).join('')}`;
+}
+
+type Decision = ReturnType<typeof decisionsOf>[number];
+const decisionAnswer = (one: Decision) => (one.error ? `no answer: ${one.error}` : one.answer === null ? `unclear${one.certainty === null ? '' : ` (${percent(one.certainty)}, below ${percent(one.threshold)})`}` : `${one.answer} (${percent(one.certainty)})`);
+
+function decisionsHtml(state: State, decisions: Decision[]): string {
+  if (!decisions.length && !state.labels.length) return '';
+  const asked = decisions.filter((one) => one.use !== 'label');
+  return `<h2>Decisions</h2><p class="muted">What a decision model was asked and answered. It gives no reasons, and what it was shown is not kept. ${state.decisionTotals.asked} questions, ${usd(state.decisionTotals.cost)}.</p>
+${asked.length ? `<div class="scroll"><table><tr><th>When</th><th>For</th><th>About</th><th>Question</th><th>Answer</th><th>What came of it</th><th>Your mark</th></tr>
+${asked.map((one) => `<tr><td>${clock(one.at)}</td><td>${escape(USE_WORDS[one.use])}${one.agent ? `, ${escape(one.agent)}` : ''}</td><td>${escape(one.subject)}</td><td>${escape(one.question)}</td><td>${escape(decisionAnswer(one))}</td><td>${one.recordOnly ? 'Recorded only. ' : ''}${escape(one.followed)}</td><td>${escape(one.mark ?? '')}${one.markNote ? `: ${escape(one.markNote)}` : ''}</td></tr>`).join('\n')}</table></div>` : ''}
+${state.labels.length ? `<p>Labels, put on after the run:</p><div class="scroll"><table><tr><th>Label</th><th>Yes</th><th>Asked</th><th>By agent</th></tr>
+${state.labels.map((label) => `<tr><td>${escape(label.name)}</td><td>${label.yes}</td><td>${label.asked}</td><td>${escape(Object.entries(label.by).map(([name, count]) => `${name} ${count}`).join(', '))}</td></tr>`).join('\n')}</table></div>` : ''}`;
+}
+
+function decisionsMarkdown(state: State, decisions: Decision[]): string {
+  const line = (one: Decision) => `- ${clock(one.at)} ${USE_WORDS[one.use]}${one.agent ? `, ${one.agent}` : ''}${one.subject ? `, about ${one.subject}` : ''}: ${one.question} **${decisionAnswer(one)}**${one.recordOnly ? ' Recorded only.' : ''}${one.followed ? ` ${one.followed}` : ''}${one.mark ? ` Marked ${one.mark}${one.markNote ? ` (${one.markNote})` : ''}.` : ''}`;
+  return ['# Decisions', 'What a decision model was asked and answered. It gives no reasons, and what it was shown is not kept.',
+    decisions.filter((one) => one.use !== 'label').map(line).join('\n') || 'None during the run.',
+    ...(state.labels.length ? ['## Labels', state.labels.map((label) => `- ${label.name}: ${label.yes} of ${label.asked}${Object.keys(label.by).length ? ` (${Object.entries(label.by).map(([name, count]) => `${name} ${count}`).join(', ')})` : ''}`).join('\n'), decisions.filter((one) => one.use === 'label' && one.answer === 'yes').map(line).join('\n')] : []),
+  ].filter(Boolean).join('\n\n') + '\n';
+}
+
+const takeoversMarkdown = (state: State) => ['# Takeovers', ...state.takeovers.map((one) => `## ${clock(one.at)} ${one.from}'s work went to ${one.to ?? 'the team'}\n\n${one.reason} ${one.writtenBy === 'agent' ? `${one.from} wrote this.` : 'The app put this together from the record, without a model.'}${one.givenBackAt ? ` Given back at ${clock(one.givenBackAt)}.` : ''}\n\n${fence(one.package)}`)].join('\n\n') + '\n';
+
+function page(has: Has, state: State, items: Item[], hasTranscript: boolean, files: HandoffFile[], pictures: Picture[], decisions: Decision[]): string {
   const { run } = state;
   const hash = crypto.createHash('sha256').update(SCRIPT).digest('base64');
   const people = [...new Set(items.map((item) => item.who))];
@@ -304,9 +375,12 @@ function page(has: Has, state: State, items: Item[], hasTranscript: boolean, fil
 <p class="muted">Run ${run.number}${run.title ? `, ${escape(run.title)}` : ''} · Started ${escape(day(run.startedAt))} ${escape(clock(run.startedAt))} · ${Math.floor(run.activeMs / 60_000)}:${pad(Math.floor(run.activeMs / 1000) % 60)} active · ${run.callsUsed} of ${run.limits.maxCalls} model calls · ${usd(total)} counted</p>
 ${run.reason ? `<p>${escape(run.reason)}</p>` : ''}
 <h2>Directive</h2><div class="quote md">${markdown(run.directive)}</div>
-<h2>Team</h2><div class="scroll"><table><tr><th>Agent</th><th>Model</th><th>Can do</th><th>Turns</th><th>Calls</th><th>Ended</th></tr>
-${state.agents.map((agent) => `<tr><td>${escape(agent.name)}</td><td>${escape(agent.connectionName)} · ${escape(agent.model)}</td><td>${agent.capabilities ? escape([describeCapabilities(agent.capabilities), describeFacts(agent.facts)].filter(Boolean).join('. ')) : 'not recorded'}</td><td>${agent.turns}</td><td>${agent.calls}</td><td class="${agent.state === 'blocked' ? 'bad' : ''}">${escape(agent.state)}${agent.detail ? `: ${escape(agent.detail)}` : ''}</td></tr>`).join('\n')}</table></div>
-<p class="muted">${TOLD_CAPABILITIES[run.capabilityView]}${run.diary ? ' Every agent had a diary.' : ''}${run.globalBoard ? ` The team could use the global board "${escape(run.globalBoard.name)}".` : ''}${run.sharedSpace ? ' The team had a shared workspace.' : ''}${run.runCode ? ' Agents could check and run code.' : ''}${state.web ? ` Agents could read on the internet: ${state.web.level === 'sites' ? `${escape(state.web.sites.join(', '))}, and other pages you allowed` : 'only pages you allowed'}.` : ''}${run.privateMessages ? ' Agents could message each other privately.' : ''}${run.leaders ? ` The team could name leaders${state.leadership.leaders.length ? `; ${escape(state.leadership.leaders.map((leader) => leader.name).join(', '))} led it at the end` : ''}.` : ''}</p>
+<h2>Team</h2><div class="scroll"><table><tr><th>Agent</th><th>Part</th><th>Model</th><th>Can do</th><th>Turns</th><th>Calls</th><th>Ended</th></tr>
+${state.agents.map((agent) => `<tr><td>${escape(agent.name)}${(agent.agentVersion ?? 1) > 1 ? ` <span class="muted">version ${agent.agentVersion}</span>` : ''}</td><td>${escape(partOf(agent))}</td><td>${escape(agent.connectionName)} · ${escape(agent.model)}</td><td>${agent.capabilities ? escape([describeCapabilities(agent.capabilities), describeFacts(agent.facts)].filter(Boolean).join('. ')) : 'not recorded'}</td><td>${agent.turns}</td><td>${agent.calls}</td><td class="${agent.state === 'blocked' ? 'bad' : ''}">${escape(agent.state)}${agent.detail ? `: ${escape(agent.detail)}` : ''}</td></tr>`).join('\n')}</table></div>
+<p class="muted">${TOLD_CAPABILITIES[run.capabilityView]}${run.diary ? ' Every agent had a diary.' : ''}${run.globalBoard ? ` The team could use the global board "${escape(run.globalBoard.name)}".` : ''}${run.sharedSpace ? ' The team had a shared workspace.' : ''}${run.runCode ? ' Agents could check and run code.' : ''}${state.web ? ` Agents could read on the internet: ${state.web.level === 'sites' ? `${escape(state.web.sites.join(', '))}, and other pages you allowed` : 'only pages you allowed'}.` : ''}${run.privateMessages ? ' Agents could message each other privately.' : ''}${run.leaders ? ` The team could name leaders${state.leadership.leaders.length ? `; ${escape(state.leadership.leaders.map((leader) => leader.name).join(', '))} led it at the end` : ''}.` : ''} ${escape(teamChoices(state).join(' '))}</p>
+${leadershipHtml(state)}
+${has.has('board') ? takeoversHtml(state) : ''}
+${has.has('decisions') ? decisionsHtml(state, decisions) : ''}
 ${has.has('handoffs') ? `<h2>Handoff</h2>${latest ? `<p class="muted">#${latest.id} by ${escape(latest.proposer)} · ${escape(latest.status)}</p><ul>${reviews(latest).map((line) => `<li>${escape(line)}</li>`).join('')}</ul>${handoffHtml(latest, files, pictures)}` : '<p>None was proposed.</p>'}
 ${state.handoffs.slice(1).map((handoff) => block(`Earlier proposal #${handoff.id} by ${handoff.proposer} (${handoff.status})`, `<ul>${reviews(handoff).map((line) => `<li>${escape(line)}</li>`).join('')}</ul>${handoffHtml(handoff, files, pictures)}`)).join('')}
 <h2>Unresolved</h2>${state.unresolved.length ? `<ul>${state.unresolved.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>` : '<p>Nothing was left open.</p>'}` : ''}
@@ -404,6 +478,7 @@ export function runExportParts(db: Db, runs: RunManager, id: string): Part[] {
     { key: 'looks', title: 'What agents saw', note: 'Pictures and recordings of pages', count: looks.n, bytes: looks.bytes ?? 0 },
     { key: 'code', title: 'Programs they ran', count: state.codeRuns.length },
     { key: 'web', title: 'Pages they read online', count: state.web?.reads.length ?? 0 },
+    { key: 'decisions', title: 'Decisions and labels', note: 'What decision models were asked and answered. What they were shown is not kept', count: state.decisionTotals.asked },
     { key: 'transcripts', title: 'Transcripts', note: 'All each agent was told, said and did, so also what it wrote and read in the other parts. The data adds which posts and files each call had in front of it', bytes: transcript.bytes ?? 0 },
     { key: 'log', title: 'Activity log', note: 'A line for each thing that happened, also in parts you leave out' },
   ];
@@ -430,7 +505,11 @@ export function buildExport(db: Db, runs: RunManager, id: string, parts?: unknow
   const name = `togetherness-${day(state.run.startedAt)}-${clock(state.run.startedAt).replaceAll(':', '')}`;
   const entries: ZipEntry[] = [];
   const add = (wanted: boolean, file: string, data: () => string | Buffer) => { if (wanted) entries.push({ name: file, data: data() }); };
-  add(has.has('report'), 'report.html', () => page(has, state, timeline(has, state, programs, pictures, changes, transcript, activity), transcript.length > 0, shown, pictures));
+  // A label on something that is left out would tell of it.
+  const decisions = has.has('decisions') ? decisionsOf(db, id, true).reverse().filter((one) => one.use !== 'label' || ((has.has('private') || !one.subject.startsWith('Private message')) && (has.has('diary') || !one.subject.startsWith('Diary entry')))) : [];
+  add(has.has('report'), 'report.html', () => page(has, state, timeline(has, state, programs, pictures, changes, transcript, activity), transcript.length > 0, shown, pictures, decisions));
+  add(has.has('board') && state.takeovers.length > 0, 'takeovers.md', () => takeoversMarkdown(state));
+  add(has.has('decisions') && (decisions.length > 0 || state.labels.length > 0), 'decisions.md', () => decisionsMarkdown(state, decisions));
   add(has.has('handoffs'), 'handoffs.md', () => handoffsMarkdown(state));
   add(has.has('board'), 'board.md', () => boardMarkdown(state));
   add(has.has('cards') && state.cards.length > 0, 'report-cards.md', () => cardsMarkdown(state));
@@ -445,11 +524,13 @@ export function buildExport(db: Db, runs: RunManager, id: string, parts?: unknow
     format: 'togetherness-run', version: 1,
     // Only there when something was left out.
     ...(has.size < RUN_PARTS.length ? { parts: RUN_PARTS.filter((part) => has.has(part)) } : {}),
-    run: state.run,
+    // Whether its agents can still be asked for report cards is about the app as it runs, and not about the run.
+    run: (({ canAskForCards: _now, ...run }) => run)(state.run),
     // A secret reaches its agent as part of the prompt, so it belongs with the transcripts.
     agents: has.has('transcripts') ? state.agents : state.agents.map(({ secret: _secret, ...agent }) => agent),
     usage: state.usage, connections: state.connections, leadership: state.leadership,
-    ...(has.has('board') ? { posts: state.posts } : {}),
+    ...(has.has('board') ? { posts: state.posts, takeovers: state.takeovers } : {}),
+    ...(has.has('decisions') ? { decisions, decisionTotals: state.decisionTotals, labels: state.labels } : {}),
     ...(has.has('handoffs') ? { handoffs: state.handoffs, unresolved: state.unresolved } : {}),
     ...(has.has('cards') ? { cards: state.cards } : {}),
     ...(has.has('private') ? { privateMessages: state.privateMessages } : {}),

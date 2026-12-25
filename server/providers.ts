@@ -45,6 +45,11 @@ const PRESET_LABELS: Array<[string, string]> = [
 
 /** Providers the model library does not know by name. They speak OpenAI's format. */
 const HOSTED: Record<string, string> = { nvidia: 'https://integrate.api.nvidia.com/v1' };
+/** Whether a connection reaches a program on the computer itself, so that its models stay behind in a move. */
+export const onThisComputer = (row: { kind: string; base_url: string | null }) => row.kind === 'local' || /^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0|host\.docker\.internal)(?=[:/]|$)/i.test(row.base_url ?? '');
+/** The setting that holds the connections that came from another computer and have not been tested here yet. */
+export const MOVED_LOCAL = 'moved.local';
+
 const libraryName = (provider: string) => (provider === 'custom' || HOSTED[provider] ? 'openai-compat' : provider);
 const baseUrlOf = (row: { provider: string; base_url: string | null }) => row.base_url ?? HOSTED[row.provider] ?? profileFor(libraryName(row.provider)).defaultBaseUrl ?? null;
 
@@ -229,6 +234,16 @@ export class Providers {
     return !!this.db.get('SELECT 1 FROM models WHERE connection_id = ? AND model = ? AND decision = 1', connectionId, model);
   }
 
+  /** Whether a connection reached a program on a computer this was moved from, and has not answered here yet. */
+  movedHere(id: string): boolean {
+    return this.db.getSetting<string[]>(MOVED_LOCAL, []).includes(id);
+  }
+
+  private seenHere(id: string): void {
+    const left = this.db.getSetting<string[]>(MOVED_LOCAL, []);
+    if (left.includes(id)) this.db.setSetting(MOVED_LOCAL, left.filter((one) => one !== id));
+  }
+
   /** Everything the Providers screen shows. Never includes a credential. */
   list() {
     const rows = this.db.all<ConnectionRow>('SELECT * FROM connections WHERE deleted_at IS NULL ORDER BY created_at');
@@ -254,6 +269,8 @@ export class Providers {
       decisionForm: DECISION_FORMS.find((form) => form === row.decision_form) ?? DECISION_FORM_OF[row.provider] ?? null,
       decisionFormSet: row.decision_form,
       lastTest: row.last_test_at ? { ok: !!row.last_test_ok, message: row.last_test_message, at: row.last_test_at } : null,
+      /** It came from another computer with a move, reached a program there, and has not been tested here. */
+      movedHere: this.movedHere(row.id),
       cap: this.ledger.capState(row.id),
       usage: this.ledger.connectionUsage(row.id),
       allowances: this.ledger.free.on(row.id).map((allowance) => ({
@@ -517,6 +534,7 @@ export class Providers {
     if (!row) throw new InputError('Unknown connection.');
     const result = await this.handler.testConnection(this.connection(row));
     this.db.run('UPDATE connections SET last_test_ok = ?, last_test_message = ?, last_test_at = ? WHERE id = ?', result.ok ? 1 : 0, result.message, Date.now(), id);
+    if (result.ok) this.seenHere(id);
     this.hub.emit('providers');
     return result;
   }

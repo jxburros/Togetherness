@@ -2,10 +2,14 @@ import { isCapabilityView } from './capabilities.js';
 import { newId, parseJson, type Db } from './db.js';
 import type { Folders } from './folders.js';
 import type { Grant } from './outside-tools.js';
+import { MOVED_LOCAL } from './providers.js';
 import { SPENDINGS, type Spending } from './free.js';
 import { InputError } from './providers.js';
 import { FACTORY_DEFAULTS } from './runner/limits.js';
 import { storedWebAccess } from './web.js';
+import { NO_DECISIONS, readDecisions, storedDecisions, type DecisionSetup } from './decisions.js';
+import { storedReserved, type Reserved } from './leadership.js';
+import { NO_TAKEOVER, readProfiles, storedProfiles, storedTakeover, type ProfileView, type TakeoverSetup } from './runner/team.js';
 
 /**
  * New run forms the user saved, to start from again. A setup names agents,
@@ -43,6 +47,28 @@ export interface RunForm {
   board: string;
   /** As typed. A limit that is left out follows the default of the day. */
   limits: Record<string, string>;
+  /** Agents that stand by, by id. */
+  standbyIds: string[];
+  /** Which parts of profiles agents are shown. */
+  profiles: ProfileView;
+  /** What only leadership can do. */
+  reserved: Reserved;
+  /** What becomes of the work of an agent that cannot go on. */
+  takeover: TakeoverSetup;
+  /** What decision models are used for. */
+  decisions: DecisionSetup;
+}
+
+/** Whatever was stored, as what New run can show. Agents that are named are checked when the form is used. */
+function cleanTakeover(input: unknown): TakeoverSetup {
+  const from = (typeof input === 'object' && input !== null ? input : {}) as Record<string, any>;
+  const choice = (one: Record<string, any> | undefined) => ({ mode: one?.mode === 'team' || one?.mode === 'agent' ? one.mode : 'wait' as const, to: typeof one?.to === 'string' && one.to ? one.to : null, then: typeof one?.then === 'string' && one.then ? one.then : null });
+  const away = Number(from.awayMinutes);
+  return { ...choice(from), awayMinutes: Number.isFinite(away) && away >= 0 && from.awayMinutes !== '' && from.awayMinutes !== null && from.awayMinutes !== undefined ? away : NO_TAKEOVER.awayMinutes, agents: Object.fromEntries(Object.entries((typeof from.agents === 'object' && from.agents !== null ? from.agents : {}) as Record<string, any>).map(([id, one]) => [id, choice(one)])) };
+}
+
+function cleanDecisions(input: unknown): DecisionSetup {
+  try { return readDecisions(input); } catch { return NO_DECISIONS; }
 }
 
 interface SetupRow { id: string; name: string; form: string; created_at: number; updated_at: number; used_at: number | null }
@@ -76,6 +102,12 @@ export function cleanForm(input: unknown): RunForm {
     tools: Object.fromEntries(Object.entries(tools).filter(([, who]) => who === true || Array.isArray(who)).map(([id, who]) => [id, who === true ? true : (who as unknown[]).map(String)])),
     board: text('board', 100),
     limits: Object.fromEntries(Object.entries(limits).filter(([key, value]) => LIMITS.has(key) && ['string', 'number'].includes(typeof value) && String(value).trim() !== '').map(([key, value]) => [key, String(value)])),
+    // An agent is on the team or on standby, not both.
+    standbyIds: Array.isArray(from.standbyIds) ? [...new Set(from.standbyIds.map(String))].filter((id) => !(Array.isArray(from.agentIds) && from.agentIds.map(String).includes(id))) : [],
+    profiles: readProfiles(from.profiles),
+    reserved: storedReserved(JSON.stringify(from.reserved ?? null)),
+    takeover: cleanTakeover(from.takeover),
+    decisions: cleanDecisions(from.decisions),
   };
 }
 
@@ -100,12 +132,39 @@ export class Setups {
   private usable(stored: RunForm): { form: RunForm; notes: string[] } {
     const form = { ...stored };
     const notes: string[] = [];
-    form.agentIds = stored.agentIds.filter((id) => {
-      const agent = this.db.get<{ name: string; deleted_at: number | null }>('SELECT name, deleted_at FROM agents WHERE id = ?', id);
-      if (agent && agent.deleted_at === null) return true;
-      notes.push(`${agent?.name ?? 'An agent'} was deleted and is not on this team.`);
+    const there = (where: string) => (id: string) => {
+      const agent = this.db.get<{ name: string; deleted_at: number | null; sunset_at: number | null }>('SELECT name, deleted_at, sunset_at FROM agents WHERE id = ?', id);
+      if (agent && agent.deleted_at === null && agent.sunset_at === null) return true;
+      notes.push(agent && agent.deleted_at === null ? `${agent.name} is sunset and joins no new run, so it is not ${where}.` : `${agent?.name ?? 'An agent'} was deleted and is not ${where}.`);
       return false;
-    });
+    };
+    form.agentIds = stored.agentIds.filter(there('on this team'));
+    form.standbyIds = stored.standbyIds.filter((id) => !form.agentIds.includes(id)).filter(there('on standby'));
+    // Work can only go to an agent that is still on the run.
+    const on = [...form.agentIds, ...form.standbyIds];
+    const kept = (choice: { mode: 'wait' | 'team' | 'agent'; to: string | null; then: string | null }, whose: string) => {
+      const still = (id: string | null) => (id !== null && on.includes(id) ? id : null);
+      const [to, then] = [still(choice.to), still(choice.then)];
+      if (choice.mode !== 'agent' || (to === choice.to && then === choice.then)) return choice;
+      // With the first choice gone, the second is the one.
+      const first = to ?? then;
+      notes.push(`An agent that ${whose} work should go to is not on this run any more${first === null ? ', so it goes to the team' : ''}.`);
+      return first === null ? { mode: 'team' as const, to: null, then: null } : { mode: 'agent' as const, to: first, then: to === null ? null : then };
+    };
+    form.takeover = { ...stored.takeover, ...kept(stored.takeover, "an agent's"), agents: Object.fromEntries(Object.entries(stored.takeover.agents).filter(([id]) => on.includes(id)).map(([id, choice]) => [id, kept(choice, "one agent's")])) };
+    const model = stored.decisions.model;
+    if (model && !this.db.get('SELECT 1 FROM models m JOIN connections c ON c.id = m.connection_id WHERE m.connection_id = ? AND m.model = ? AND m.decision = 1 AND m.enabled = 1 AND c.deleted_at IS NULL', model.connectionId, model.model)) {
+      form.decisions = { ...stored.decisions, model: null };
+      notes.push(`Its decision model, ${model.model}, is not there any more. Choose another, or what it was used for stays off.`);
+    }
+    // What a program on the computer this was moved from served is not here by itself.
+    for (const id of this.db.getSetting<string[]>(MOVED_LOCAL, [])) {
+      const connection = this.db.get<{ name: string }>('SELECT name FROM connections WHERE id = ? AND deleted_at IS NULL', id);
+      if (!connection) continue;
+      const users = [...form.agentIds, ...form.standbyIds].flatMap((agent) => this.db.get<{ name: string }>('SELECT name FROM agents WHERE id = ? AND (connection_id = ? OR lead_connection_id = ?)', agent, id, id)?.name ?? []);
+      if (form.decisions.model?.connectionId === id) users.push('its decision model');
+      if (users.length) notes.push(`${connection.name} reached a program on the computer this was moved from, and has not been tested here. ${users.join(', ')} ${users.length === 1 ? 'needs' : 'need'} a model from it. Test it under Providers.`);
+    }
     if (!['new', 'other'].includes(form.place) && !this.db.get('SELECT 1 FROM folders WHERE id = ?', form.place)) {
       form.place = 'new';
       notes.push('Its folder is not on your list any more, so a new one is chosen.');
@@ -161,15 +220,20 @@ export class Setups {
     const run = this.db.get<{
       directive: string; folder: string; max_calls: number; max_minutes: number; turn_steps: number; options: string | null; capability_view: string | null; report_cards: number; diary: number; shared_space: number;
       run_code: number; private_messages: number; leaders: number; web: string | null; global_board_id: string | null; own_folder: number; cleared_at: number | null; posts_as: string | null; posting_order: string | null; outside: string | null; spending: string | null; fallback: string | null;
+      profiles: string | null; reserved: string | null; takeover: string | null; decisions: string | null;
     }>('SELECT * FROM runs WHERE id = ? AND deleted_at IS NULL', runId);
     if (!run) throw new InputError('Unknown run.');
-    const team = this.db.all<{ agent_id: string; name: string; connection_id: string; model: string; instructions: string }>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', runId);
+    const everyone = this.db.all<{ agent_id: string; name: string; connection_id: string; model: string; instructions: string; standby: number }>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', runId);
+    // Whoever stood by stands by again, whether or not somebody activated it.
+    const team = everyone.filter((agent) => agent.standby !== 1);
     const order = parseJson<string[] | 'random' | null>(run.posting_order, null);
     const web = storedWebAccess(run.web);
     const named = run.cleared_at === null ? this.folders.at(run.folder) : null;
     const { form, notes } = this.usable(cleanForm({
       directive: run.directive,
-      agentIds: Array.isArray(order) ? order : team.map((agent) => agent.agent_id),
+      agentIds: Array.isArray(order) ? [...order, ...team.map((agent) => agent.agent_id).filter((id) => !order.includes(id))] : team.map((agent) => agent.agent_id),
+      standbyIds: everyone.filter((agent) => agent.standby === 1).map((agent) => agent.agent_id),
+      profiles: storedProfiles(run.profiles), reserved: storedReserved(run.reserved), takeover: storedTakeover(run.takeover), decisions: storedDecisions(run.decisions),
       place: named ? named.id : run.own_folder === 1 || run.cleared_at !== null ? 'new' : 'other',
       folder: named || run.own_folder === 1 ? '' : run.folder,
       ordering: Array.isArray(order) ? 'chosen' : 'random',
@@ -181,7 +245,7 @@ export class Setups {
       board: run.global_board_id ?? '',
       limits: { ...parseJson<Record<string, number>>(run.options, {}), maxCalls: run.max_calls, maxMinutes: run.max_minutes, turnSteps: run.turn_steps },
     }));
-    for (const agent of team) {
+    for (const agent of everyone) {
       const now = this.db.get<{ connection_id: string; model: string; instructions: string }>('SELECT connection_id, model, instructions FROM agents WHERE id = ? AND deleted_at IS NULL', agent.agent_id);
       if (now && (now.model !== agent.model || now.connection_id !== agent.connection_id || now.instructions !== agent.instructions)) notes.push(`${agent.name} was changed after this run and takes part as it is now.`);
     }

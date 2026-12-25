@@ -183,7 +183,8 @@ export class RunManager {
   /** The user's own programs that agents can be given. Set once the app has them. */
   outside: OutsideTools | null = null;
 
-  private agents: Agents;
+  /** Agents as they are now, with their profiles and what was changed about them. */
+  readonly agents: Agents;
 
   constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, dataDir: string, private viewer: PageViewer | null = null, private code: CodeRunner | null = null, private webReader = new WebReader(), readonly decider = new Decider(db, providers, ledger)) {
     this.agents = new Agents(db, hub, providers);

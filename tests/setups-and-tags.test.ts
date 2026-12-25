@@ -66,6 +66,46 @@ describe('saved setups', () => {
     expect(setup.notes.join(' ')).toMatch(/Bo was deleted.*folder.*archived/);
   });
 
+  it('carry standby agents, takeovers and a decision model, and say what of them is gone', async () => {
+    h = await harness();
+    const { Ada, Bo, Cy, Ed } = await agents('Ada', 'Bo', 'Cy', 'Ed');
+    const connection = (await h.api<any[]>('GET', '/connections'))[0].id;
+    const model = await h.addDecisionModel(connection);
+    const form = {
+      agentIds: [Ada, Bo], standbyIds: [Cy, Ed, Ada], leaders: true, reserved: { activate: true },
+      profiles: { own: { skills: true }, standby: { capabilities: true } },
+      takeover: { mode: 'agent', to: Cy, then: Bo, awayMinutes: 12, agents: { [Bo!]: { mode: 'agent', to: Ed }, [Ada!]: { mode: 'team' }, gone: { mode: 'team' } } },
+      decisions: { model, ask: true, circles: 'record', certainty: { circles: 0.9 }, maxCalls: 40 },
+    };
+    await h.api('POST', '/setups', { name: 'Bench', form });
+    const stored = (await setups())[0];
+    // An agent is on the team or on standby, and what is not chosen is off.
+    expect(stored.notes).toEqual([]);
+    expect(stored.form).toMatchObject({
+      agentIds: [Ada, Bo], standbyIds: [Cy, Ed], reserved: { activate: true, handoff: false, rules: false },
+      profiles: { own: { description: false, skills: true }, mates: { description: false, skills: false }, standby: { description: false, skills: false, capabilities: true } },
+      takeover: { mode: 'agent', to: Cy, then: Bo, awayMinutes: 12, agents: { [Bo!]: { mode: 'agent', to: Ed, then: null }, [Ada!]: { mode: 'team' } } },
+      decisions: { model, ask: true, circles: 'record', routing: 'off', maxCalls: 40 },
+    });
+    expect(Object.keys(stored.form.takeover.agents)).toEqual([Bo, Ada]);
+
+    // Cy is sunset, Ed is deleted and the decision model is taken off its connection.
+    await h.api('POST', `/agents/${Cy}/sunset`);
+    await h.api('DELETE', `/agents/${Ed}`);
+    await h.api('POST', `/connections/${connection}/models/remove`, { model: model.model });
+    const later = (await setups())[0];
+    expect(later.form).toMatchObject({ agentIds: [Ada, Bo], standbyIds: [], takeover: { mode: 'agent', to: Bo, then: null, agents: { [Bo!]: { mode: 'team' }, [Ada!]: { mode: 'team' } } }, decisions: { model: null, ask: true } });
+    expect(later.notes).toEqual([
+      'Cy is sunset and joins no new run, so it is not on standby.',
+      'Ed was deleted and is not on standby.',
+      "An agent that an agent's work should go to is not on this run any more.",
+      "An agent that one agent's work should go to is not on this run any more, so it goes to the team.",
+      'Its decision model, fake-decision, is not there any more. Choose another, or what it was used for stays off.',
+    ]);
+    // What is stored is not touched: with the agents back it would be as it was.
+    expect(JSON.parse(h.app.db.get<{ form: string }>('SELECT form FROM setups')!.form).standbyIds).toEqual([Cy, Ed]);
+  });
+
   it('keep only what belongs in the form', () => {
     expect(cleanForm({ limits: { maxCalls: 5, nonsense: 1, digestSeconds: ' ' }, agentIds: ['a', 'a'], webLevel: 'all', extra: true })).toMatchObject({ limits: { maxCalls: '5' }, agentIds: ['a'], webLevel: 'off', postsAs: 'alerts' });
     expect(cleanForm(null)).toMatchObject({ place: 'new', agentIds: [] });
