@@ -585,6 +585,14 @@ a.btn.chipbtn.on { color: var(--accent-text); }
 .programs summary { cursor: pointer; overflow-wrap: anywhere; }
 .programs pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .library-settings { margin-bottom: 2.6rem; }
+.tool-settings { margin-bottom: 2.6rem; }
+.outside-tool { border-bottom: 1px solid var(--rule); padding: .8rem 0; margin-bottom: .8rem; }
+form.outside-tool { display: flex; flex-direction: column; gap: .6rem; max-width: 40rem; }
+form.outside-tool p { margin: 0; }
+.outside-tool summary { cursor: pointer; }
+.outside-tool code { overflow-wrap: anywhere; }
+.outside-tool ul.plain li { display: block; }
+.tool-choice select { width: auto; }
 .library-list { margin: 1rem 0; }
 .library-list summary { cursor: pointer; }
 

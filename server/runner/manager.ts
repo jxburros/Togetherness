@@ -15,6 +15,7 @@ import { newId, parseJson, type Db } from '../db.js';
 import type { EventHub } from '../events.js';
 import { Folders } from '../folders.js';
 import { isInside } from '../paths.js';
+import type { Grant, OutsideTools } from '../outside-tools.js';
 import { InputError, presets, reachesInternet, type Providers } from '../providers.js';
 import type { Ledger } from '../usage.js';
 import type { PageViewer, Step } from '../viewer.js';
@@ -59,6 +60,8 @@ interface RunRow {
   leaders: number;
   /** Null when agents may not read on the internet. */
   web: string | null;
+  /** Null when agents have none of the user's tools. */
+  outside: string | null;
   /** 'alerts', or null when agents are handed every post. */
   posts_as: string | null;
   posting_order: string | null;
@@ -151,6 +154,8 @@ export class RunManager {
   private cards: ReportCards;
   private closed = false;
   readonly folders: Folders;
+  /** The user's own programs that agents can be given. Set once the app has them. */
+  outside: OutsideTools | null = null;
 
   constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, dataDir: string, private viewer: PageViewer | null = null, private code: CodeRunner | null = null, private webReader = new WebReader()) {
     this.folders = new Folders(db, hub, dataDir);
@@ -226,7 +231,7 @@ export class RunManager {
     return run;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; web?: unknown; postsAs?: unknown; globalBoardId?: unknown; secrets?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; web?: unknown; postsAs?: unknown; tools?: unknown; globalBoardId?: unknown; secrets?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
@@ -241,7 +246,8 @@ export class RunManager {
     const sharedSpace = input.sharedSpace === true;
     const runCode = input.runCode === true;
     const web = readWebAccess(input.web);
-    const teamwork = { privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web), alerts: input.postsAs === 'alerts' };
+    const grants = this.outside?.grants(input.tools, ids) ?? [];
+    const teamwork = { privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web), alerts: input.postsAs === 'alerts', ...this.outsideFor(grants) };
     if (!['alerts', 'full', undefined, null].includes(input.postsAs as string)) throw new InputError('Choose how agents get posts: alerts or full.');
     const globalBoardId = boardForRun(this.db, input.globalBoardId);
     const globalSeen = newestGlobalPost(this.db);
@@ -280,8 +286,8 @@ export class RunManager {
     // The run keeps its own copy of the directive, roster and instructions; later edits to agents do not change it.
     this.db.tx(() => {
       this.db.run(
-        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, shared_space, run_code, global_board_id, global_seen, started_at, number, own_folder, private_messages, leaders, web, posts_as, posting_order) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, sharedSpace ? 1 : 0, runCode ? 1 : 0, globalBoardId, globalSeen, Date.now(), number, ownFolder ? 1 : 0, teamwork.privateMessages ? 1 : 0, teamwork.leaders ? 1 : 0, web && JSON.stringify(web), teamwork.alerts ? 'alerts' : null, postingOrder && JSON.stringify(postingOrder),
+        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, shared_space, run_code, global_board_id, global_seen, started_at, number, own_folder, private_messages, leaders, web, posts_as, posting_order, outside) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, sharedSpace ? 1 : 0, runCode ? 1 : 0, globalBoardId, globalSeen, Date.now(), number, ownFolder ? 1 : 0, teamwork.privateMessages ? 1 : 0, teamwork.leaders ? 1 : 0, web && JSON.stringify(web), teamwork.alerts ? 'alerts' : null, postingOrder && JSON.stringify(postingOrder), grants.length ? JSON.stringify(grants) : null,
       );
       for (const seed of seeds) {
         this.db.run(
@@ -297,6 +303,25 @@ export class RunManager {
     controller.start(() => this.ended(controller));
     this.hub.emit('runs');
     return id;
+  }
+
+  /** The programs a run was given, as they are on the user's list now. One that was taken off it is left out. */
+  private outsideFor(grants: Grant[]) {
+    const tools = this.outside;
+    if (!tools || !grants.length) return {};
+    return { outside: { tools, kits: grants.flatMap(({ id, agents }) => { const kit = tools.kit(id); return kit ? [{ kit, agents }] : []; }) } };
+  }
+
+  /** What agents did with the user's tools, without the details. */
+  outsideCalls(id: string) {
+    return this.db.all<{ id: number; agent_name: string; program: string; tool: string; failed: number; files: string; ms: number; ts: number }>('SELECT id, agent_name, program, tool, failed, files, ms, ts FROM outside_calls WHERE run_id = ? ORDER BY id', id)
+      .map((call) => ({ id: call.id, agent: call.agent_name, program: call.program, tool: call.tool, failed: call.failed === 1, files: parseJson<string[]>(call.files, []), ms: call.ms, at: call.ts }));
+  }
+
+  outsideCall(id: string, call: number) {
+    const row = this.db.get<{ args: string; result: string }>('SELECT args, result FROM outside_calls WHERE run_id = ? AND id = ?', id, call);
+    if (!row) throw new InputError('Unknown call.');
+    return row;
   }
 
   private webFor(access: WebAccess | null) {
@@ -370,7 +395,7 @@ export class RunManager {
     this.db.run('UPDATE notifications SET delivered_at = ? WHERE run_id = ? AND delivered_at IS NULL', Date.now(), id);
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
       { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.number ?? null },
-      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)), alerts: row.posts_as === 'alerts' });
+      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)), alerts: row.posts_as === 'alerts', ...this.outsideFor(parseJson<Grant[]>(row.outside, [])) });
     const { maxCalls: _calls, maxMinutes: _minutes, turnSteps: _steps, ...options } = limits;
     // A message the board refuses leaves the run as it was.
     try { controller.userPost({ body: input.body, mentions: asked }); } catch (error) { giveUp(error); }
@@ -571,6 +596,8 @@ export class RunManager {
         privateMessages: row.private_messages === 1,
         leaders: row.leaders === 1,
         postsAs: row.posts_as === 'alerts' ? 'alerts' : 'full',
+        /** The user's tools it was given; `agents` is null for everyone. */
+        tools: parseJson<Grant[]>(row.outside, []).map(({ id: tool, name, agents }) => ({ id: tool, name, agents: agents && agentRows.filter((agent) => agents.includes(agent.agent_id)).map((agent) => agent.name) })),
         globalBoard: row.global_board_id ? { id: row.global_board_id, name: boardName(this.db, row.global_board_id) } : null,
         callsUsed: counters?.callsUsed ?? row.calls_used,
         activeMs: counters?.activeMs ?? row.active_ms,
@@ -615,6 +642,7 @@ export class RunManager {
       looks: this.looks(id),
       made: this.made(id),
       codeRuns: this.codeRuns(id),
+      outsideCalls: this.outsideCalls(id),
       web: this.web(row),
       cards: this.cards.list(id),
       diary: diaryOf(this.db, id),

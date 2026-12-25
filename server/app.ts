@@ -17,6 +17,7 @@ import { Libraries } from './libraries.js';
 import { nextLook, prunePictures, readPicture, savePicture } from './pictures.js';
 import { instanceId } from './instance.js';
 import { ensureDataDir, resolveDataDir } from './paths.js';
+import { OutsideTools } from './outside-tools.js';
 import { InputError, presets, Providers } from './providers.js';
 import { openPages } from './player.js';
 import { openCommand, openFolder } from './open-folder.js';
@@ -147,6 +148,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   const viewer = browser ? new PageViewer(browser) : null;
   const libraries = new Libraries(db, hub, dataDir, () => runs.busy(), options.libraryFetch);
   const runs: RunManager = new RunManager(db, hub, providers, ledger, dataDir, viewer, new CodeRunner(libraries, viewer), new WebReader(options.askSite));
+  const outside = new OutsideTools(db, hub, dataDir, (id) => runs.activeRuns().some((run) => run.usesOutside(id)));
+  runs.outside = outside;
   const recovered = runs.recover();
   const updater = new Updater(db, hub, () => runs.busy(), options.updates ?? { installDir: null, restart: () => undefined });
   if (options.updates) updater.start();
@@ -223,6 +226,16 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.post('/libraries', wrap((req) => libraries.add(req.body ?? {})));
   api.post('/libraries/remove', wrap((req) => libraries.remove(req.body ?? {})));
   api.post('/libraries/fetch', wrap((req) => libraries.fetch(req.body?.newer === true)));
+
+  // ---- the user's own tools ----
+  // Adding one means starting a program, so that is only for whoever sits at this computer.
+  const atHere = (req: Request) => { if (!isHere(req)) throw new InputError('Programs can only be added or changed in a browser on the computer the app runs on, not on this device.'); };
+  api.get('/tools', wrap((req) => ({ ...outside.state(), canChange: isHere(req) })));
+  api.post('/tools', wrap(async (req) => { atHere(req); return { id: await outside.add(req.body ?? {}) }; }));
+  api.put('/tools/:id', wrap((req) => { atHere(req); return outside.change(param(req, 'id'), req.body ?? {}); }));
+  api.post('/tools/:id/check', wrap((req) => { atHere(req); return outside.check(param(req, 'id')); }));
+  api.post('/tools/:id/switch', wrap((req) => outside.switch(param(req, 'id'), req.body?.tool, req.body?.on)));
+  api.delete('/tools/:id', wrap((req) => outside.remove(param(req, 'id'))));
 
   // ---- providers ----
   api.get('/connections', wrap(() => providers.list()));
@@ -446,6 +459,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.get('/runs/:id/changes/:change', wrap((req) => runs.change(param(req, 'id'), Number(param(req, 'change')))));
   api.get('/runs/:id/file', wrap((req) => runs.file(param(req, 'id'), req.query.path, req.query.revision)));
   api.get('/runs/:id/code/:ran', wrap((req) => runs.codeRun(param(req, 'id'), Number(param(req, 'ran')))));
+  api.get('/runs/:id/tool-calls/:call', wrap((req) => runs.outsideCall(param(req, 'id'), Number(param(req, 'call')))));
   api.get('/runs/:id/looks/:look', wrap((req, res) => {
     const image = runs.lookImage(param(req, 'id'), Number(param(req, 'look')));
     if (!image) {

@@ -4,6 +4,7 @@ import { DeviceSettings } from './Devices';
 import { FolderSettings } from './Folders';
 import { LibrarySettings } from './Libraries';
 import { useHost, useSession } from './session';
+import { ToolSettings } from './Tools';
 import { Updates, type UpdateStatus } from './Updates';
 
 interface AppInfo {
@@ -22,6 +23,7 @@ export function Settings({ updates, activeRuns }: { updates: UpdateStatus | null
       <h1>Settings</h1>
       <DeviceSettings />
       <FolderSettings />
+      <ToolSettings />
       <LibrarySettings canRun={info ? info.browser !== null : true} />
       {info ? <Running info={info} activeRuns={activeRuns} /> : null}
       <Updates status={updates} runActive={activeRuns > 0} />

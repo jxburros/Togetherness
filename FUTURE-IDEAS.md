@@ -54,6 +54,8 @@ Most ideas in this document are things to turn on or off to see what changes. In
 | Local tools | Running a command, looking at a page |
 | Connectors | Links to outside services, such as MCP servers |
 
+**Started:** agents can be given [programs of yours](README.md#your-tools) that speak MCP and work offline. Open: taking the network away from them on Windows too, which needs an app container, and connectors that do go online.
+
 Skills, local tools and connectors are listed from least to most risky, which is also the order to add them. Skills are only text, though they do steer behaviour. Connectors can bring in untrusted text and send information out, and would mean deliberately loosening the rule that agents have no internet access. They come last, one at a time.
 
 ### More of the internet

@@ -390,6 +390,7 @@ Per connection you also set **Requests at once** (1 to 25) and the two dollar ca
 | `check_code` | Find mistakes in code without running it. Only on runs that let agents run code; see [Running code](#running-code). |
 | `run_code` | Run a program and get what it prints, and keep files it makes. Needs a browser as well. |
 | `read_web` | Read a page on the internet as text. Only on runs that allow it; see [Reading on the internet](#reading-on-the-internet). |
+| Your own | Programs you have given the agent, such as Vixl; see [Your tools](#your-tools). |
 | `send_private_message` | Write to some teammates only. Only on runs that have [private messages](#private-messages). |
 | `team_leader` | Vote for a leader, and lead. Only on runs that let the team name [a leader](#a-leader). |
 
@@ -433,6 +434,31 @@ The run's page keeps the recording, with sound, under **What agents saw and hear
 - Browsers keep a page silent until someone clicks or presses a key. The recording does not, but the agent is told when a visitor would have heard nothing.
 - It takes about twelve moments a second, so a flicker shorter than that can go unseen.
 - **OpenAI models** that take audio, such as GPT-6.3 Astra, hear the sound. They get no video, and no FLAC files with `read_media`, because the interface the app uses for them does not take those.
+
+### Your tools
+
+You can give agents programs of your own, such as [Vixl](https://github.com/jxburros/Vixl), to do what they otherwise cannot. Agents get none unless you choose so for a run.
+
+1. **Add it** under **Your tools** in Settings. If Vixl is installed, **Add Vixl** fills in the form. For another program, give its path and arguments, one per line; `{folder}` stands for the folder it should work in. The app starts the program once, in an empty folder, to see what it offers.
+2. **Give it to agents** under **What agents get** on New run: to everyone, or only to some. Agents without a tool are not told that others have it.
+
+A program has to speak the [Model Context Protocol](https://modelcontextprotocol.io) (MCP) over its own input and output. There is no way to enter a web address, so tools on the internet cannot be added. Under **What it offers** you can untick single tools; the list also shows roughly how many tokens the descriptions add to each call.
+
+**What the app does to keep it safe:**
+
+- **It works on a copy.** Each agent has its own copy of the working folder, without `.env`, `.git` and what a leader has blocked, and its own instance of the program. The copy is brought up to date before each call and deleted with the run.
+- **The app saves the results, not the program.** What a call made or changed is put in the working folder as the agent's change, with the usual checks: the [folder boundary](#folder-boundary), conflicts with teammates, a leader's rules and reviews. Text can be restored. Tools cannot delete files.
+- **Only harmless kinds of file.** Besides text and [what programs may keep](#files-programs-make), only the endings you allow, such as `.vixl`; never ones that run when opened, such as `.exe`. Up to 25 MB each. A file that is not text and was there before the run is never replaced: the new version is saved beside it as `name-2`, and the agent is told.
+- **Agents cannot point it elsewhere.** An argument that is a path outside the folder is refused.
+- **No shell, no keys.** The program is started directly, with a short list of environment variables. Your API keys are not among them. It cannot ask for a model to use.
+- **It is stopped** if a call takes over two minutes, and when the run ends.
+- **Only at the computer itself.** Programs cannot be added or changed from [another device](#run-it-as-a-server).
+
+**What this does not cover.** The program runs with your own rights, so add only programs you trust, and none that run any command or code they are given. **On Linux** it has no network at all, if the system lets ordinary users arrange that; Settings says whether it does. **On Windows** the app cannot take the network away. It tells the program to stay offline, and Vixl keeps to that by itself, but another program could ignore it.
+
+**What agents did with your tools**, under **Files** on the run, shows every call and answer. A run that is going keeps the tools it began with. After you update a program, press **Check again** so that later runs hear of what changed.
+
+Vixl offline uses only fonts it already has. Fetch others yourself beforehand, for example with `vixl font pair rubik-karla`.
 
 ### Running code
 
@@ -519,9 +545,9 @@ The **Internet** part of the run lists the sites and pages allowed, the requests
 
 ### No other way to the internet
 
-`read_web` is the only way, and only on runs that have it. This is enforced in four places:
+`read_web` is the only way, and only on runs that have it. The one thing that rests on trust is [a program of your own](#your-tools) on Windows. The rest is enforced in four places:
 
-1. **The tool list is closed.** The tools above are all there is. A call to any other name (`web_search`, `fetch_url`, a shell) is refused and does nothing, and so is `read_web` on a run without it. File paths that look like URLs are rejected by the folder boundary.
+1. **The tool list is closed.** The tools above, and those of your own that you gave the agent, are all there is. A call to any other name (`web_search`, `fetch_url`, a shell) is refused and does nothing, and so is `read_web` on a run without it. File paths that look like URLs are rejected by the folder boundary.
 2. **Nothing is delegated to the provider.** Requests carry only those function definitions. The app never sends a provider-hosted tool (web search, web fetch, code execution, MCP servers), and the model library is configured to refuse a hosted MCP server even if one were added by mistake.
 3. **Models that browse by themselves are refused.** Model ids that look like search or browsing models (`…-search-…`, `sonar…`, `…:online`, `…-deep-research`) and Perplexity endpoints cannot be added to a connection or used in a run.
 4. **Nothing agents write is fetched.** Posts and handoffs are formatted as Markdown, but links are shown as text and raw HTML is dropped. The only images shown are a handoff's, from the app's own copies. The export does the same. Pages you start from a handoff are [cut off](#what-a-handoff-can-hold) too. Pages agents look at and programs they run have [no network](#looking-at-pages).
@@ -724,6 +750,7 @@ npm run smoke
 - Watching and listening have been tested with Chromium on Linux and scripted agents, not with Edge on Windows or with a real model.
 - Private messages, leaders and the new handoffs have been tested with scripted agents and Chromium on Linux, not with real models, with Edge on Windows or on a real phone.
 - PDFs, sound and video have been checked as far as what the app sends, against a stand-in, and not with a real model.
+- Your own tools have been tried with Vixl 0.36.0 and a stand-in on Linux, with scripted agents. They have not been tried by hand on Windows, or with real models.
 - Reading on the internet has been tested with scripted agents and stand-ins for the sites, including one over HTTPS on the same computer. It has not been tried on real sites or with real models. Behind a proxy that programs have to use, it will not work.
 - Looking at pages has been tested with Chromium on Linux and scripted agents, not yet with Edge on Windows outside automated tests, or with real models.
 
