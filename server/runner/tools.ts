@@ -14,7 +14,8 @@ import { MAX_KEPT_FILES, MAX_STEPS, MAX_WATCH_SECONDS, SCREENS, SHEETS_AT_ONCE, 
  * What every agent can do. toolsFor adds what a run has besides. The list a run
  * gets is closed: a call to any other name is refused. There is no shell or
  * settings tool, and no provider-hosted tool is ever sent with a request. The
- * only way to the internet is read_web, on runs that have it; see web.ts.
+ * only way to the internet is read_web, on runs that have it; see web.ts. An
+ * agent may also have been given programs of the user's; see outside-tools.ts.
  *
  * The schemas stay within what every provider's function-calling accepts: no
  * union types and no additionalProperties.
@@ -530,6 +531,20 @@ export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: bool
     ? TOOL_SCHEMAS.map((tool) => (tool.name === 'post_message' ? { ...tool, description: "Publish a message on your team's message board, for teammates or Jeffrey." } : tool))
     : TOOL_SCHEMAS;
   return [...base, ...(run.alerts ? BOARD_TOOLS : []), ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.web ? [webTool(run.web)] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : []), ...(run.privately ? [PRIVATE_TOOL] : []), ...(run.leaders ? [LEADER_TOOL] : [])];
+}
+
+/** Every name the app uses itself, so that no outside tool can take one. */
+export const BUILT_IN_NAMES: readonly string[] = toolsFor({ look: true, diary: true, globalBoard: true, space: true, code: { javascript: [], python: [] }, privately: true, leaders: true, web: { level: 'ask', sites: [] }, alerts: true }).map((tool) => tool.name);
+
+/** An outside tool checks its arguments itself, against more than agents are shown. Here they only have to be an object. */
+export function outsideArguments(call: ToolCall): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
+  if (call.raw?.trim()) {
+    try { JSON.parse(call.raw); } catch { return { ok: false, error: `Tool ${call.name} was called with malformed JSON arguments.` }; }
+  }
+  const given = call.arguments ?? {};
+  if (typeof given !== 'object' || Array.isArray(given)) return { ok: false, error: `Tool ${call.name} takes an object.` };
+  // Some models fill in what they leave out.
+  return { ok: true, args: Object.fromEntries(Object.entries(given as Record<string, unknown>).filter(([, value]) => value !== null)) };
 }
 
 type Checked<T> = { ok: true; request: T } | { ok: false; error: string };

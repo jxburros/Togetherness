@@ -18,6 +18,7 @@ import { CapBar, type CapView } from './Providers';
 import { RunStatus, duration, runName } from './Runs';
 import { useRunSetup } from './Setups';
 import { SpacePanel, type SpaceState } from './Space';
+import { ToolCalls, type OutsideCall } from './Tools';
 
 interface RunState {
   run: {
@@ -39,6 +40,8 @@ interface RunState {
     privateMessages: boolean;
     /** Whether agents open posts themselves or are handed every one. */
     postsAs: 'alerts' | 'full';
+    /** The user's tools it was given; `agents` is null for everyone. */
+    tools: Array<{ id: string; name: string; agents: string[] | null }>;
     globalBoard: { id: string; name: string } | null;
     callsUsed: number;
     activeMs: number;
@@ -50,6 +53,7 @@ interface RunState {
   agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; secret: string | null; capabilities: Capabilities | null; facts: Facts; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
   posts: Post[];
   codeRuns: Array<{ id: number; agent: string; path: string | null; language: string; failed: boolean; ms: number; at: number }>;
+  outsideCalls: OutsideCall[];
   activity: Array<{ id: number; at: number; agent: string | null; kind: string; summary: string }>;
   handoffs: Array<{ id: number; proposerId: string; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ agentId?: string; name: string; verdict: string; issue?: string }>; extras: Extras; createdAt: number }>;
   privateMessages: PrivateMessage[];
@@ -140,7 +144,7 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
         </aside>
       </div>
       {shown === 'workspace' && data.space ? <SpacePanel space={data.space} agents={data.agents} live={!ended} onView={view} /> : null}
-      {shown === 'files' ? <><FilesPanel state={data} open={openFile} onOpen={setOpenFile} /><MadePanel state={data} />{ended && data.files.length && run.place.clearedAt === null ? <Restore state={data} /> : null}<ProgramsPanel state={data} /><LooksPanel state={data} /></> : null}
+      {shown === 'files' ? <><FilesPanel state={data} open={openFile} onOpen={setOpenFile} /><MadePanel state={data} />{ended && data.files.length && run.place.clearedAt === null ? <Restore state={data} /> : null}<ProgramsPanel state={data} /><ToolCalls runId={data.run.id} tools={data.run.tools} calls={data.outsideCalls} /><LooksPanel state={data} /></> : null}
       {shown === 'team' ? <Team state={data} onView={view} /> : null}
       {shown === 'private' ? <PrivatePanel messages={data.privateMessages} /> : null}
       {shown === 'diaries' ? <DiaryPanel entries={data.diary} /> : null}

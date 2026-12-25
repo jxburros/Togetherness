@@ -12,7 +12,7 @@ import type { EventHub } from '../events.js';
 import type { Providers } from '../providers.js';
 import { InputError } from '../providers.js';
 import { meteredFetch } from '../meter.js';
-import { MAX_OPEN_MEDIA_BYTES, MAX_WHOLE_PDF_PAGES, MEDIA_WORDS, mediaTokens, priced, type MediaKind } from '../media.js';
+import { MAX_MEDIA_BYTES, MAX_OPEN_MEDIA_BYTES, MAX_WHOLE_PDF_PAGES, MEDIA_WORDS, mediaTokens, mediaType, priced, type MediaKind } from '../media.js';
 import { estimateRequestTokens, partChars, type Ledger } from '../usage.js';
 import type { Folder, PageViewer, Watched, PdfView } from '../viewer.js';
 import { BoundaryError, ConflictError, FileError, resolveInside, Workspace } from '../workspace.js';
@@ -23,7 +23,7 @@ import { recap } from './recap.js';
 import { mergeLimits, RULES, type Limits } from './limits.js';
 import { MAX_BOARD_CHARS, newest, Reader } from './reading.js';
 import { briefing, hasBoardNews, midTurnUpdate, NO_BOARD_NEWS, systemPrompt, type BoardNews, type OpeningView, type ReviewRequest } from './prompt.js';
-import { HOLD_MINUTES, MAX_HOLD_MINUTES, MIN_HOLD_MINUTES, toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
+import { HOLD_MINUTES, MAX_HOLD_MINUTES, MIN_HOLD_MINUTES, outsideArguments, toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
 import { Space } from '../space.js';
@@ -31,6 +31,9 @@ import { MAX_OPEN_REQUESTS, PAGE_CHARS, permissionFor, requestText, WEB_CHOICES,
 import { seenBy } from '../seen.js';
 import { extrasLines, MAX_HANDOFF_BYTES, NO_EXTRAS, readExtras, readHandoff, readShown, shownThing, type HandoffExtras } from '../handoff.js';
 import { FOR_REVIEWING, Leadership, ruleText } from '../leadership.js';
+import { outsidePath, type Kit, type OutsideTools } from '../outside-tools.js';
+import { ToolCopy } from '../tool-copy.js';
+import { ToolError, ToolProcess, type ToolResult } from '../tool-process.js';
 import { formatPrivate, privateMessagesOf, sendPrivately, type PrivateMessage } from '../private-messages.js';
 
 export type { Limits };
@@ -184,8 +187,22 @@ interface AgentRt extends AgentSeed {
   idledOn: number | null;
   /** Its next turn is only because of that, so it is no news to others who wait. */
   idleWake: boolean;
+  /** Its tools: the run's, and those of the user's programs it has been given. Fixed, like the run's. */
+  tools: ToolSchema[];
+  kits: Kit[];
+  /** Those programs at work for this agent, by the kit's id. */
+  sessions: Map<string, Session>;
   /** Problems with a handoff's pages it has been told about once. If it proposes the same again, it means to. */
   toldOf: Set<string>;
+}
+
+/** One of the user's programs at work for one agent, with its own copy of the folder. */
+interface Session {
+  copy: ToolCopy;
+  dir: string;
+  /** Null until it is first needed. */
+  process: ToolProcess | null;
+  clear: () => Promise<void>;
 }
 
 interface Review {
@@ -266,6 +283,8 @@ const EXHIBITS_PER_RESPONSE = 4;
 const TOO_MANY = { ok: false, error: `At most ${EXHIBITS_PER_RESPONSE} pictures or files in one response. Continue after you have seen these.` };
 /** Longest difference compare_versions gives. */
 const COMPARE_CHARS = 20_000;
+/** Longest answer of an outside tool. */
+const OUTSIDE_CHARS = 40_000;
 /** How long a page from the internet is kept, for reading on in it or for a teammate. */
 const WEB_KEEP_MS = 10 * 60_000;
 const WEB_KEEP_PAGES = 20;
@@ -325,6 +344,7 @@ export class RunController {
   reason: string | null = null;
 
   private agents: AgentRt[];
+  private outside: OutsideTools | null;
   /** Fixed for the run: providers cache the tool list along with the conversation. */
   private tools: ToolSchema[];
   private waiters: Waiter[] = [];
@@ -385,7 +405,7 @@ export class RunController {
     sharedSpace = false,
     /** Null when the run does not let agents run code. */
     private code: CodeRunner | null = null,
-    options: { privateMessages?: boolean; leaders?: boolean; alerts?: boolean; web?: { access: WebAccess; reader: WebReader } | null } = {},
+    options: { privateMessages?: boolean; leaders?: boolean; alerts?: boolean; web?: { access: WebAccess; reader: WebReader } | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> } } = {},
   ) {
     // Neither means anything to an agent on its own.
     const privately = options.privateMessages === true && seeds.length > 1;
@@ -394,12 +414,17 @@ export class RunController {
     this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace, code: languages, privately, leaders, web: options.web?.access ?? null, alerts: options.alerts === true });
     this.alerts = options.alerts === true;
     this.web = options.web ?? null;
+    this.outside = options.outside?.tools ?? null;
     this.workspace = new Workspace(db, id, folder);
     this.board = new Board(db, hub, id, seeds.map((seed) => ({ id: seed.id, name: seed.name })));
     this.agents = seeds.map((seed) => {
       const row = this.providers.row(seed.connectionId);
+      const kits = (options.outside?.kits ?? []).filter(({ agents }) => agents === null || agents.includes(seed.id)).map(({ kit }) => kit);
       return {
         ...seed,
+        kits,
+        tools: [...this.tools, ...kits.flatMap((kit) => kit.schemas)],
+        sessions: new Map(),
         // A team that is brought back waits for the message that says why.
         toolMode: row ? this.providers.toolModeOf(row) : 'native',
         messages: [],
@@ -465,7 +490,7 @@ export class RunController {
     if (leaders) {
       const id = (name: string) => this.agents.find((agent) => agent.name === name)!.id;
       this.leadership = new Leadership(db, hub, this.id, this.agents.map((agent) => agent.name), {
-        tools: this.tools.map((tool) => tool.name),
+        tools: [...new Set(this.agents.flatMap((agent) => agent.tools.map((tool) => tool.name)))],
         present: () => this.agents.filter((agent) => !agent.blocked).map((agent) => agent.name),
         announce: (text, wake) => {
           this.log(null, 'leader', text);
@@ -714,6 +739,7 @@ export class RunController {
     this.stopSignal.abort();
     for (const entry of this.inflight.values()) entry.controller.abort();
     for (const waiter of this.waiters.splice(0)) waiter.reject(new Halt('ended'));
+    for (const agent of this.agents) for (const id of [...agent.sessions.keys()]) this.endSession(agent, id);
     this.log(null, 'run', `Run ended. ${reason}`);
     this.db.run('UPDATE runs SET status = ?, pause_reason = NULL, outcome = ?, reason = ?, ended_at = ?, active_ms = ?, calls_used = ? WHERE id = ?',
       'ended', outcome, reason, Date.now(), Math.round(this.accumulatedMs), this.callsUsed, this.id);
@@ -1324,7 +1350,7 @@ export class RunController {
   /** The agent's standing instructions, built once: they must not vary between its requests. */
   private systemFor(agent: AgentRt): string {
     if (agent.system === null) {
-      agent.system = systemPrompt(agent, { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: this.tools, capabilityView: this.capabilityView, teammates: this.agents.filter((other) => other !== agent) });
+      agent.system = systemPrompt(agent, { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: agent.tools, outside: agent.kits, capabilityView: this.capabilityView, teammates: this.agents.filter((other) => other !== agent) });
       this.record(agent, 'system', agent.system);
     }
     return agent.system;
@@ -1709,7 +1735,7 @@ export class RunController {
       const askReasoning = agent.askReasoning && row ? this.providers.reasoningOptions(row, agent.model) : undefined;
       try {
         if (!row) throw new Halt('blocked', { kind: 'unavailable', detail: `Connection ${agent.connectionName} no longer exists.` });
-        const tools = this.tools;
+        const { tools } = agent;
         const history = agent.toolMode === 'promptJson' ? agent.messages.map(toPromptJsonMessage) : agent.messages;
         const messages: ChatMessage[] = [{ role: 'system', content: this.systemFor(agent) }, ...history];
         const model = this.providers.models(agent.connectionId).find((candidate) => candidate.model === agent.model);
@@ -1879,7 +1905,8 @@ export class RunController {
       return { ok: false, error: 'Canceled: the run or this provider was stopped, so this action was not carried out.' };
     }
     if (turn.finished) return { ok: false, error: 'Ignored: finish_turn was already called in this response.' };
-    const checked = checkArguments(call, this.tools);
+    const kit = agent.kits.find((one) => one.names.has(call.name));
+    const checked = kit ? outsideArguments(call) : checkArguments(call, agent.tools);
     if (!checked.ok) {
       this.log(agent, 'error', `${agent.name}: ${checked.error}`);
       return { ok: false, error: checked.error };
@@ -1895,6 +1922,7 @@ export class RunController {
       return { ok: false, error: restricted };
     }
     try {
+      if (kit) return await this.useOutside(agent, turn, kit, call.name, args, exhibits);
       switch (call.name) {
         case 'list_files': {
           const listing = this.workspace.list();
@@ -2088,7 +2116,7 @@ export class RunController {
         this.log(agent, 'boundary', `${agent.name} was refused: ${error.message}`);
         return { ok: false, error: error.message };
       }
-      if (error instanceof FileError || error instanceof BoardError || error instanceof WebError) return { ok: false, error: error.message };
+      if (error instanceof FileError || error instanceof BoardError || error instanceof WebError || error instanceof ToolError) return { ok: false, error: error.message };
       throw error;
     }
   }
@@ -2177,6 +2205,109 @@ export class RunController {
       ok: true, finished: ran.error === null, output: ran.output, ...(ran.error === null ? {} : { error: ran.error.slice(0, 4000) }), seconds: Number((ran.ms / 1000).toFixed(1)),
       ...(ran.notes.length ? { notes: ran.notes } : {}), ...(kept.length ? { files_kept: kept } : {}), ...(notKept.length ? { not_kept: notKept } : {}), ...(thrown.length ? { files_thrown_away: thrown } : {}),
     };
+  }
+
+  /** Whether the run has given anybody this program. */
+  usesOutside(id: string): boolean {
+    return this.agents.some((agent) => agent.kits.some((kit) => kit.id === id));
+  }
+
+  private endSession(agent: AgentRt, id: string): void {
+    const session = agent.sessions.get(id);
+    if (!session) return;
+    agent.sessions.delete(id);
+    session.process?.stop();
+    void (session.process?.gone ?? Promise.resolve()).then(session.clear);
+  }
+
+  /**
+   * Use a tool of one of the user's programs. It works on this agent's own copy
+   * of the folder; what it changed there is saved the way an agent's own edits
+   * are, by the app and with the same checks.
+   */
+  private async useOutside(agent: AgentRt, turn: Turn, kit: Kit, name: string, args: Record<string, unknown>, exhibits: Exhibit[]): Promise<Record<string, unknown>> {
+    if (this.opening) return { ok: false, error: `Nothing was done. ${kit.name} can be used once the opening round is over; you will be told when it is.` };
+    let session = agent.sessions.get(kit.id);
+    if (!session) {
+      const place = this.outside!.place();
+      session = { copy: new ToolCopy(this.workspace, place.copy), dir: place.dir, process: null, clear: place.clear };
+      agent.sessions.set(kit.id, session);
+    }
+    const { copy } = session;
+    const outside = outsidePath(args, copy.root);
+    if (outside) throw new BoundaryError(`"${outside.slice(0, 200)}" is outside the working folder. Use a path relative to it.`);
+    const began = Date.now();
+    const notes = copy.bringIn(this.listedFor(agent));
+    let result: ToolResult;
+    try {
+      if (!session.process?.running) session.process = (await ToolProcess.start(kit.program, copy.root, session.dir, this.stopSignal.signal)).process;
+      result = await session.process.call(kit.names.get(name)!, args, this.stopSignal.signal);
+    } catch (error) {
+      // It may have been cut off in the middle of a file, so the next call starts from a new copy.
+      if (!session.process?.running) this.endSession(agent, kit.id);
+      const canceled = this.canceled(turn);
+      if (canceled) return canceled;
+      if (!(error instanceof ToolError)) throw error;
+      this.keepOutsideCall(agent, kit, name, args, error.message, true, [], began);
+      this.log(agent, 'error', `${agent.name}: ${error.message}`);
+      return { ok: false, error: error.message };
+    }
+    const canceled = this.canceled(turn);
+    if (canceled) {
+      this.endSession(agent, kit.id);
+      return canceled;
+    }
+    const { kept, notKept } = copy.bringBack({ id: agent.id, name: agent.name }, kit.endings, (path) => this.leadership?.refusal(agent.name, 'change', path) ?? null);
+    for (const file of kept) {
+      if (file.text) this.fileTouched(agent, file.path, file.unchanged);
+      else if (!file.unchanged) this.reopenApprovals(agent, file.path);
+      this.log(agent, 'file', `${agent.name} saved ${file.path} with ${kit.name} (${file.bytes} bytes).`, { path: file.path, revision: file.revision });
+      if (file.insteadOf) notes.push(`${file.insteadOf} was there before the run and is not text, so it was left as it was. Your version of it is ${file.path}; go on with that one.`);
+    }
+    const { text, value, pictures } = this.readOutside(agent, name, result, copy.root, exhibits);
+    this.keepOutsideCall(agent, kit, name, args, text, result.isError, kept.map((file) => file.path), began);
+    this.log(agent, 'tool', `${agent.name} used ${name}${result.isError ? ', which reported a problem' : ''}.`);
+    return {
+      ok: !result.isError, [result.isError ? 'error' : 'result']: value, ...(pictures.length ? { pictures } : {}),
+      ...(kept.length ? { files_saved: kept.map((file) => ({ path: file.path, revision: file.revision, bytes: file.bytes })) } : {}), ...(notKept.length ? { not_saved: notKept } : {}), ...(notes.length ? { notes } : {}),
+    };
+  }
+
+  private keepOutsideCall(agent: AgentRt, kit: Kit, name: string, args: Record<string, unknown>, result: string, failed: boolean, files: string[], began: number): void {
+    this.db.run('INSERT INTO outside_calls (run_id, agent_id, agent_name, program, tool, args, result, failed, files, ms, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      this.id, agent.id, agent.name, kit.name, name, JSON.stringify(args).slice(0, OUTSIDE_CHARS), result, failed ? 1 : 0, JSON.stringify(files), Date.now() - began, Date.now());
+  }
+
+  /** What a program answered, for the agent. Pictures follow in messages of their own, as with look_at_page. */
+  private readOutside(agent: AgentRt, name: string, result: ToolResult, root: string, exhibits: Exhibit[]): { text: string; value: unknown; pictures: string[] } {
+    const said: string[] = [];
+    const pictures: string[] = [];
+    for (const part of result.content) {
+      if (part.type === 'text' && typeof part.text === 'string') said.push(part.text);
+      else if (part.type === 'resource' && typeof part.resource?.text === 'string') said.push(part.resource.text);
+      else if (part.type === 'resource_link') said.push(`(${part.name ?? 'Resource'}: ${part.uri ?? ''})`);
+      else if (part.type === 'image' && typeof part.data === 'string') {
+        const data = Buffer.from(part.data, 'base64');
+        const type = mediaType(data);
+        if (type?.kind !== 'image') pictures.push('Not shown: it is not a PNG, JPEG, GIF or WebP.');
+        else if (data.length > MAX_MEDIA_BYTES.image) pictures.push('Not shown: it is too large. Ask for a smaller one.');
+        else if (agent.takes.image === false) pictures.push('Not shown: vision is not available to you.');
+        else if (exhibits.length >= EXHIBITS_PER_RESPONSE) pictures.push(`Not shown: at most ${EXHIBITS_PER_RESPONSE} pictures or files in one response.`);
+        else {
+          exhibits.push({ part: { type: 'image', mimeType: type.mime, dataBase64: data.toString('base64') }, caption: `A picture from ${name}:`, text: '', textIs: '' });
+          pictures.push('In the next message.');
+        }
+      } else said.push(`(${String(part.type).slice(0, 40)}, which cannot be given to you)`);
+    }
+    if (!said.length && result.structuredContent !== undefined) said.push(JSON.stringify(result.structuredContent));
+    let text = said.join('\n');
+    // Where the copy is means nothing to an agent. Inside JSON a backslash is doubled, at times more than once.
+    for (const place of new Set([root.replaceAll('\\', '\\\\\\\\'), root.replaceAll('\\', '\\\\'), root, root.replaceAll('\\', '/')])) text = text.replaceAll(place, '.');
+    if (text.length > OUTSIDE_CHARS) return { text: text.slice(0, OUTSIDE_CHARS), value: `${text.slice(0, OUTSIDE_CHARS)}\n(cut: ${text.length - OUTSIDE_CHARS} more characters. Ask for less at a time.)`, pictures };
+    // As it is and not as text in text, which is harder to read and longer.
+    let value: unknown = text;
+    if (/^\s*[[{]/.test(text)) try { value = JSON.parse(text); } catch { /* then it is text */ }
+    return { text, value, pictures };
   }
 
   private async readWeb(agent: AgentRt, turn: Turn, args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -2785,7 +2916,7 @@ export class RunController {
       model: agent.model,
       toolMode: agent.toolMode,
       messages: agent.messages.length ? [{ role: 'system', content: this.systemFor(agent) }, ...(agent.toolMode === 'promptJson' ? agent.messages.map(toPromptJsonMessage) : agent.messages)] : [],
-      tools: this.tools,
+      tools: agent.tools,
       askReasoning: agent.askReasoning,
       teammates: this.agents.filter((other) => other !== agent).map((other) => other.name),
       unable: agent.blocked?.kind === 'absent' || agent.blocked?.kind === 'context' ? agent.blocked.detail : null,

@@ -33,6 +33,9 @@ export class FileError extends Error {
   readonly code = 'file';
 }
 
+/** A file that is not text was there before the run, so replacing it could not be undone. */
+export class NotOursError extends FileError {}
+
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
 /**
@@ -435,22 +438,22 @@ export class Workspace {
    * there when the program started, so that nothing newer is replaced. Text goes
    * through the run's records like any other change. The rest is not recorded,
    * so it may only replace what a program of this run made: anything else could
-   * not be brought back.
+   * not be brought back. `endings` are further kinds the user allows, by name alone.
    */
-  keep(author: Author, input: string, data: Buffer, seen: string | null): Kept {
+  keep(author: Author, input: string, data: Buffer, seen: string | null, endings: string[] = []): Kept {
     if (isText(data)) {
       const result = this.commit(author, input, 'write', seen, () => data.toString('utf8'));
       return { path: result.path, revision: result.revision, bytes: result.bytes, text: true, unchanged: result.unchanged };
     }
     const resolved = resolveInside(this.root, input);
     if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder.`);
-    const type = keepableType(resolved.rel, data);
+    const type = keepableType(resolved.rel, data) ?? (endings.some((ending) => resolved.rel.toLowerCase().endsWith(ending)) ? 'application/octet-stream' : null);
     if (!type) throw new FileError(`${resolved.rel} is not of a kind that can be kept, or its name has another ending than its content. These can: ${KEEPABLE_WORDS}.`);
     const now = resolved.exists ? revisionOf(fs.readFileSync(resolved.abs)) : null;
     const revision = revisionOf(data);
     if (now !== seen) throw new ConflictError(`${resolved.rel} was changed by someone else while the program ran.`, now);
     if (this.db.get('SELECT 1 FROM file_originals WHERE run_id = ? AND path = ?', this.runId, resolved.rel)) throw new FileError(`${resolved.rel} has been a text file in this run. Use another name.`);
-    if (now !== null && !this.made().some((file) => file.path === resolved.rel && file.revision === now)) throw new FileError(`${resolved.rel} already exists and was not made by a program in this run, so it could not be brought back. Use another name.`);
+    if (now !== null && !this.made().some((file) => file.path === resolved.rel && file.revision === now)) throw new NotOursError(`${resolved.rel} already exists and was not made by a program in this run, so it could not be brought back. Use another name.`);
     if (now === revision) return { path: resolved.rel, revision, bytes: data.length, text: false, unchanged: true };
     fs.mkdirSync(path.dirname(resolved.abs), { recursive: true });
     fs.writeFileSync(resolved.abs, data);

@@ -1,6 +1,7 @@
 import { isCapabilityView } from './capabilities.js';
 import { newId, parseJson, type Db } from './db.js';
 import type { Folders } from './folders.js';
+import type { Grant } from './outside-tools.js';
 import { InputError } from './providers.js';
 import { FACTORY_DEFAULTS } from './runner/limits.js';
 import { storedWebAccess } from './web.js';
@@ -32,6 +33,8 @@ export interface RunForm {
   postsAs: 'alerts' | 'full';
   webLevel: 'off' | 'ask' | 'sites';
   webSites: string;
+  /** The user's tools by id: true for everyone, or the ids of the agents that get one. */
+  tools: Record<string, true | string[]>;
   /** A global board's id, or '' for none. */
   board: string;
   /** As typed. A limit that is left out follows the default of the day. */
@@ -46,6 +49,7 @@ const LIMITS = new Set<string>(['maxCalls', 'maxMinutes', ...Object.keys(FACTORY
 export function cleanForm(input: unknown): RunForm {
   const from = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
   const text = (key: string, max: number) => (typeof from[key] === 'string' ? from[key].slice(0, max) : '');
+  const tools = (typeof from.tools === 'object' && from.tools !== null ? from.tools : {}) as Record<string, unknown>;
   const limits = (typeof from.limits === 'object' && from.limits !== null ? from.limits : {}) as Record<string, unknown>;
   return {
     directive: text('directive', 200_000),
@@ -63,6 +67,7 @@ export function cleanForm(input: unknown): RunForm {
     postsAs: from.postsAs === 'full' ? 'full' : 'alerts',
     webLevel: from.webLevel === 'ask' || from.webLevel === 'sites' ? from.webLevel : 'off',
     webSites: text('webSites', 20_000),
+    tools: Object.fromEntries(Object.entries(tools).filter(([, who]) => who === true || Array.isArray(who)).map(([id, who]) => [id, who === true ? true : (who as unknown[]).map(String)])),
     board: text('board', 100),
     limits: Object.fromEntries(Object.entries(limits).filter(([key, value]) => LIMITS.has(key) && ['string', 'number'].includes(typeof value) && String(value).trim() !== '').map(([key, value]) => [key, String(value)])),
   };
@@ -103,6 +108,9 @@ export class Setups {
       form.board = '';
       notes.push('Its global board was archived, so none is chosen.');
     }
+    const here = Object.entries(form.tools).filter(([id]) => this.db.get('SELECT 1 FROM outside_tools WHERE id = ?', id));
+    if (here.length < Object.keys(form.tools).length) notes.push('A tool it gave agents is not on your list any more and is left out.');
+    form.tools = Object.fromEntries(here);
     return { form, notes };
   }
 
@@ -146,7 +154,7 @@ export class Setups {
   ofRun(runId: string): { form: RunForm; notes: string[] } {
     const run = this.db.get<{
       directive: string; folder: string; max_calls: number; max_minutes: number; turn_steps: number; options: string | null; capability_view: string | null; report_cards: number; diary: number; shared_space: number;
-      run_code: number; private_messages: number; leaders: number; web: string | null; global_board_id: string | null; own_folder: number; cleared_at: number | null; posts_as: string | null; posting_order: string | null;
+      run_code: number; private_messages: number; leaders: number; web: string | null; global_board_id: string | null; own_folder: number; cleared_at: number | null; posts_as: string | null; posting_order: string | null; outside: string | null;
     }>('SELECT * FROM runs WHERE id = ? AND deleted_at IS NULL', runId);
     if (!run) throw new InputError('Unknown run.');
     const team = this.db.all<{ agent_id: string; name: string; connection_id: string; model: string; instructions: string }>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', runId);
@@ -162,6 +170,7 @@ export class Setups {
       capabilityView: run.capability_view, reportCards: run.report_cards === 1, diary: run.diary === 1, sharedSpace: run.shared_space === 1, runCode: run.run_code === 1, privateMessages: run.private_messages === 1, leaders: run.leaders === 1,
       postsAs: run.posts_as === 'alerts' ? 'alerts' : 'full',
       webLevel: web?.level ?? 'off', webSites: web?.sites.join('\n') ?? '',
+      tools: Object.fromEntries(parseJson<Grant[]>(run.outside, []).map(({ id, agents }) => [id, agents ?? true])),
       board: run.global_board_id ?? '',
       limits: { ...parseJson<Record<string, number>>(run.options, {}), maxCalls: run.max_calls, maxMinutes: run.max_minutes, turnSteps: run.turn_steps },
     }));

@@ -12,6 +12,7 @@ import type { ConnectionView } from './Providers';
 import { change, changeForm, finishDraft, useDraft } from './draft';
 import { useHost } from './session';
 import { SetupTools } from './Setups';
+import { ToolChoice, toolsGiven, type ToolsState } from './Tools';
 
 interface Meta {
   defaults: DefaultValues;
@@ -21,19 +22,24 @@ interface Meta {
 const MAIN_LIMITS = ['maxCalls', 'maxMinutes', 'costSoft', 'costHard'] as const;
 const OTHER_LIMITS = RUN_LIMIT_KEYS.filter((key) => !(MAIN_LIMITS as readonly string[]).includes(key));
 
+/** The selected agents that still exist. */
+const chosenIds = (ids: string[], agents: AgentView[]) => ids.filter((id) => agents.some((agent) => agent.id === id));
+
 export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarted: (id: string) => void }) {
   const host = useHost();
   const meta = useLive<Meta>('/meta', ['providers']);
   const agents = useLive<AgentView[]>('/agents', ['agents']);
   const connections = useLive<ConnectionView[]>('/connections', ['providers', 'usage']);
   const { draft: { form, boardName, open, secrets, setup } } = useDraft();
-  const { directive, folder, ordering, capabilityView, reportCards, diary, sharedSpace, privateMessages, leaders, runCode, postsAs, webLevel, webSites, limits, board } = form;
+  const { directive, folder, ordering, capabilityView, reportCards, diary, sharedSpace, privateMessages, leaders, runCode, postsAs, webLevel, webSites, tools, limits, board } = form;
   const folders = useLive<FoldersState>('/folders', ['folders', 'runs']);
   // A remembered designated folder may have been taken off the list since.
   const place = ['new', 'other'].includes(form.place) || !folders.data || folders.data.folders.some((candidate) => candidate.id === form.place) ? form.place : 'new';
   const boards = useLive<GlobalBoardSummary[]>('/global-boards', ['global-boards']);
   const missingSites = STARTER_SITES.filter((site) => !siteList(webSites).includes(site));
   const libraries = useLive<LibrariesState>('/libraries', ['libraries']);
+  const outside = useLive<ToolsState>('/tools', ['outside-tools']);
+  const given = toolsGiven(tools, outside.data?.tools ?? [], chosenIds(form.agentIds, agents.data ?? []));
   const openBoards = (boards.data ?? []).filter((candidate) => !candidate.archived);
   // A remembered board may have been archived since.
   const chosenBoard = board === 'new' || openBoards.some((candidate) => candidate.id === board) ? board : '';
@@ -48,8 +54,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     },
   });
 
-  const known = new Set((agents.data ?? []).map((agent) => agent.id));
-  const chosen = form.agentIds.filter((id) => known.has(id));
+  const chosen = chosenIds(form.agentIds, agents.data ?? []);
   // The order agents are selected in is also the chosen posting order.
   const move = (index: number, by: number) => {
     const next = [...chosen];
@@ -69,6 +74,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   // What the folded parts are set to, so that they need not be opened to check.
   const gets = [
     runCode ? meta.data?.browser === null ? 'Can check code' : 'Can check and run code' : 'Cannot run code',
+    ...(given.length ? [`your tools: ${given.map((entry) => entry.tool.name).join(', ')}`] : []),
     postsAs === 'alerts' ? 'open posts themselves' : 'given every post',
     { off: 'no internet', ask: 'asks you before reading online', sites: `reads ${count(siteList(webSites).length, 'site')} online and asks for others` }[webLevel],
     sharedSpace ? 'a shared workspace' : 'no shared workspace',
@@ -106,6 +112,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       leaders,
       postsAs,
       web: { level: webLevel, sites: siteList(webSites) },
+      tools: Object.fromEntries(given.map((entry) => [entry.tool.id, entry.who])),
       globalBoardId,
       secrets: Object.fromEntries(keepers.map((agent) => [agent.id, secrets[agent.id]])),
       ...filled(limits),
@@ -166,6 +173,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
             ? `Only checking works here: running needs Edge or Chrome, and neither was found on ${host}.`
             : <>Programs run in a hidden browser on a copy of the folder, without internet. They cannot change your files. {libraries.data ? (libraries.data.python.have ? 'JavaScript and Python are ready' : 'JavaScript is ready; Python is not fetched yet') : ''}{libraries.data ? <>, with {libraries.data.items.filter((item) => item.have).length} libraries to import. <a href="#/settings">Change that in Settings</a></> : null}.</>}</span>
         </div>
+
+        <ToolChoice state={outside.data} chosen={tools} team={team} onChange={(next) => changeForm({ tools: next })} />
 
         <div className="run-choice">
           <label>What agents may read on the internet

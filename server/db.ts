@@ -540,6 +540,37 @@ CREATE TABLE IF NOT EXISTS web_reads (
   ts INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS web_reads_run ON web_reads (run_id, id);
+
+-- Programs of the user's that agents can be given. served is what each said it offers when it was last checked;
+-- off names the tools in it that are left out.
+CREATE TABLE IF NOT EXISTS outside_tools (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  command TEXT NOT NULL,
+  args TEXT NOT NULL,
+  endings TEXT NOT NULL,
+  off TEXT NOT NULL,
+  served TEXT NOT NULL,
+  checked_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+-- What agents did with them.
+CREATE TABLE IF NOT EXISTS outside_calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  program TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  args TEXT NOT NULL,
+  result TEXT NOT NULL,
+  failed INTEGER NOT NULL,
+  files TEXT NOT NULL,
+  ms INTEGER NOT NULL,
+  ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS outside_calls_run ON outside_calls (run_id, id);
 `;
 
 export type Row = Record<string, unknown>;
@@ -621,6 +652,8 @@ export class Db {
     if (!has('runs', 'posts_as')) this.raw.exec('ALTER TABLE runs ADD COLUMN posts_as TEXT');
     // 'random' or a list of agent ids. Null when everyone started at once, and on older runs, which did not keep it.
     if (!has('runs', 'posting_order')) this.raw.exec('ALTER TABLE runs ADD COLUMN posting_order TEXT');
+    // The outside tools a run has and which agents may use each. Null for none.
+    if (!has('runs', 'outside')) this.raw.exec('ALTER TABLE runs ADD COLUMN outside TEXT');
     // Archived runs are out of the list. Of a deleted run only this row is left, without its words: numbers are not used
     // twice, and what it cost still counts.
     for (const column of ['archived_at', 'deleted_at']) if (!has('runs', column)) this.raw.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);

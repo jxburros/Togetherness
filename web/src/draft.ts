@@ -21,6 +21,8 @@ export interface RunForm {
   postsAs: 'alerts' | 'full';
   webLevel: WebLevel;
   webSites: string;
+  /** The user's tools by id: true for everyone, or the ids of the agents that get one. */
+  tools: Record<string, true | string[]>;
   /** A board's id, '' for none, or 'new'. */
   board: string;
   limits: Record<string, string>;
@@ -57,7 +59,7 @@ const sites = (): string => read(SITES_KEY) ?? STARTER_SITES.join('\n');
 function emptyForm(): RunForm {
   return {
     directive: '', agentIds: [], place: 'new', folder: '', ordering: 'random', capabilityView: 'hidden', reportCards: false, diary: false, sharedSpace: false, runCode: true,
-    privateMessages: false, leaders: false, postsAs: 'alerts', webLevel: 'off', webSites: sites(), board: '', limits: {},
+    privateMessages: false, leaders: false, postsAs: 'alerts', webLevel: 'off', webSites: sites(), tools: {}, board: '', limits: {},
   };
 }
 

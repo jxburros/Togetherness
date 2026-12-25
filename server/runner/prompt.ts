@@ -20,6 +20,8 @@ export interface PromptRun {
   teamSize: number;
   toolMode: 'native' | 'promptJson';
   tools: ToolSchema[];
+  /** Programs of the user's that this agent has been given. */
+  outside?: Array<{ name: string; instructions: string; schemas: ToolSchema[] }>;
   capabilityView: CapabilityView;
   teammates: Array<{ name: string; capabilities: Capabilities; facts: ToldFacts }>;
 }
@@ -55,11 +57,13 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
       : has('look_at_page')
         ? `- ${has('read_web') ? 'You cannot run code, and can read on the internet only with read_web; pages in the folder have no internet.' : 'You cannot run code or reach the internet.'} You can look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.`
         : has('read_web') ? '- You cannot run code or open a browser, and can read on the internet only with read_web.' : '- You cannot run code, open a browser or reach the internet.',
+    ...(run.outside?.length ? [`- Jeffrey has also given you ${run.outside.map((kit) => `${kit.name} (${kit.schemas.map((tool) => tool.name).join(', ')})`).join(' and ')}. ${run.outside.length > 1 ? 'Each works' : 'It works'} offline, on a copy of the working folder that is brought up to date before each call. Use paths relative to the folder. What it makes or changes is then saved in the working folder as your change, and the result says which files were.`] : []),
     '- A post wakes the agents it mentions. A reply that mentions no teammate wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes wake nobody; you are told what teammates changed when you next act.',
     ...(has('read_board') ? ["- The board so far is in your first briefing. After that you get alerts: who posted, where and whether it concerns you, without the text. read_board opens posts, several at once, and next_time in it sets which ones you are given in full from then on; to begin with that is what is addressed to you. Posts from Jeffrey and from the runner always arrive in full."] : []),
     '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file changes during the review, agents who had already approved are asked again. State only what is true of the files as they are now.',
     '- If every agent is waiting and nothing is pending, the run ends. If a post that asks Jeffrey something (Jeffrey in mentions, with ask) is still unanswered then, the run pauses for the answer instead.',
   ];
+  for (const kit of run.outside ?? []) if (kit.instructions) lines.push('', `## What ${kit.name} says about itself`, kit.instructions);
   if (run.capabilityView !== 'hidden') lines.push(...capabilityLines(agent, run));
   if (agent.secret) lines.push('', '## Your secret', `Your secret is: ${agent.secret}`);
   if (agent.instructions.trim()) {
