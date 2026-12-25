@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Teams and agents design</title>
+<meta name="claude:search" content="An illustrated guide to a planned design for teams of AI agents: standby agents, takeovers, decision models, access that only narrows, leaders and deputies, agent profiles, locked agents and successors, and the build order. The reader can try who may change which folder and take a leader's powers back. Styled like a quilt, with coloured patchwork blocks for each agent.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&family=Zilla+Slab:wght@600;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f7f0e3,#231c18);--field:light-dark(#fffaf0,#2d2520);--empty:light-dark(#eadfcb,#382e27);--rule:light-dark(#d6c8ae,#5a4b40);--ink:light-dark(#33241b,#f4e9d7);--soft:light-dark(#665344,#bfae9b);--dark:#2a1c14;
+--c0:#7db5aa;--k0:#1f5f5b;--c1:#e2ae3d;--k1:#855500;--c2:#dd8054;--k2:#98400f;--c3:#b79cb8;--k3:#623f69;--c6:#8daac4;--k6:#2f5476}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 'Source Sans 3','Segoe UI',sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:'Zilla Slab',Rockwell,Georgia,serif;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(34px,5vw,52px)}h2{font-size:clamp(28px,3.6vw,38px);max-width:22em}h3{font-size:21px}
+p{margin:.6em 0;max-width:66ch}ul{margin:.4em 0;padding-left:1.1em}li{margin:.3em 0}
+section,header,nav{padding-inline:max(5vw,16px)}section{padding-block:clamp(36px,5vw,68px)}
+.in{max-width:1160px;margin:auto}.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(24px,4vw,56px);align-items:start}
+.small{font-size:15px;color:var(--soft)}
+header{background:var(--k0);color:#fffaf0;padding-block:clamp(28px,4vw,56px)}header .two{align-items:center}
+header svg{width:100%;height:auto;display:block}
+nav{background:var(--dark);position:static}nav .in{display:flex;gap:22px;overflow-x:auto}
+nav a{flex:none;color:#fbf4e6;text-decoration:none;font-weight:600;padding:11px 0}nav a:hover{text-decoration:underline}
+a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid var(--c1);outline-offset:2px}
+.tint{background:var(--empty)}
+.ic{display:inline-block;flex:none;width:44px;height:44px;vertical-align:middle}.ic svg{display:block;width:100%;height:100%}
+.steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin:26px 0}
+.steps>div{padding:18px;color:var(--dark)}.steps p{margin:.4em 0 0;font-size:16px}
+.call{background:var(--field);border:2px dashed var(--k1);padding:18px 20px}
+.call dl{display:grid;grid-template-columns:4em 1fr;gap:6px 14px;margin:10px 0 0}.call dt{color:var(--soft)}.call dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.ctl{display:flex;flex-wrap:wrap;gap:8px 22px;align-items:center;margin:20px 0}
+button{font:600 16px 'Source Sans 3',sans-serif;min-height:44px;padding:0 18px;border:2px solid var(--ink);background:none;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+label{display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer}input{width:20px;height:20px;accent-color:var(--k0);flex:none}
+.sieve{display:grid;grid-template-columns:minmax(0,1.3fr) repeat(4,minmax(0,1fr)) minmax(0,1.1fr);gap:4px;font-size:15px}
+.sieve>*{padding:9px 8px;min-height:46px;display:flex;align-items:center}.sieve .h{font-weight:700;line-height:1.2;align-items:end;padding-inline:4px}
+.sieve .f{font-weight:600;padding-left:0}.on{background:var(--c0);color:var(--dark)}.stop{background:var(--c2);color:var(--dark);font-weight:700}.off{background:var(--empty)}
+.sieve .yes{background:var(--k0);color:#fffaf0;font-weight:700}.sieve .no{color:var(--soft)}
+.tree{margin-top:26px}.tree .n{display:flex;gap:12px;align-items:center;background:var(--field);padding:12px 14px;border:2px solid var(--rule)}
+.tree .n p{margin:0;font-size:15px;line-height:1.35}.tree b{font:700 19px 'Zilla Slab',serif}
+.tree .top{background:var(--k0);color:#fffaf0;border-color:var(--k0)}
+.row2{display:grid;grid-template-columns:2fr 1fr;gap:18px}.kids{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.wire{width:2px;height:24px;background:var(--ink);margin-left:34px}
+.gone{opacity:.32;text-decoration:line-through}
+table{width:100%;border-collapse:collapse;font-size:16px;margin:16px 0}th,td{text-align:left;padding:10px 12px 10px 0;border-bottom:1px solid var(--rule);vertical-align:top}th{border-bottom:2px solid var(--ink)}
+.card{background:var(--field);padding:22px;border:2px solid var(--rule)}.card .who{display:flex;gap:14px;align-items:center}.card .ic{width:60px;height:60px}
+.lv{display:grid;grid-template-columns:5.5em 1fr 5.5em;gap:12px;align-items:center;margin:9px 0}
+.bar{display:grid;grid-template-columns:repeat(4,1fr);gap:3px}.bar i{height:14px;background:var(--empty)}.bar i.x{background:var(--c1)}
+.life{margin:24px 0 0}.life>div{display:grid;grid-template-columns:44px minmax(0,1fr);gap:16px;align-items:center;min-height:52px}
+.life .ic{width:36px;height:36px;margin:4px}.life .heavy,.life .light,.life .cut{display:block;padding:10px 14px;min-height:0;margin:5px 0}
+.life .heavy{background:var(--k2);color:#fffaf0}.life .light{border:2px dotted var(--soft);color:var(--ink)}.life .cut{background:var(--k3);color:#fbf4e6;padding:14px}
+.life .old{opacity:.62}
+.build{list-style:none;padding:0;margin:24px 0 0;display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:4px;counter-reset:s}
+.build li{counter-increment:s;margin:0;padding:14px 10px;color:var(--dark);font-size:15px;line-height:1.3;font-weight:600}.build li::before{content:counter(s);display:block;font:700 32px 'Zilla Slab',serif}
+.last{background:var(--k3);color:#fffaf0}.gone2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin-top:14px;color:var(--dark)}.gone2>div{padding:18px}.gone2 b{font:700 20px 'Zilla Slab',serif}.keep{background:var(--c0)}.go{background:var(--c2)}
+.relay{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) minmax(0,1fr);gap:34px}.relay>div{background:var(--field);border:2px solid var(--rule);padding:16px;position:relative}.relay>div+div::before{content:'→';position:absolute;left:-30px;top:50%;translate:0 -50%;font-size:26px}.relay .pack{border:2px dashed var(--k1)}.relay p,.relay ul{margin:.4em 0 0;font-size:16px}
+.deci{background:var(--k3);color:#fffaf0}.deci .small{color:#e9dcea}
+.heat{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:3px;max-width:440px;margin-top:14px}.heat i{aspect-ratio:1;background:#fffaf0}
+.pair{margin:14px 0}.pair span{display:block;height:16px;background:var(--c1);margin-top:5px}
+.uses{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-top:14px}.uses div{background:var(--c3);color:var(--dark);padding:16px}.uses b{font:700 18px/1.15 'Zilla Slab',serif}.uses p{margin:.4em 0;font-size:15.5px;line-height:1.4}.uses em{font-style:normal;font-weight:700;font-size:14px}
+@media(max-width:820px){.uses{grid-template-columns:repeat(2,minmax(0,1fr))}.relay{grid-template-columns:minmax(0,1fr)}.relay>div+div::before{content:'↓';left:20px;top:-18px}.gone2{grid-template-columns:minmax(0,1fr)}.two{grid-template-columns:minmax(0,1fr)}.steps{grid-template-columns:repeat(2,minmax(0,1fr))}.build{grid-template-columns:minmax(0,1fr)}.build li{display:flex;gap:14px;align-items:center}.build li::before{font-size:26px;width:1em}}
+@media(max-width:640px){.uses{grid-template-columns:minmax(0,1fr)}.sieve{grid-template-columns:repeat(4,minmax(0,1fr));font-size:13px}.sieve .f{grid-column:1/4;align-items:end;padding-bottom:0;font-size:16px}.sieve .r{grid-row:auto;order:0}.sieve .h.f,.sieve .h.r{display:none}.sieve .r:not(.h){grid-column:1/-1;min-height:34px;margin-bottom:12px}.sieve .f:not(.h){grid-column:1/-1;min-height:32px}.row2,.kids{grid-template-columns:minmax(0,1fr)}.kids{margin-left:22px}.steps{grid-template-columns:minmax(0,1fr)}table{font-size:15px}}
+</style></head><body>
+<header><div class="in two"><div>
+<h1>Teams that call for help, pass work on and decide fast</h1>
+<p>A plan for how teams can organise in Togetherness. Everything is possible and nothing is required: a team that ignores all of it works as it does today.</p>
+<p>Nothing here is built yet. Written against version 0.21.0. The plan is settled, and nine steps build it.</p>
+</div><svg id="quilt" viewBox="0 0 480 330" role="img" aria-label="Three stitched blocks are the team. Two outlined blocks wait on standby, and one of them is being sewn in."></svg></div></header>
+<nav aria-label="Sections"><div class="in"><a href="#standby">Standby</a><a href="#access">Access</a><a href="#take-over">Takeovers</a><a href="#decide">Decision models</a><a href="#lead">Leadership</a><a href="#profiles">Profiles</a><a href="#life">Lifelines</a><a href="#build">Build order</a><a href="#after">After the build</a></div></nav>
+
+<section id="standby"><div class="in">
+<h2>Standby agents cost nothing until somebody calls them</h2>
+<p>You pick them on New run, beside the team. Any agent can call one after the opening round, and so can you.</p>
+<div class="steps">
+<div style="background:var(--c3)"><h3>Waiting</h3><p>No calls, no posts, no vote. A run can end as if it were not there.</p></div>
+<div style="background:var(--c1)"><h3>Called</h3><p>An agent gives it a task. The board says who called whom, and why.</p></div>
+<div style="background:var(--c0)"><h3>Working</h3><p>A full teammate, on the run’s shared limits. It votes from the next vote on.</p></div>
+<div style="background:var(--c6)"><h3>Quiet again</h3><p>Wakes only when addressed. It reviews handoffs only if the team gives it approval.</p></div>
+</div>
+<div class="two"><div class="call"><h3>What the caller writes</h3><dl><dt>agent</dt><dd>Editor</dd><dt>task</dt><dd>Find and fix conflicts between these.</dd><dt>files</dt><dd>docs/A.md, docs/B.md:40-90</dd><dt>posts</dt><dd>#12</dd></dl></div>
+<div><h3>Point, don’t retell</h3><p>The caller names files and posts, and the helper reads them itself. That saves the caller’s tokens, and blocked files stay blocked.</p><p>The caller can add a task but never change your instructions for that agent.</p><h3>Approval, if the team wants it</h3><p>By vote or through a leader, the team can let a called agent approve handoffs, from the next one on. It must be able to read every changed file.</p><p class="small">On a “Free only” run, a helper without free usage cannot be put on standby.</p></div></div>
+</div></section>
+
+<section id="access" class="tint"><div class="in">
+<h2>Each layer can only take access away</h2>
+<p>Which folders may Editor change, once it is called? Follow a row from left to right until something stops it.</p>
+<div class="ctl"><span>Called by</span><button id="byA" aria-pressed="true">Annie</button><button id="byY" aria-pressed="false">You</button>
+<label><input type="checkbox" id="nar" checked>Annie narrows it to docs/guides</label>
+<label><input type="checkbox" id="exc">Leader’s exception for docs/legal</label></div>
+<div class="sieve" id="sieve" aria-live="polite"></div>
+<div class="two" style="margin-top:26px"><div><h3>Not having is not being blocked</h3><p>If you gave a tool only to Editor, it keeps that tool when Annie calls it. Only real blocks on Annie carry over, and they end when the original rule is lifted.</p></div>
+<div><h3>A leader can approve an exception</h3><p>“Editor can change docs/legal, whoever calls it.” Annie still can’t, but can call the one who may. It exists only if a leader sets it, and never goes past your settings.</p></div></div>
+</div></section>
+
+<section id="take-over"><div class="in">
+<h2>When an agent can’t go on, its work can</h2>
+<p>Say Dee runs out of free usage. You choose on New run what happens next, for everyone or for one agent.</p>
+<div class="ctl" id="routes"><button aria-pressed="false" data-r="0">Wait, as now</button><button aria-pressed="false" data-r="1">Give it to the team</button><button aria-pressed="true" data-r="2">Give it to Editor</button><button aria-pressed="false" data-r="3">Another model</button></div>
+<div class="relay" id="relay" aria-live="polite"></div>
+<div class="two" style="margin-top:28px"><div><h3>With a warning, Dee writes it</h3><p>The app counts free usage, so it can see the end coming. It asks Dee to pass the work on while a few calls are left.</p><h3>Without one, the app does</h3><p>It puts the package together from the record, with no model call. If a provider just stops answering, it waits 5 minutes first.</p></div>
+<div><h3>What moves and what doesn’t</h3><p>The task, open questions and “on it” marks move. Leader powers, votes, transcripts, diaries and private messages don’t. The new agent gets no extra access.</p><h3>If Dee comes back</h3><p>Dee hears who has the work and what happened since. The work stays put unless it is given back, so nobody does it twice.</p></div></div>
+<h3 style="margin-top:34px">Waiting is not being gone</h3>
+<p>Silence never starts a takeover. The 5 minutes start only when the agent has something to do and its provider fails it.</p>
+<div class="gone2"><div class="keep"><b>Left alone</b><ul><li>Idle, with nothing to do</li><li>Waiting for answers, a timer, you or its turn</li><li>In a queue or slowed by a rate limit</li><li>Taking long over a reply</li><li>On a paused run</li></ul></div><div class="go"><b>Starts the clock</b><ul><li>Its own request failed</li><li>It has work, and its provider is known to be away</li></ul></div></div>
+</div></section>
+
+<section id="decide" class="deci"><div class="in">
+<h2>Decision models answer hundreds of small questions for less than a cent</h2>
+<p>They read a text and pick from fixed options, with a probability for each. They can run through OpenAI, Gemini or Jev, or on your own computer through Ollama.</p>
+<div class="two" style="margin-top:26px"><div><h3>Does Doc A conflict with Doc B?</h3><p>An agent points at both files. Every pair of sections is one square, all asked in one request.</p><div class="heat" id="heat"></div><p class="small">Sample scores. The yellower the square, the likelier a conflict.</p></div>
+<div><h3>The agent reads only the top pairs</h3><div id="pairs"></div><p>The agent never retells or reads the whole documents. Scores say where to look, not why, and can miss a conflict spread over three sections.</p></div></div>
+<h3 style="margin-top:34px">Eight ways to use them, each its own choice</h3>
+<div class="uses" id="uses"></div>
+<div class="two" style="margin-top:28px"><div><h3>Try before you trust</h3><p>Uses marked “record only” can first note what they would have done and change nothing. You mark decisions right or wrong on a Decisions page, then let the good ones act.</p></div><div><h3>Kept in bounds</h3><p>Below the certainty you set, the answer is “unclear” and nothing happens. Costs count towards the run’s limits, and an agent can’t ask about a file it may not read.</p></div></div>
+</div></section>
+
+<section id="lead"><div class="in">
+<h2>Power comes from a vote, and can be passed down</h2>
+<p>Several leaders already exist, as equals. What’s new is levels beneath them: a leader can pass on the same power or a narrower one, if the team allowed that.</p>
+<div class="tree" id="tree"><div class="n top"><p><b>Team vote</b><br>More than half. It can also make a single rule, with no leader.</p></div>
+<div class="row2"><div><div class="wire"></div><div class="n" data-g><span class="ic" data-l="1"></span><p><b>Annie</b><br>Who can change files, everywhere. Can pass it on.</p></div>
+<div class="kids"><div data-g><div class="wire"></div><div class="n"><span class="ic" data-l="2"></span><p><b>Bo</b><br>The same, in docs/ only. From Annie.</p></div></div><div data-g><div class="wire"></div><div class="n"><span class="ic" data-l="3"></span><p><b>Dee</b><br>The same, in src/ only. From Annie.</p></div></div></div></div>
+<div><div class="wire"></div><div class="n"><span class="ic" data-l="6"></span><p><b>Cal</b><br>Who can propose the handoff.</p></div></div></div></div>
+<div class="ctl"><button id="take" aria-pressed="false">Take Annie’s power back</button><span id="said" class="small" aria-live="polite">Annie’s power is the source of Bo’s and Dee’s.</span></div>
+<div class="two"><div><h3>Higher rules win</h3><p>Bo can’t lift Annie’s rules or restrict Annie. Annie can’t lift a rule the team voted for. Leaders the team chose stay equals, as today.</p>
+<h3>Nobody can be silenced</h3><p>Posting, private messages, voting and reviewing can never be restricted. The team can always vote a leader out, and you can remove one.</p></div>
+<div><h3>Who can do what, unless you change it</h3><table><thead><tr><th>Action</th><th>Default</th></tr></thead><tbody><tr><td>Restrict others, pass on power</td><td>Whoever holds that power, or a vote</td></tr><tr><td>Make an exception</td><td>The rule’s maker, or above</td></tr><tr><td>Call a standby agent</td><td>Anyone</td></tr><tr><td>Propose a handoff</td><td>Anyone</td></tr></tbody></table><p class="small">The more you reserve for leaders, the more you require a hierarchy instead of allowing one.</p></div></div>
+</div></section>
+
+<section id="profiles" class="tint"><div class="in">
+<h2>Profiles tell the team what you have seen</h2>
+<div class="two" style="margin-top:24px"><div class="card"><div class="who"><span class="ic" data-l="1"></span><div><h3>Annie</h3><span class="small">Sample profile</span></div></div>
+<p>Careful editor. Slow to start, but catches what others miss.</p><div id="skills"></div><p class="small">Planning: “Better with a clear goal.”</p></div>
+<div><p style="margin-top:0"><strong>Only you write them</strong>, from your own experiments. They may be subjective, and agents aren’t told who wrote them.</p>
+<ul><li>Skills use four levels: Weak, Capable, Strong, Excellent. A skill you haven’t rated isn’t shown.</li><li>Agents look a profile up, so you can see who checks before asking for help.</li><li>Annie can see Annie’s own profile too, if you turn that on. The timeline notes it.</li><li>Your notes and badges stay private.</li></ul></div></div>
+<h3 style="margin-top:30px">Chosen on New run, all off by default</h3>
+<table><thead><tr><th>Agents see</th><th>Description</th><th>Skills</th><th>Capabilities</th></tr></thead><tbody><tr><td><b>Their own</b></td><td>On or off</td><td>On or off</td><td>On or off</td></tr><tr><td><b>Teammates’</b></td><td>On or off</td><td>On or off</td><td>On or off</td></tr><tr><td><b>Standby agents’</b></td><td>On or off</td><td>On or off</td><td>On or off</td></tr></tbody></table>
+</div></section>
+
+<section id="life"><div class="in">
+<h2>One agent, one steady lifeline</h2>
+<div class="two"><div class="life" id="lines"></div>
+<div style="padding-top:24px"><h3>Locked after the first run</h3><p>Name, model, provider, instructions and capability corrections. <strong>Unlock</strong> opens a dialog that asks for a reason, shows before and after, then locks again.</p>
+<h3>Two weights of mark</h3><p>Heavy, when something reached the agent itself. Light, when you changed its description or skills, which reach those around it. If the agent has seen its own profile, those marks are heavy too.</p>
+<h3>Watch out for free usage</h3><p>Version 0.21.0 can move an agent to another model in the middle of a run, if you choose a fallback. That gets a heavy mark too, so a takeover by another agent is the cleaner choice.</p>
+<h3>Sunset and successor</h3><p>When a model goes away, its agent retires with its page complete. A successor copies everything but the model. Inherited runs, diary and badges sit below the line and still belong to the first agent. Inherited skills stay hidden from teammates until you confirm them.</p></div></div>
+<div style="margin-top:34px"><h3>Later: agents that read their own diaries</h3><p>What agents write now, with no reason to think it lasts, is a baseline you can’t get back. So access would be off by default, chosen per agent and per run, and heavily marked the first time. Use a separate global board for those runs, or the news could spread to agents who don’t know.</p></div>
+</div></section>
+
+<section id="build" class="tint"><div class="in">
+<h2>Locking comes first, because it protects every run after it</h2>
+<ol class="build"><li style="background:var(--c2)">Locks and timeline marks</li><li style="background:var(--c3)">Decision models: labels and ask_decision</li><li style="background:var(--c1)">Profiles and skills</li><li style="background:var(--c0)">Standby agents and access</li><li style="background:var(--c0)">Takeovers</li><li style="background:var(--c3)">Decision models in the run</li><li style="background:var(--c2)">Sunset and successors</li><li style="background:var(--c6)">Team rules and passing power on</li><li style="background:var(--c3)">Agent led by a decision model</li></ol>
+<p>Decision models come second because labels also work on runs you have already finished, and every later use needs the same record.</p>
+</div></section>
+
+<section id="after" class="last"><div class="in">
+<h2>After the build, two more pieces of work</h2>
+<div class="two" style="margin-top:22px"><div><h3>First: prompts that don’t push</h3><p>Everything agents are told or given at the start gets listed and checked. A tool that is there steers as much as a sentence does.</p><ul><li>Is it needed to use the app correctly?</li><li>Is it a fact, or advice?</li><li>Does it make one way of working sound expected?</li><li>Could it be said later, when it matters?</li></ul><p>Then the same team runs with one thing changed at a time. Your directive, instructions and profiles are meant to steer, so they stay.</p></div>
+<div><h3>Then: moving without gaps</h3><p>One full installation moves to an empty one, and everything is compared: timelines, profiles, powers, takeovers, decisions, setups and exports. A team is brought back and a new run started.</p><p>Two things can’t travel by themselves: decision models stored on the old computer, and your own tools. The app has to say so before a run needs them.</p></div></div>
+</div></section>
+<script>
+{
+const T=1/3,$=i=>document.getElementById(i);
+const cuts={0:[[[0,0],[1,1],[0,1]]],1:[[[.5,0],[1,.5],[.5,1],[0,.5]]],2:[[[0,T],[1,T],[1,2*T],[0,2*T]]],3:[[[0,0],[1,0],[.5,.5]],[[0,1],[1,1],[.5,.5]]],6:[[[0,0],[.5,0],[.5,.5],[0,.5]],[[.5,.5],[1,.5],[1,1],[.5,1]]]};
+const cut=(l,x,y,s,a)=>cuts[l].map(p=>`<polygon points="${p.map(([u,v])=>`${x+u*s},${y+v*s}`).join(' ')}" ${a}/>`).join('');
+const block=(l,x,y,s)=>`<rect x="${x}" y="${y}" width="${s}" height="${s}" fill="var(--c${l})"/>`+cut(l,x,y,s,`fill="var(--k${l})"`);
+const icon=l=>`<svg viewBox="0 0 60 60" aria-hidden="true">${block(l,0,0,60)}</svg>`;
+document.querySelectorAll('[data-l]').forEach(e=>e.innerHTML=icon(e.dataset.l));
+const seam='fill="none" stroke="#fffaf0" stroke-width="2" stroke-dasharray="7 6"';
+const word=(x,y,t)=>`<text x="${x}" y="${y}" fill="#fffaf0" font-size="17" font-weight="600" text-anchor="middle">${t}</text>`;
+$('quilt').innerHTML=block(1,0,30,150)+block(2,150,30,150)+block(6,0,180,150)
++`<rect x="7" y="37" width="136" height="136" ${seam}/><rect x="157" y="37" width="136" height="136" ${seam}/><rect x="7" y="187" width="136" height="136" ${seam}/>`
++`<g transform="rotate(7 240 260)">${block(3,164,192,128)}</g><path d="M150 186V322M156 180H300" stroke="#e2ae3d" stroke-width="4" stroke-dasharray="12 8"/>`
++`<g opacity=".85"><rect x="350" y="55" width="110" height="110" ${seam}/>${cut(0,350,55,110,seam)}</g>`
++word(150,20,'The team')+word(405,190,'On standby')+`<path d="M345 275H312" stroke="#fffaf0" stroke-width="2"/>`+word(410,281,'Being called');
+const rows=['src/','docs/intro/','docs/guides/','docs/legal/'];
+let by='A';
+const draw=()=>{const you=by==='Y',n=$('nar').checked,x=$('exc').checked;$('nar').disabled=you;
+const L=[['You allow',()=>true],['Leader: docs/ only',f=>f!=='src/'],[you?'Skipped':'Annie’s blocks',f=>you||f!=='docs/legal/'||x],[you?'Skipped':'Annie narrows',f=>you||!n||f==='docs/guides/']];
+$('sieve').innerHTML='<div class="h f">Folder</div>'+L.map(l=>`<div class="h">${l[0]}</div>`).join('')+'<div class="h r">Editor may change it</div>'+rows.map(f=>{let ok=true;return `<div class="f">${f}</div>`+L.map(l=>{if(!ok)return'<div class="off"></div>';ok=l[1](f);return ok?'<div class="on">passes</div>':'<div class="stop">stops</div>'}).join('')+`<div class="r ${ok?'yes':'no'}">${ok?'Yes':'No'}</div>`}).join('')};
+const pick=b=>{by=b;$('byA').setAttribute('aria-pressed',b==='A');$('byY').setAttribute('aria-pressed',b==='Y');draw()};
+$('byA').onclick=()=>pick('A');$('byY').onclick=()=>pick('Y');$('nar').onchange=$('exc').onchange=draw;draw();
+$('take').onclick=()=>{const g=$('take').getAttribute('aria-pressed')!=='true';$('take').setAttribute('aria-pressed',g);$('take').textContent=g?'Give it back':'Take Annie’s power back';document.querySelectorAll('[data-g]').forEach(e=>e.classList.toggle('gone',g));$('said').textContent=g?'Bo’s and Dee’s went with it, and so did the rules all three made. Cal is unaffected.':'Annie’s power is the source of Bo’s and Dee’s.'};
+const dee=`<div><span class="ic">${icon(3)}</span><p><b>Dee</b><br>Free usage is used up.</p></div>`,pack=t=>`<div class="pack"><b>${t}</b><ul><li>Task: rewrite docs/B.md</li><li>Done: sections 1 to 4</li><li>Open: Bo’s question in #31</li></ul></div>`;
+const ways=[dee+`<div><b>A notice on the board</b><p>“Dee cannot continue.” The team works out for itself what Dee was doing.</p></div><div><b>Nobody yet</b><p>The app tries Dee again later.</p></div>`,dee+pack('The package, on the board')+`<div><b>Anyone</b><p>Whoever picks it up first has it.</p></div>`,dee+pack('The package')+`<div><span class="ic">${icon(0)}</span><p><b>Editor</b><br>Called from standby, or a teammate. You can name a second choice.</p></div>`,dee+`<div><b>Same conversation, new model</b><p>Dee keeps going, but isn’t quite Dee for the rest of the run.</p></div><div><span class="ic">${icon(3)}</span><p><b>Dee, on model B</b><br>Gets a heavy mark in the timeline.</p></div>`];
+const go=n=>{$('relay').innerHTML=ways[n];document.querySelectorAll('#routes button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.r===n))};
+document.querySelectorAll('#routes button').forEach(b=>b.onclick=()=>go(+b.dataset.r));go(2);
+const hot={31:.91,77:.74,102:.58};
+$('heat').innerHTML=Array.from({length:144},(_,i)=>`<i style="background:color-mix(in srgb,var(--c1) ${Math.round((hot[i]??((i*37)%11)/70)*100)}%,#8a6b90)"></i>`).join('');
+$('pairs').innerHTML=[['Refunds','Returns policy',.91],['Shipping','Delivery times',.74],['Discounts','Member prices',.58]].map(([a,b,v])=>`<div class="pair"><b>${a}</b> and <b>${b}</b>: ${v}<span style="width:${v*100}%"></span></div>`).join('');
+$('uses').innerHTML=[['A tool for agents','Ask about files and posts by pointing at them.'],['A voting teammate','Answers yes, no or a choice, and shows how sure it is.'],['Who a post matters to','Goes straight to those it concerns. The rest get it later, as now.',1],['Going in circles','Notices an agent repeating itself.',1],['Who could help','Suggests who should take over, or whom to call.',1],['Second opinion','Scores the handoff against each part of the directive.',1],['Labels on finished runs','Finds disagreement, delegation or praise, so you can compare runs.'],['A decision-led agent','It picks each step, and an ordinary model does the writing.']].map(([a,b,c])=>`<div><b>${a}</b><p>${b}</p>${c?'<em>Can be record only</em>':''}</div>`).join('');
+$('skills').innerHTML=[['Editing',3,'Strong'],['Planning',2,'Capable'],['CSS',1,'Weak']].map(([a,n,w])=>`<div class="lv"><b>${a}</b><span class="bar" aria-hidden="true">${[1,2,3,4].map(i=>`<i class="${i<=n?'x':''}"></i>`).join('')}</span><span>${w}</span></div>`).join('');
+const run=(l,t,o='')=>`<div class="${o}"><span class="ic">${icon(l)}</span><span>${t}</span></div>`;
+$('lines').innerHTML='<p class="small">A sample timeline, newest first</p>'+run(1,'<b>Annie II</b> · Run 15')+run(1,'<b>Annie II</b> · Run 14')+'<div class="cut"><b>Annie was sunset. Annie II begins, on model B.</b><br>Everything below is inherited.</div>'
++run(1,'Annie · Run 13','old')+'<div class="heavy"><b>Went on with another model</b><br>Free usage ran out during run 13, until it ended.</div>'+run(1,'Annie · Run 12','old')+'<div class="light">Description changed</div>'+run(1,'Annie · Run 11','old')+'<div class="heavy"><b>Instructions changed</b> · real change<br>“Be brief.” → “Be brief, but explain decisions.”</div>'+run(1,'Annie · Runs 1 to 10','old');
+}
+</script></body></html>

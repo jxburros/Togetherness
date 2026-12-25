@@ -126,15 +126,23 @@ describe('watching a page', () => {
         note.connect(quiet).connect(audio.destination);
         note.start();
         note.stop(audio.currentTime + 0.5);
+        const pressed = performance.now();
+        note.onended = () => { document.body.append(' note over after ' + Math.round(performance.now() - pressed) + ' ms '); };
       });
       addEventListener('keyup', () => { document.body.append('let go'); });
-    </script>` }, { during: [{ action: 'press', key: 'ArrowRight', at: 0.6, hold: 0.3 }] });
+    </script>` }, { seconds: 3, during: [{ action: 'press', key: 'ArrowRight', at: 0.6, hold: 0.3 }] });
     expect([...seen.image.subarray(0, 2)]).toEqual([0xff, 0xd8]);
     expect(seen.frames).toBeGreaterThan(5);
     expect(seen.movement).toMatch(/^The screen was changing from 0\.[4-9]/);
     expect(seen.text).toContain('let go');
     expect(seen.sound).toHaveLength(1);
-    expect(seen.sound![0]).toMatch(/^0\.[5-9]\d* to 1\.\d+ s: peak -1\d dB, about 6[56]\d Hz \(E5\)$/);
+    expect(seen.sound![0]).toMatch(/^[\d.]+ to [\d.]+ s: peak -1\d dB, about 6[56]\d Hz \(E5\)$/);
+    const [from, to] = seen.sound![0]!.match(/[\d.]+/g)!.map(Number) as [number, number];
+    // Never before the key, and as long as the note. A busy machine can take a while to begin with sound, so its place in the recording is compared with when the page says it was over.
+    expect(from).toBeGreaterThanOrEqual(0.5);
+    expect(Math.abs(to - from - 0.5)).toBeLessThanOrEqual(0.15);
+    const over = 0.6 + Number(/note over after (\d+) ms/.exec(seen.text)![1]) / 1000;
+    expect(Math.abs(to - over), `heard until ${to} s, over at ${over} s`).toBeLessThanOrEqual(0.4);
     expect(seen.wav!.toString('latin1', 0, 4)).toBe('RIFF');
     expect([...seen.clip!.subarray(0, 4)]).toEqual([0x1a, 0x45, 0xdf, 0xa3]);
     expect(seen.notes.join()).not.toContain('before anyone had clicked');
