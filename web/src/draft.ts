@@ -30,7 +30,43 @@ export interface RunForm {
   /** A board's id, '' for none, or 'new'. */
   board: string;
   limits: Record<string, string>;
+  /** Agents that stand by, by id. */
+  standbyIds: string[];
+  profiles: ProfileView;
+  reserved: Reserved;
+  takeover: TakeoverSetup;
+  decisions: DecisionSetup;
 }
+
+/** Which parts of profiles agents are shown: their own, their teammates' and standby agents'. */
+export interface ProfileView {
+  own: { description: boolean; skills: boolean };
+  mates: { description: boolean; skills: boolean };
+  standby: { description: boolean; skills: boolean; capabilities: boolean };
+}
+/** What only leadership can do. */
+export interface Reserved { activate: boolean; handoff: boolean; rules: boolean }
+export interface TakeoverChoice { mode: 'wait' | 'team' | 'agent'; to: string | null; then: string | null }
+export interface TakeoverSetup extends TakeoverChoice { awayMinutes: number; agents: Record<string, TakeoverChoice> }
+export type UseMode = 'off' | 'record' | 'act';
+export const THRESHOLD_USES = ['ask', 'vote', 'routing', 'circles', 'help', 'opinion', 'lead'] as const;
+export interface DecisionSetup {
+  model: { connectionId: string; model: string } | null;
+  maxCalls: number;
+  ask: boolean;
+  routing: UseMode; circles: UseMode; circlesTell: 'agent' | 'team' | 'jeffrey'; help: UseMode; opinion: UseMode; opinionFor: 'reviewers' | 'jeffrey';
+  voter: 'posts' | 'votes' | 'both';
+  certainty: Record<string, number>;
+}
+
+export const NO_PROFILES: ProfileView = { own: { description: false, skills: false }, mates: { description: false, skills: false }, standby: { description: false, skills: false, capabilities: false } };
+export const NOTHING_RESERVED: Reserved = { activate: false, handoff: false, rules: false };
+export const NO_TAKEOVER: TakeoverSetup = { mode: 'wait', to: null, then: null, awayMinutes: 5, agents: {} };
+export const DEFAULT_CERTAINTY = 0.7;
+export const NO_DECISIONS: DecisionSetup = {
+  model: null, maxCalls: 200, ask: false, routing: 'off', circles: 'off', circlesTell: 'jeffrey', help: 'off', opinion: 'off', opinionFor: 'jeffrey', voter: 'posts',
+  certainty: Object.fromEntries(THRESHOLD_USES.map((use) => [use, DEFAULT_CERTAINTY])),
+};
 
 /**
  * The run being prepared. It lasts until a run is started from it, also when
@@ -64,6 +100,7 @@ function emptyForm(): RunForm {
   return {
     directive: '', agentIds: [], place: 'new', folder: '', ordering: 'random', capabilityView: 'hidden', reportCards: false, diary: false, sharedSpace: false, runCode: true,
     privateMessages: false, leaders: false, postsAs: 'alerts', spending: 'as_set', fallback: '', webLevel: 'off', webSites: sites(), tools: {}, board: '', limits: {},
+    standbyIds: [], profiles: NO_PROFILES, reserved: NOTHING_RESERVED, takeover: NO_TAKEOVER, decisions: NO_DECISIONS,
   };
 }
 
@@ -76,6 +113,12 @@ function asForm(stored: any): RunForm {
   if (!WEB_LEVELS.some(([level]) => level === form.webLevel)) form.webLevel = 'off';
   if (!SPENDINGS.some(([key]) => key === form.spending)) form.spending = 'as_set';
   if (!Array.isArray(form.agentIds)) form.agentIds = [];
+  if (!Array.isArray(form.standbyIds)) form.standbyIds = [];
+  // A form from before 0.22.0, or one with a part missing, has that part as it is when nothing is chosen.
+  form.profiles = { own: { ...NO_PROFILES.own, ...form.profiles?.own }, mates: { ...NO_PROFILES.mates, ...form.profiles?.mates }, standby: { ...NO_PROFILES.standby, ...form.profiles?.standby } };
+  form.reserved = { ...NOTHING_RESERVED, ...form.reserved };
+  form.takeover = { ...NO_TAKEOVER, ...form.takeover, agents: { ...form.takeover?.agents } };
+  form.decisions = { ...NO_DECISIONS, ...form.decisions, certainty: { ...NO_DECISIONS.certainty, ...form.decisions?.certainty } };
   // The old form kept more than belongs in one.
   return Object.fromEntries(Object.keys(base).map((key) => [key, form[key as keyof RunForm]])) as unknown as RunForm;
 }

@@ -622,6 +622,95 @@ CREATE TABLE IF NOT EXISTS outside_calls (
   ts INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS outside_calls_run ON outside_calls (run_id, id);
+
+-- Marks in an agent's timeline: whatever about it changed that could explain a change in what it does.
+CREATE TABLE IF NOT EXISTS agent_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  -- 'change' or 'correction' of what is locked, 'profile', 'moved' for a run it went on in with another model,
+  -- 'diary', 'sunset', 'successor', or 'note' for a mark the user made by hand.
+  kind TEXT NOT NULL,
+  -- 1 when it reached the agent itself, 0 when only those around it.
+  heavy INTEGER NOT NULL DEFAULT 0,
+  -- A list of { field, before, after }.
+  what TEXT NOT NULL DEFAULT '[]',
+  reason TEXT NOT NULL DEFAULT '',
+  -- The agent's version from then on, for a change to what is locked.
+  version INTEGER,
+  -- The run a mark is about, if it is about one. It goes when that run is deleted.
+  run_id TEXT
+);
+CREATE INDEX IF NOT EXISTS agent_changes_agent ON agent_changes (agent_id, id);
+
+-- What the user has seen an agent do well or badly. Only the user writes these.
+CREATE TABLE IF NOT EXISTS agent_skills (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id TEXT NOT NULL,
+  name TEXT NOT NULL COLLATE NOCASE,
+  -- 'weak', 'capable', 'strong' or 'excellent'. Null for one without a level, which no agent is shown.
+  level TEXT,
+  remark TEXT NOT NULL DEFAULT '',
+  -- 1 while it is as it was copied from the agent this one succeeds. Not shown to agents until the user confirms it.
+  inherited INTEGER NOT NULL DEFAULT 0,
+  position INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (agent_id, name)
+);
+
+-- Every question put to a decision model, with what it read, what it answered and what followed.
+CREATE TABLE IF NOT EXISTS decisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  -- 'ask', 'vote', 'routing', 'circles', 'help', 'opinion', 'label' or 'lead'.
+  use TEXT NOT NULL,
+  -- Who asked, or whom it is about.
+  agent_id TEXT,
+  agent_name TEXT,
+  -- What it is about, in a few words: a post, a pair of sections, a handoff.
+  subject TEXT NOT NULL DEFAULT '',
+  question TEXT NOT NULL,
+  options TEXT NOT NULL,
+  -- By option. Null when the model did not answer.
+  probabilities TEXT,
+  -- The option it chose. Null when it did not answer or was not sure enough.
+  answer TEXT,
+  certainty REAL,
+  threshold REAL NOT NULL DEFAULT 0,
+  connection_id TEXT,
+  model TEXT NOT NULL,
+  -- Files with the revisions that were read, and posts.
+  versions TEXT NOT NULL DEFAULT '{}',
+  cost REAL NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  request_id TEXT,
+  record_only INTEGER NOT NULL DEFAULT 0,
+  followed TEXT NOT NULL DEFAULT '',
+  error TEXT,
+  -- The user's own: 'right' or 'wrong'.
+  mark TEXT,
+  mark_note TEXT
+);
+CREATE INDEX IF NOT EXISTS decisions_run ON decisions (run_id, id);
+
+-- Work that went from an agent that could not go on to the team or to another agent.
+CREATE TABLE IF NOT EXISTS takeovers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  from_id TEXT NOT NULL,
+  from_name TEXT NOT NULL,
+  -- Null when it went to the team.
+  to_id TEXT,
+  to_name TEXT,
+  reason TEXT NOT NULL,
+  package TEXT NOT NULL,
+  -- 'agent' when the one passing it on wrote it, 'app' when the app put it together from the record.
+  written_by TEXT NOT NULL,
+  post_id INTEGER,
+  created_at INTEGER NOT NULL,
+  given_back_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS takeovers_run ON takeovers (run_id, id);
 `;
 
 export type Row = Record<string, unknown>;
@@ -720,6 +809,41 @@ export class Db {
     if (!has('agents', 'starred')) this.raw.exec('ALTER TABLE agents ADD COLUMN starred INTEGER NOT NULL DEFAULT 0');
     if (!has('agents', 'archived_at')) this.raw.exec('ALTER TABLE agents ADD COLUMN archived_at INTEGER');
     this.raw.exec('DROP TABLE IF EXISTS usage_refreshes');
+    // ---- 0.22.0: locked agents, profiles, successors, standby agents, takeovers and decision models ----
+    const add = (table: string, columns: Array<[string, string]>) => { for (const [column, type] of columns) if (!has(table, column)) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`); };
+    add('agents', [
+      // What the user says about it, for teammates on runs that show it.
+      ['description', "TEXT NOT NULL DEFAULT ''"], ['description_inherited', 'INTEGER NOT NULL DEFAULT 0'],
+      // When it made its first model call. From then on its name, model, instructions and corrections stay as they are.
+      ['locked_at', 'INTEGER'], ['version', 'INTEGER NOT NULL DEFAULT 1'],
+      // A sunset agent joins no new run. `succeeds` is the agent it carries on from.
+      ['sunset_at', 'INTEGER'], ['succeeds', 'TEXT'],
+      // 0 for an agent that never goes on with another model when its free usage is gone.
+      ['may_move', 'INTEGER NOT NULL DEFAULT 1'],
+      // The decision model that picks its steps, for an agent led by one.
+      ['lead_connection_id', 'TEXT'], ['lead_model', 'TEXT'],
+    ]);
+    add('run_agents', [
+      // 1 for one that was picked to stand by. Until somebody activates it, it takes no part.
+      ['standby', 'INTEGER NOT NULL DEFAULT 0'], ['activated_by', 'TEXT'], ['activated_at', 'INTEGER'],
+      // What it was activated for: the task, the files and posts it was pointed at and what its access was narrowed to.
+      ['task', 'TEXT'],
+      // Its description and skills as they were when the run started.
+      ['profile', 'TEXT'], ['agent_version', 'INTEGER'],
+      // 1 when its own description or skills were in its prompt.
+      ['saw_own', 'INTEGER NOT NULL DEFAULT 0'],
+      ['may_move', 'INTEGER NOT NULL DEFAULT 1'],
+      // 'voter' for a decision model as a teammate. Null for an ordinary agent.
+      ['kind', 'TEXT'],
+      // The decision model that picks its steps, as { connectionId, connectionName, model }.
+      ['lead', 'TEXT'],
+    ]);
+    // Who sees which part of profiles, what is reserved for leadership, what becomes of the work of an agent that
+    // cannot go on, and what decision models are used for. Null for none of it.
+    add('runs', [['profiles', 'TEXT'], ['reserved', 'TEXT'], ['takeover', 'TEXT'], ['decisions', 'TEXT']]);
+    // Which form of request its decision models take: 'openai', 'gemini' or 'systemone'. Null as its provider has it.
+    add('connections', [['decision_form', 'TEXT']]);
+    add('models', [['decision', 'INTEGER NOT NULL DEFAULT 0']]);
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {
       this.raw.exec("UPDATE models SET max_output_tokens = 50000 WHERE max_output_tokens = 16000 AND connection_id IN (SELECT id FROM connections WHERE kind = 'managed')");
@@ -734,6 +858,11 @@ export class Db {
         this.setSetting('runDefaults', kept);
       }
       this.raw.exec('PRAGMA user_version = 2');
+    }
+    // Once only: agents that have been used are locked from the moment they were first called.
+    if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 3) {
+      this.raw.exec('UPDATE agents SET locked_at = (SELECT MIN(started_at) FROM requests WHERE requests.agent_id = agents.id AND requests.run_id IS NOT NULL) WHERE locked_at IS NULL');
+      this.raw.exec('PRAGMA user_version = 3');
     }
   }
 

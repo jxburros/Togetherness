@@ -1,6 +1,6 @@
 {
   "name": "togetherness",
-  "version": "0.21.1",
+  "version": "0.22.0",
   "private": true,
   "type": "module",
   "description": "Local workspace where a small team of AI agents shares one directive, one folder and one message board.",
@@ -20,6 +20,7 @@
     "installer": "node scripts/installer.mjs",
     "capabilities": "node scripts/capabilities.mjs",
     "rates": "tsx scripts/rates.ts",
+    "steering": "tsx scripts/steering.ts",
     "smoke": "node scripts/smoke-package.mjs"
   },
   "dependencies": {

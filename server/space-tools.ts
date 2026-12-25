@@ -75,7 +75,7 @@ export function keepEarlierDesigns(db: Db): void {
   if (db.getSetting('spaceToolsKept', false)) return;
   db.tx(() => {
     for (const { run_id: run, state } of db.all<{ run_id: string; state: string }>('SELECT run_id, state FROM spaces')) {
-      const team = db.all<{ name: string }>('SELECT name FROM run_agents WHERE run_id = ? ORDER BY position', run).map((row) => row.name);
+      const team = db.all<{ name: string }>('SELECT name FROM run_agents WHERE run_id = ? AND (standby = 0 OR activated_at IS NOT NULL) ORDER BY position', run).map((row) => row.name);
       keepDesigns(db, null, run, team, { objects: [], files: [] }, { files: [], ...parseJson<{ objects: SpaceObject[] }>(state, { objects: [] }) });
     }
     db.setSetting('spaceToolsKept', true);

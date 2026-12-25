@@ -1,10 +1,11 @@
 import { randomInt } from 'node:crypto';
 import type { AIError, ChatMessage, ContentPart, ToolCall, ToolSchema, Usage } from '@jxburros/ai-nugget';
 import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
-import { Board, BoardError, SYSTEM_ID, USER_ID, type Notification, type PostView } from '../board.js';
-import type { Capabilities, CapabilityView } from '../capabilities.js';
+import { lockAgent, markMoved, LEVEL_WORDS, type ShownProfile } from '../agents.js';
+import { Board, BoardError, formatFileRef, parseFileRef, SYSTEM_ID, USER_ID, type Notification, type PostView } from '../board.js';
+import { describeCapabilities, type Capabilities, type CapabilityView } from '../capabilities.js';
 import { clockText } from '../clock.js';
-import type { ToldFacts } from '../facts.js';
+import { describeFacts, type ToldFacts } from '../facts.js';
 import type { CodeRunner } from '../code.js';
 import type { Db } from '../db.js';
 import { parseJson } from '../db.js';
@@ -22,21 +23,23 @@ import type { Conversation } from './cards.js';
 import { recap } from './recap.js';
 import { mergeLimits, RULES, type Limits } from './limits.js';
 import { MAX_BOARD_CHARS, newest, Reader } from './reading.js';
-import { briefing, hasBoardNews, midTurnUpdate, NO_BOARD_NEWS, systemPrompt, type BoardNews, type OpeningView, type ReviewRequest } from './prompt.js';
+import { briefing, formatPost, hasBoardNews, midTurnUpdate, NO_BOARD_NEWS, ownProfileLines, systemPrompt, type BoardNews, type OpeningView, type ReviewRequest } from './prompt.js';
+import { narrowAllows, narrowWords, NO_PROFILES, NO_TAKEOVER, passesWork, readNarrow, type Narrow, type ProfileView, type TakeoverChoice, type TakeoverSetup, type Task } from './team.js';
 import { HOLD_MINUTES, MAX_HOLD_MINUTES, MIN_HOLD_MINUTES, outsideArguments, toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
-import type { Allowance, Spending } from '../free.js';
+import { keptOf, type Allowance, type Spending } from '../free.js';
 import { FolderEvents } from '../folder-events.js';
 import { Space } from '../space.js';
 import { MAX_OPEN_REQUESTS, PAGE_CHARS, permissionFor, requestText, WEB_CHOICES, webAddress, WebElsewhere, WebError, webRequests, type WebAccess, type WebPage, type WebReader } from '../web.js';
 import { seenBy } from '../seen.js';
 import { extrasLines, MAX_HANDOFF_BYTES, NO_EXTRAS, readExtras, readHandoff, readShown, shownThing, type HandoffExtras } from '../handoff.js';
-import { FOR_REVIEWING, Leadership, listed, ruleText } from '../leadership.js';
+import { FOR_REVIEWING, Leadership, listed, ruleText, type Reserved } from '../leadership.js';
 import { outsidePath, type Kit, type OutsideTools } from '../outside-tools.js';
 import { ToolCopy } from '../tool-copy.js';
 import { ToolError, ToolProcess, type ToolResult } from '../tool-process.js';
 import { formatPrivate, privateMessagesOf, sendPrivately, type PrivateMessage } from '../private-messages.js';
+import { DecisionError, NO_DECISIONS, noteFollowed, recordDecision, usesDecisions, type Answer, type Decider, type DecisionRef, type DecisionSetup, type Question, type ThresholdUse, type Use } from '../decisions.js';
 
 export type { Limits };
 
@@ -60,6 +63,18 @@ export interface AgentSeed {
   facts: ToldFacts;
   /** Set when a team is brought back: how far the agent had got, and why it cannot take part this time, if so. */
   earlier?: { turns: number; calls: number; absent: string | null };
+  /** What the user has said about it, as far as a run may show it, as it was when the run started. */
+  profile?: ShownProfile;
+  /** False for an agent that never goes on with another model. */
+  mayMove?: boolean;
+  /** It was picked to stand by: it takes no part until somebody activates it. */
+  standby?: boolean;
+  /** For a standby agent on a team that is brought back: who had activated it, and for what. */
+  activated?: { by: string; task: Task | null } | null;
+  /** 'voter': a decision model as a teammate. It answers what posts ask and writes nothing. */
+  kind?: 'voter' | null;
+  /** The decision model that picks this agent's steps, for one that is led by one. */
+  lead?: { connectionId: string; connectionName: string; model: string } | null;
 }
 
 /** How a run stood when its team was brought back. */
@@ -113,6 +128,8 @@ interface Turn {
   finished: { action: string; note?: string } | null;
   /** What a turn that ended with "wait" asked to sleep through. */
   holdFor: AgentRt['hold'];
+  /** For an agent led by a decision model: the tool its next response has to use. Null when it chooses itself. */
+  step: string | null;
 }
 
 /** Whether an agent's provider lets it work: `posted` when the board already says it cannot. */
@@ -181,6 +198,10 @@ interface AgentRt extends AgentSeed {
   /** What it has read of the board and wants to be given. */
   reader: Reader;
   call: CallRt | null;
+  /** The decision model that picks its steps, if it is led by one. */
+  lead: { connectionId: string; connectionName: string; model: string } | null;
+  /** The turn at which it was last checked for going in circles. */
+  circlesAt: number;
   /** Shown to the agent, but not yet part of a message. */
   arriving: ContextItem[];
   context: HeldItem[];
@@ -201,6 +222,23 @@ interface AgentRt extends AgentSeed {
   sessions: Map<string, Session>;
   /** Problems with a handoff's pages it has been told about once. If it proposes the same again, it means to. */
   toldOf: Set<string>;
+  profile: ShownProfile;
+  mayMove: boolean;
+  /** It was picked to stand by. Once activated it is on the team, with a few differences. */
+  standby: boolean;
+  activatedBy: string | null;
+  task: Task | null;
+  voter: boolean;
+  /** Active run time at which it was first found unable to go on because its provider is away. Null while that is not so. */
+  awaySince: number | null;
+  /** What it is told when it can go on again, if its work went to somebody else meanwhile. */
+  backNote: string | null;
+  /** It has been told that few calls are left to it. */
+  warned: boolean;
+  /** One last turn on what was kept back of its free usage, to pass its work on: not had, under way, or over. */
+  farewell: 'no' | 'going' | 'done';
+  /** Its first call in this run has been made, which is what locks an agent. */
+  locked: boolean;
 }
 
 /** One of the user's programs at work for one agent, with its own copy of the folder. */
@@ -224,6 +262,10 @@ interface Review {
   reopened: Set<string>;
   /** Files are blocked from being read, so for now only the leaders who decide about that review. Everyone else follows if they approve. */
   leaderFirst: boolean;
+  /** Who could review it when it was proposed. An activated agent that is given approval later reviews from the next one on. */
+  eligible: Set<string>;
+  /** What a decision model made of it, part by part, if reviewers are shown that. */
+  opinion: string[];
 }
 
 /**
@@ -296,6 +338,22 @@ const OUTSIDE_CHARS = 40_000;
 const WEB_KEEP_MS = 10 * 60_000;
 const WEB_KEEP_PAGES = 20;
 
+/** Calls an agent gets on what was kept back of its free usage, to pass its work on. */
+const FAREWELL_STEPS = 2;
+/** With this many calls left to it or fewer, an agent is told that the end is near. */
+const WARN_CALLS = 3;
+/** Longest part of a post or a task that is repeated in a package of work. */
+const PACKAGE_QUOTE_CHARS = 1500;
+
+/** How many of an agent's latest turns are compared to see whether it is going in circles. */
+const CIRCLE_TURNS = 3;
+/** Most of the files' text that goes along when a handoff is scored. What does not fit is named without what it says. */
+const OPINION_FILE_CHARS = 60_000;
+const OPINION_LEVELS = ['not at all', 'partly', 'mostly', 'fully'] as const;
+/** Most pairs of sections one ask_decision compares, and most it gives back. */
+const MAX_SECTION_PAIRS = 2000;
+const MOST_PAIRS = 20;
+
 /** What providers call each kind when they refuse one. */
 const REFUSAL_WORDS: Record<MediaKind, RegExp> = { image: /image|picture|vision/i, file: /\bpdf|document|\bfiles?\b|input_file/i, audio: /audio|sound/i, video: /video/i };
 
@@ -356,7 +414,14 @@ export class RunController {
   outcome: Outcome | null = null;
   reason: string | null = null;
 
+  /** Everyone on the team: the agents the run started with, and standby agents once they are activated. */
   private agents: AgentRt[];
+  /** Standby agents nobody has activated. They make no calls, get no posts and count for nothing. */
+  private bench: AgentRt[];
+  /** Names of those on the team, shared with whatever addresses agents by name. */
+  private names: string[];
+  private profiles: ProfileView;
+  private takeover: TakeoverSetup;
   private outside: OutsideTools | null;
   /** Fixed for the run: providers cache the tool list along with the conversation. */
   private tools: ToolSchema[];
@@ -393,6 +458,20 @@ export class RunController {
   private webPages = new Map<string, { page: WebPage; at: number }>();
   /** Turns under way. After the run has ended they still take a moment to notice. */
   private running = new Set<Promise<void>>();
+  /** Whether the answers of a teammate that only answers count as votes. */
+  private voterVotes = false;
+  /** Set while the runner posts news about who can work. That is no reason to wake an agent that cannot work itself. */
+  private quiet = false;
+  /** Connections on which an agent of this run was found unable to go on, and no call has got through since. */
+  private suspect = new Set<string>();
+  /** What decision models are used for, and what asks them. Without a decider none is ever asked. */
+  private decisions: DecisionSetup = NO_DECISIONS;
+  private decider: Decider | null = null;
+  /** Requests made to decision models. They have a limit of their own. */
+  private decisionCalls = 0;
+  /** Questions that are with a decision model now. What they answer may still wake somebody. */
+  private deciding = new Set<Promise<unknown>>();
+  private decisionsOut = false;
 
   constructor(
     private db: Db,
@@ -418,21 +497,44 @@ export class RunController {
     sharedSpace = false,
     /** Null when the run does not let agents run code. */
     private code: CodeRunner | null = null,
-    options: { privateMessages?: boolean; leaders?: boolean; alerts?: boolean; web?: { access: WebAccess; reader: WebReader } | null; spending?: Spending; fallback?: Fallback | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> } } = {},
+    options: {
+      privateMessages?: boolean; leaders?: boolean; alerts?: boolean; web?: { access: WebAccess; reader: WebReader } | null; spending?: Spending; fallback?: Fallback | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> };
+      /** Which parts of profiles agents are shown. */
+      profiles?: ProfileView;
+      /** What only leadership can do. */
+      reserved?: Reserved;
+      /** What becomes of the work of an agent that cannot go on. */
+      takeover?: TakeoverSetup;
+      /** What decision models are used for, with what puts questions to them. */
+      decisions?: { setup: DecisionSetup; decider: Decider };
+    } = {},
   ) {
     // Neither means anything to an agent on its own.
     const privately = options.privateMessages === true && seeds.length > 1;
     const leaders = options.leaders === true && seeds.length > 1;
     const languages = code && Object.fromEntries(code.languages().map((language) => [language, code.libraryNames(language)]));
-    this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace, code: languages, privately, leaders, web: options.web?.access ?? null, alerts: options.alerts === true });
+    this.profiles = options.profiles ?? NO_PROFILES;
+    this.takeover = options.takeover ?? NO_TAKEOVER;
+    const team = seeds.filter((seed) => !seed.standby || seed.activated);
+    // Whether there is something to look up about a teammate.
+    const lookUp = seeds.length > 1 && (this.profiles.mates.description || this.profiles.mates.skills || capabilityView === 'all');
+    this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace, code: languages, privately, leaders, web: options.web?.access ?? null, alerts: options.alerts === true,
+      standby: seeds.some((seed) => seed.standby), profiles: lookUp, passing: passesWork(this.takeover), decisions: !!options.decisions?.setup.ask && !!options.decisions.setup.model });
+    if (options.decisions) {
+      this.decisions = options.decisions.setup;
+      this.decider = options.decisions.decider;
+      this.voterVotes = this.decisions.voter !== 'posts';
+      this.decisionCalls = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM requests WHERE run_id = ? AND purpose = 'decision'", id)!.n;
+    }
     this.alerts = options.alerts === true;
     this.spending = options.spending ?? 'as_set';
     this.fallback = options.fallback ?? null;
     this.web = options.web ?? null;
     this.outside = options.outside?.tools ?? null;
     this.workspace = new Workspace(db, id, folder);
-    this.board = new Board(db, hub, id, seeds.map((seed) => ({ id: seed.id, name: seed.name })));
-    this.agents = seeds.map((seed) => {
+    this.board = new Board(db, hub, id, team.map((seed) => ({ id: seed.id, name: seed.name })));
+    this.names = team.map((seed) => seed.name);
+    const make = (seed: AgentSeed): AgentRt => {
       const row = this.providers.row(seed.connectionId);
       const kits = (options.outside?.kits ?? []).filter(({ agents }) => agents === null || agents.includes(seed.id)).map(({ kit }) => kit);
       return {
@@ -446,7 +548,8 @@ export class RunController {
         turnStarts: [],
         state: seed.earlier?.absent ? 'blocked' : 'ready',
         detail: seed.earlier?.absent ?? null,
-        wantsTurn: !seed.earlier,
+        // Neither a standby agent nor one that only answers takes a turn by itself.
+        wantsTurn: !seed.earlier && !seed.standby && seed.kind !== 'voter',
         inTurn: false,
         turn: null,
         turns: seed.earlier?.turns ?? 0,
@@ -472,7 +575,7 @@ export class RunController {
         files: new FileAwareness(this.workspace, seed.id),
         begun: !!seed.earlier,
         boardRoom: null,
-        reader: new Reader(db, this.board, seed, seeds.map((other) => other.name)),
+        reader: new Reader(db, this.board, seed, this.names),
         call: null,
         arriving: [],
         context: [],
@@ -482,15 +585,33 @@ export class RunController {
         idledOn: null,
         idleWake: false,
         toldOf: new Set(),
+        profile: seed.profile ?? { description: '', skills: [] },
+        mayMove: seed.mayMove !== false,
+        standby: seed.standby === true,
+        activatedBy: seed.activated?.by ?? null,
+        task: seed.activated?.task ?? null,
+        voter: seed.kind === 'voter',
+        lead: seed.lead ?? null,
+        circlesAt: 0,
+        awaySince: null,
+        backNote: null,
+        warned: false,
+        farewell: 'no',
+        locked: false,
       };
-    });
-    for (const agent of this.agents) agent.files.onKnow = (path, revision) => agent.arriving.push({ kind: 'file', ref: path, revision, level: 'full', how: 'opened' });
+    };
+    this.agents = team.map(make);
+    this.bench = seeds.filter((seed) => seed.standby && !seed.activated).map(make);
+    for (const agent of [...this.agents, ...this.bench]) {
+      agent.files.onKnow = (path, revision) => agent.arriving.push({ kind: 'file', ref: path, revision, level: 'full', how: 'opened' });
+      agent.files.mayRead = (path) => this.mayRead(agent, path);
+    }
     this.board.revisionOf = (file) => {
       try { return this.workspace.read(file).revision; } catch { return null; }
     };
     if (sharedSpace) {
       const named = (name: string) => this.agents.find((agent) => agent.name === name)!;
-      this.space = new Space(db, hub, id, this.agents.map((agent) => agent.name), {
+      this.space = new Space(db, hub, id, this.names, {
         log: (name, summary) => this.log(name === null ? null : named(name), 'space', `${name === null ? summary.charAt(0).toUpperCase() + summary.slice(1) : `${name} ${summary}`}.`),
         tell: (name, text, wakes) => {
           const agent = named(name);
@@ -499,7 +620,7 @@ export class RunController {
           if (!agent.inTurn && agent.blocked?.kind !== 'absent') agent.wantsTurn = true;
           this.schedulePump();
         },
-        present: () => this.agents.filter((agent) => !agent.blocked).map((agent) => agent.name),
+        present: () => this.agents.filter((agent) => !agent.blocked && !agent.voter).map((agent) => agent.name),
         postExists: (post) => this.board.has(post),
         watchFiles: (on) => { this.folderEvents = on ? this.folderEvents ?? new FolderEvents(this.workspace) : null; },
       });
@@ -507,16 +628,21 @@ export class RunController {
     }
     if (leaders) {
       const id = (name: string) => this.agents.find((agent) => agent.name === name)!.id;
-      this.leadership = new Leadership(db, hub, this.id, this.agents.map((agent) => agent.name), {
-        tools: [...new Set(this.agents.flatMap((agent) => agent.tools.map((tool) => tool.name)))],
-        present: () => this.agents.filter((agent) => !agent.blocked).map((agent) => agent.name),
+      this.leadership = new Leadership(db, hub, this.id, this.names, {
+        tools: [...new Set([...this.agents, ...this.bench].flatMap((agent) => agent.tools.map((tool) => tool.name)))],
+        present: () => this.agents.filter((agent) => !agent.blocked && this.votes(agent)).map((agent) => agent.name),
+        standby: () => this.bench.map((agent) => agent.name),
+        activated: (name) => this.agents.some((agent) => agent.name === name && agent.standby),
+        unreadable: (name) => { const agent = this.agents.find((one) => one.name === name); return agent ? this.workspace.changedFiles().filter((file) => !file.deleted && !this.mayRead(agent, file.path)).map((file) => file.path) : []; },
+        reserved: options.reserved,
+        voteOpened: (question) => this.voteOpened(question),
+        mute: () => this.agents.filter((agent) => agent.voter).map((agent) => agent.name),
         announce: (text, wake) => {
           this.log(null, 'leader', text);
           this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: text }, 'system', { to: this.agents.filter((agent) => wake.includes(agent.name)).map((agent) => agent.id) });
         },
         leaderGone: (name) => this.leaderGone(id(name)),
       });
-      for (const agent of this.agents) agent.files.mayRead = (path) => this.leadership!.canRead(agent.name, path);
     }
     this.applyLimits();
     if (earlier) {
@@ -532,14 +658,20 @@ export class RunController {
         this.recaps.set(agent, posts);
       }
     }
-    if (postingOrder !== null && this.agents.length > 1) {
-      const order = postingOrder === 'random' ? shuffled(this.agents) : postingOrder.map((id) => this.agents.find((agent) => agent.id === id)!);
+    // Whoever only answers has no first post to make.
+    const speakers = this.agents.filter((agent) => !agent.voter);
+    if (postingOrder !== null && speakers.length > 1) {
+      const order = postingOrder === 'random' ? shuffled(speakers) : postingOrder.map((id) => speakers.find((agent) => agent.id === id)!).filter(Boolean);
       this.opening = { order, queue: order.slice(1), speaker: order[0]!, secondChance: false, reminder: '', posted: new Set(), held: new Map(), since: 0 };
       this.hadOpening = true;
     }
-    this.board.setNotifier((agentId) => {
+    this.board.setNotifier((agentId, reason) => {
       if (this.status === 'ended') return;
       const agent = this.agents.find((candidate) => candidate.id === agentId);
+      // An activated agent wakes only for what is addressed to it; one that only answers never takes a turn.
+      if (agent?.voter || (agent?.standby && reason === 'broadcast')) return;
+      // Waiting is not being gone: an agent that has nothing to do keeps waiting when its provider is away, and reads this at its next turn.
+      if (this.quiet && agent && !agent.inTurn && !agent.wantsTurn && this.unable(agent)) return;
       // An agent that is mid-turn keeps the message in its inbox; it is shown after its next tool calls.
       if (agent && !agent.inTurn && agent.blocked?.kind !== 'absent' && !this.held(agent)) agent.wantsTurn = true;
       this.schedulePump();
@@ -554,7 +686,7 @@ export class RunController {
     for (const id of this.connectionIds()) this.gate.retry(id);
     this.ticker = setInterval(() => this.tick(), 1000);
     this.ticker.unref?.();
-    this.log(null, 'run', `${this.earlier ? 'Jeffrey brought the team back' : 'Run started with'}${this.earlier ? ':' : ''} ${this.agents.map((agent) => agent.name).join(', ')}.`);
+    this.log(null, 'run', `${this.earlier ? 'Jeffrey brought the team back' : 'Run started with'}${this.earlier ? ':' : ''} ${this.agents.map((agent) => agent.name).join(', ')}.${this.bench.length ? ` On standby: ${this.namesOf(this.bench)}.` : ''}`);
     if (this.opening) {
       for (const agent of this.opening.queue) this.setState(agent, 'ready', 'Waiting for its place in the opening order.');
       this.log(null, 'run', `Order of first posts: ${this.namesOf(this.opening.order)}.`);
@@ -592,6 +724,7 @@ export class RunController {
       return;
     }
     if (this.ticks % 2 === 0) this.tellOfFiles(true);
+    this.checkAway();
     this.postHolds();
     const released = this.releaseHolds(false);
     if (this.deliverDigests(false) || released || this.opening) this.schedulePump();
@@ -624,7 +757,8 @@ export class RunController {
     if (this.opening) return false;
     const due: string[] = [];
     for (const agent of this.agents) {
-      if (agent.inTurn || agent.wantsTurn || agent.blocked || (!now && this.held(agent))) continue;
+      // An activated agent gets posts that name nobody at its next turn for another reason, so that it costs nothing once its task is done.
+      if (agent.inTurn || agent.wantsTurn || agent.blocked || agent.voter || agent.standby || (!now && this.held(agent)) || this.suspect.has(agent.connectionId)) continue;
       const oldest = this.board.oldestUnaddressed(agent.id);
       if (oldest === null) continue;
       if (!now && Date.now() - oldest < this.limits.digestSeconds * 1000) continue;
@@ -643,7 +777,8 @@ export class RunController {
 
   /** Give a turn to agents whose wait is over, or to all that wait (`now`) when nobody is left who could end it. */
   private releaseHolds(now: boolean): boolean {
-    const due = this.agents.filter((agent) => agent.hold && !agent.inTurn && !agent.wantsTurn && !agent.blocked
+    // An agent that waits for answers keeps waiting while its provider is away: there is nothing it could do with being woken.
+    const due = this.agents.filter((agent) => agent.hold && !agent.inTurn && !agent.wantsTurn && !agent.blocked && !this.suspect.has(agent.connectionId)
       && (!this.held(agent) || (now && (agent.idledOn !== agent.hold.postId || this.hasMail(agent)))));
     for (const agent of due) {
       const missing = this.board.waitingOn(agent.hold!.postId, agent.id) ?? [];
@@ -709,7 +844,7 @@ export class RunController {
     if (this.pauseReason === 'question' && !answered) {
       for (const post of this.openQuestions()) {
         this.waived.add(post.id);
-        this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `Jeffrey resumed the run without answering #${post.id}. Decide it yourselves.` }, 'system', { to: [post.authorId] });
+        this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `Jeffrey resumed the run without answering #${post.id}. No answer to it is coming.` }, 'system', { to: [post.authorId] });
       }
     }
     // Resuming is also "try again": forget transient provider failures and let blocked agents re-check.
@@ -802,6 +937,7 @@ export class RunController {
     try {
       const post = this.board.post({ id: USER_ID, name: 'Jeffrey' }, input);
       this.log(null, 'post', `Jeffrey posted #${post.id}.`, { post: post.uid });
+      this.askVoters(post);
       if (this.status === 'paused' && this.pauseReason === 'question') this.resume(true);
       return post;
     } catch (error) {
@@ -878,6 +1014,7 @@ export class RunController {
       this.revive();
     }
     if (this.agents.some((agent) => agent.connectionId === connectionId && agent.blocked?.kind === 'free')) this.freeAgain();
+    if (this.status === 'running') this.wakeReaders();
     this.schedulePump();
   }
 
@@ -903,7 +1040,7 @@ export class RunController {
    */
   private fallBack(agent: AgentRt): boolean {
     const to = this.fallback;
-    if (!to || (agent.connectionId === to.connectionId && agent.model === to.model) || this.inflightFor(agent)) return false;
+    if (!to || !agent.mayMove || agent.voter || (agent.connectionId === to.connectionId && agent.model === to.model) || this.inflightFor(agent)) return false;
     const row = this.providers.row(to.connectionId);
     if (!row || !this.providers.models(row.id).some((model) => model.model === to.model && model.enabled) || 'blocked' in this.ledger.free.next(row.id, to.model, this.spending, agent.lastInput)) return false;
     const before = `${agent.model} on ${agent.connectionName}`;
@@ -922,6 +1059,8 @@ export class RunController {
     agent.blocked = null;
     this.forgetSigned(agent, true);
     this.db.run('UPDATE run_agents SET moved_to = ? WHERE run_id = ? AND agent_id = ?', JSON.stringify({ connection: row.name, model: to.model }), this.id, agent.id);
+    // A mark of its own in the agent's timeline: for the rest of this run it is no longer one model.
+    markMoved(this.db, agent.id, this.id, before, `${to.model} on ${row.name}`);
     this.log(agent, 'provider', `${agent.name}'s free usage of ${before} is used up, so it goes on with ${to.model} on ${row.name}.`);
     this.hub.emit(`run:${this.id}`);
     return true;
@@ -930,7 +1069,7 @@ export class RunController {
   // ---- providers coming and going ----------------------------------------
 
   private connectionIds(): Set<string> {
-    return new Set([...this.agents.map((agent) => agent.connectionId), ...(this.fallback && this.providers.row(this.fallback.connectionId) ? [this.fallback.connectionId] : [])]);
+    return new Set([...this.agents, ...this.bench].map((agent) => agent.connectionId).concat(this.fallback && this.providers.row(this.fallback.connectionId) ? [this.fallback.connectionId] : []));
   }
 
   /** Something changed for a connection, in this run or another one. */
@@ -942,6 +1081,7 @@ export class RunController {
       agent.wantsTurn = true;
       this.setState(agent, 'ready', null);
     }
+    this.wakeReaders();
     this.revive();
     this.schedulePump();
   }
@@ -1044,7 +1184,7 @@ export class RunController {
     }
     const cap = this.ledger.capState(agent.connectionId);
     if (cap.noMore) return { kind: 'cap', detail: `${row.name} is at its soft cap (${cap.tally.toFixed(4)} of ${cap.capNoMore.toFixed(2)} ${row.currency}).` };
-    const verdict = this.ledger.free.next(agent.connectionId, agent.model, this.spending, agent.lastInput);
+    const verdict = this.ledger.free.next(agent.connectionId, agent.model, this.spending, agent.lastInput, agent.farewell === 'going');
     if ('blocked' in verdict) return { kind: 'free', detail: verdict.blocked };
     const down = this.gate.down(agent.connectionId, agent);
     return down ? { kind: 'unavailable', detail: down } : null;
@@ -1163,6 +1303,10 @@ export class RunController {
     const mentioned = this.agents.filter((other) => other !== agent && post.mentions.includes(other.name));
     const unavailable = mentioned.filter((other) => other.blocked || this.blockFor(other)).map((other) => other.name);
     const slow = mentioned.filter((other) => !unavailable.includes(other.name) && this.gate.throttle(other.connectionId)).map((other) => other.name);
+    this.askVoters(post);
+    if (!this.opening && !post.mentions.length && !post.repliesTo.length) this.route(agent, post);
+    const mute = mentioned.filter((other) => other.voter && !post.ask?.of.includes(other.name)).map((other) => other.name);
+    if (mute.length) return { ok: true, post_id: post.id, thread_id: post.threadId, notified: post.mentions.filter((name) => !mute.includes(name)), ...this.openingPosted(agent, told), answers_only_what_a_post_asks: mute };
     return { ok: true, post_id: post.id, thread_id: post.threadId, ...(post.threads.length > 1 ? { also_in_threads: post.threads.slice(1) } : {}), ...(post.unseen.length ? { posted_while_you_were_writing: post.unseen } : {}), notified: post.mentions, ...this.openingPosted(agent, told), ...(unavailable.length ? { cannot_answer_now: unavailable } : {}), ...(slow.length ? { slow_to_answer: slow } : {}) };
   }
 
@@ -1199,7 +1343,8 @@ export class RunController {
 
   private openingView(agent: AgentRt): OpeningView {
     const opening = this.opening;
-    if (!opening) return { stage: this.hadOpening ? 'over' : 'together' };
+    // An agent that was activated starts when the others are long at work.
+    if (!opening) return { stage: this.hadOpening || agent.standby ? 'over' : 'together' };
     return {
       stage: 'round',
       seconds: Math.round(opening.secondChance ? this.limits.secondChanceSeconds : this.limits.openingSeconds),
@@ -1234,7 +1379,7 @@ export class RunController {
 
   /** Something addressed to the agent that it has not been shown: a message on the board, or one it asked the shared workspace for. */
   private hasMail(agent: AgentRt): boolean {
-    return this.board.hasUnread(agent.id) || agent.spaceMessages.some((message) => message.wakes) || agent.privately.length > 0;
+    return this.board.hasUnread(agent.id, agent.standby) || agent.spaceMessages.some((message) => message.wakes) || agent.privately.length > 0;
   }
 
   private takePrivate(agent: AgentRt): string[] {
@@ -1259,7 +1404,12 @@ export class RunController {
     if (this.fallback) for (const agent of this.agents) if (agent.wantsTurn || agent.inTurn) if (this.blockFor(agent)?.kind === 'free') this.fallBack(agent);
     // Fenced and blocked waiters leave the queue even while paused, so in-flight work can settle.
     for (const waiter of [...this.waiters]) {
-      const block = waiter.turn.fenced ? null : this.blockFor(waiter.agent);
+      let block = waiter.turn.fenced ? null : this.blockFor(waiter.agent);
+      // What was kept back of its free usage is room for a last turn, to pass its work on.
+      if (block && this.lastTurn(waiter.agent, block)) {
+        waiter.turn.steps = Math.max(waiter.turn.steps, this.limits.turnSteps - FAREWELL_STEPS);
+        block = this.blockFor(waiter.agent);
+      }
       if (!waiter.turn.fenced && !block) continue;
       this.waiters.splice(this.waiters.indexOf(waiter), 1);
       waiter.reject(waiter.turn.fenced ? new Halt('fenced') : new Halt('blocked', block!));
@@ -1270,6 +1420,7 @@ export class RunController {
       return;
     }
 
+    this.checkAway();
     this.postHolds();
     this.advanceOpening();
     const queue = [...this.waiters].sort((a, b) => this.priority(a.agent) - this.priority(b.agent) || a.seq - b.seq);
@@ -1300,12 +1451,13 @@ export class RunController {
     this.gate.want(this, new Set(this.waiters.map((waiter) => waiter.agent.connectionId)));
 
     const ready = this.agents
-      .filter((agent) => agent.wantsTurn && !agent.inTurn)
+      .filter((agent) => agent.wantsTurn && !agent.inTurn && !agent.voter)
       // In the opening round only the agent whose place it is takes a turn.
       .filter((agent) => !this.opening || agent === this.opening.speaker)
       .sort((a, b) => this.priority(a) - this.priority(b) || a.lastTurnEndedAt - b.lastTurnEndedAt || a.position - b.position);
     for (const agent of ready) {
-      const block = this.tryAgain(agent) ? null : this.blockFor(agent);
+      let block = this.tryAgain(agent) ? null : this.blockFor(agent);
+      if (block && this.lastTurn(agent, block)) block = this.blockFor(agent);
       if (block) {
         if (!agent.announcedDown && agent.turns > 0) agent.note ??= 'Your provider could not be used for a while, and your teammates were told that you could not continue. Check the board and the files before continuing.';
         agent.blocked = block;
@@ -1326,7 +1478,7 @@ export class RunController {
 
     // An agent found blocked just now may have been the one the round was waiting for.
     if (this.advanceOpening()) this.schedulePump();
-    if (this.pumpQueued || this.agents.some((agent) => agent.inTurn) || this.waiters.length > 0 || this.inflight.size > 0) {
+    if (this.pumpQueued || this.agents.some((agent) => agent.inTurn) || this.waiters.length > 0 || this.inflight.size > 0 || this.deciding.size > 0) {
       this.persistRun();
       return;
     }
@@ -1348,12 +1500,14 @@ export class RunController {
     }
     // Posts nobody has read are pending messages: hand them over rather than going idle. So is what an agent slept through.
     const released = this.releaseHolds(true);
-    if (this.deliverDigests(true) || released) {
+    if (this.deliverDigests(true) || released || this.wakeReaders()) {
       this.schedulePump();
       return;
     }
-    const stuck = this.agents.filter((agent) => agent.wantsTurn);
+    const stuck = this.agents.filter((agent) => agent.wantsTurn && !agent.voter);
     if (stuck.length > 0) {
+      // Somebody's work is about to go to an agent that may be able to do it, so the clock has to keep running until then.
+      if (stuck.some((agent) => agent.awaySince !== null)) return;
       this.pause('blocked');
       return;
     }
@@ -1404,24 +1558,55 @@ export class RunController {
     if (agent.detail !== detail) this.setState(agent, 'working', detail);
   }
 
-  /** Tell the team, once, that an agent has dropped out, so nobody waits for it. */
+  /** Tell the team, once, that an agent has dropped out, so nobody waits for it. Its work is passed on if the run does that. */
   private announceDown(agent: AgentRt, block: { kind: BlockKind; detail: string }): void {
     if (agent.announcedDown || this.status === 'ended') return;
     agent.announcedDown = true;
     this.board.left(agent.id);
     // A cap can be raised or a provider can recover while the review is open; these two do not fix themselves.
     if ((block.kind === 'agent' || block.kind === 'context') && this.review?.pending.has(agent.id)) this.recordVerdict(agent, agent.id, 'abstain', 'Could not continue.');
-    const others = this.agents.filter((other) => other !== agent && !other.blocked);
+    const others = this.agents.filter((other) => other !== agent && !other.blocked && !other.voter);
     this.space?.someoneLeft();
     this.leadership?.someoneLeft();
-    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, {
-      body: `**${agent.name} cannot continue** and will not answer for now. ${agent.name}'s finished work is still in the folder. If someone needs what ${agent.name} was doing, agree on the board who takes it over.${block.kind === 'agent' || block.kind === 'context' ? '' : ` You will be told here if ${agent.name} comes back.`}\n\nReason: ${block.detail}`,
-    }, 'system', { to: others.map((other) => other.id) });
+    const passes = this.choiceFor(agent).mode !== 'wait' && block.kind !== 'absent';
+    // A provider that does not answer is still being tried, so its agent is only away once that has lasted.
+    const later = passes && block.kind === 'unavailable' && this.takeover.awayMinutes > 0;
+    if (later) agent.awaySince ??= this.activeMs();
+    if (block.kind === 'unavailable') this.suspect.add(agent.connectionId);
+    const minutes = this.takeover.awayMinutes;
+    this.notice(others, {
+      body: `**${agent.name} cannot continue** and will not answer for now. ${agent.name}'s finished work is still in the folder.${passes ? (later ? ` If ${agent.name} is still away after ${minutes} minute${minutes === 1 ? '' : 's'} of the run, its work is passed on.` : '') : ` What ${agent.name} was doing waits for ${agent.name}: this run passes no work on.`}${block.kind === 'agent' || block.kind === 'context' ? '' : ` You will be told here if ${agent.name} comes back.`}\n\nReason: ${block.detail}`,
+    });
+    if (passes && !later) this.startTakeover(agent, block.detail);
+  }
+
+  /** News from the runner about who can work, for these agents. It wakes those who can act on it; the rest read it at their next turn. */
+  private notice(to: AgentRt[], input: { body: string }): PostView {
+    this.quiet = true;
+    try { return this.board.post({ id: SYSTEM_ID, name: 'Runner' }, input, 'system', { to: to.map((agent) => agent.id) }); } finally { this.quiet = false; }
+  }
+
+  /**
+   * Whether this agent could not make a call now, as far as the run knows: a
+   * cap or its free usage is used up, or its provider is away or was when one
+   * of the team last tried it. An agent that is only waiting is left to wait
+   * then: being woken would do nothing but mark it as unable to go on.
+   */
+  private unable(agent: AgentRt): boolean {
+    return !!this.blockFor(agent) || this.suspect.has(agent.connectionId);
+  }
+
+  /** Agents that were left waiting with something unread because they could not work, and now can. */
+  private wakeReaders(): boolean {
+    const readers = this.agents.filter((agent) => !agent.inTurn && !agent.wantsTurn && !agent.blocked && !agent.voter && this.hasMail(agent) && !this.held(agent) && !this.unable(agent));
+    for (const agent of readers) agent.wantsTurn = true;
+    return readers.length > 0;
   }
 
   /** One line per teammate, for a briefing. */
   private teamStatus(viewer: AgentRt): string[] {
     return this.agents.filter((agent) => agent !== viewer).map((agent) => {
+      if (agent.voter) return `${agent.name}: answers posts that ask it to acknowledge, say yes or no or pick a choice, and cannot write`;
       if (agent.blocked) return `${agent.name}: cannot continue (${agent.blocked.detail.slice(0, 160)})`;
       const trouble = { ok: '', posted: '', held: ', but its provider is turning requests away for now', retrying: ', but its provider failed and is being tried again', down: '' }[this.reach(agent)];
       if (agent.turn && agent.announcedDown) return `${agent.name}: could not continue; its provider is being tried again now`;
@@ -1436,15 +1621,20 @@ export class RunController {
   }
 
   /** What the agent was told, said and did, for the export. */
-  private record(agent: AgentRt, kind: 'system' | 'briefing' | 'update' | 'reply' | 'results' | 'notice', content: unknown): void {
+  private record(agent: AgentRt, kind: 'system' | 'tools' | 'briefing' | 'update' | 'reply' | 'results' | 'notice', content: unknown): void {
     this.db.run('INSERT INTO transcript (run_id, agent_id, turn, kind, content, ts) VALUES (?, ?, ?, ?, ?, ?)', this.id, agent.id, agent.turns, kind, JSON.stringify(content), Date.now());
   }
 
   /** The agent's standing instructions, built once: they must not vary between its requests. */
   private systemFor(agent: AgentRt): string {
     if (agent.system === null) {
-      agent.system = systemPrompt(agent, { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: agent.tools, outside: agent.kits, capabilityView: this.capabilityView, teammates: this.agents.filter((other) => other !== agent) });
+      const run = { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: agent.tools, outside: agent.kits, capabilityView: this.capabilityView, teammates: this.agents.filter((other) => other !== agent), ownProfile: this.profiles.own };
+      agent.system = systemPrompt(agent, run);
       this.record(agent, 'system', agent.system);
+      // A tool that is there steers as well as a sentence does, so the record has them as they were given: names, descriptions and order.
+      this.record(agent, 'tools', agent.tools);
+      // What it reads about itself may change what it does, so its timeline says that it did.
+      if (ownProfileLines(agent, run).length) this.db.run('UPDATE run_agents SET saw_own = 1 WHERE run_id = ? AND agent_id = ?', this.id, agent.id);
     }
     return agent.system;
   }
@@ -1548,6 +1738,7 @@ export class RunController {
       extras: extrasLines(parseJson<HandoffExtras>(row.extras, NO_EXTRAS)),
       blocked: this.review.leaderFirst ? this.leadership!.readingRules().map(ruleText) : null,
       alsoDeciding: this.review.leaderFirst ? this.leadership!.readingLeaders.filter((name) => name !== agent.name && name !== row.proposer_name) : [],
+      opinion: this.review.opinion,
       files: agent.files.takeReviewView(),
     };
   }
@@ -1581,12 +1772,17 @@ export class RunController {
   // ---- turns -----------------------------------------------------------
 
   private startTurn(agent: AgentRt): void {
-    const turn: Turn = { startedAt: Date.now(), briefed: false, held: false, fenced: false, cutForCost: false, reviewing: null, approvalReturned: false, steps: 0, nudges: 0, finished: null, holdFor: null };
+    const turn: Turn = { startedAt: Date.now(), briefed: false, held: false, fenced: false, cutForCost: false, reviewing: null, approvalReturned: false, steps: 0, nudges: 0, finished: null, holdFor: null, step: null };
     agent.inTurn = true;
     agent.wantsTurn = false;
     agent.turn = turn;
     agent.blocked = null;
     agent.hardCompacted = false;
+    if (agent.backNote) {
+      agent.note = agent.note ? `${agent.note} ${agent.backNote}` : agent.backNote;
+      agent.backNote = null;
+    }
+    if (agent.farewell === 'going') turn.steps = Math.max(0, this.limits.turnSteps - FAREWELL_STEPS);
     this.setState(agent, 'working', null);
     const task = this.runTurn(agent, turn)
       .catch((error) => {
@@ -1603,6 +1799,7 @@ export class RunController {
         agent.inTurn = false;
         agent.turn = null;
         agent.retrying = false;
+        if (agent.farewell === 'going') agent.farewell = 'done';
         this.gate.unclaim(agent);
         agent.lastTurnEndedAt = Date.now();
         this.persistAgent(agent);
@@ -1664,6 +1861,7 @@ export class RunController {
       this.tell(agent, 'briefing', text);
     }
     agent.arriving.push(...reviewed);
+    this.warnOfEnd(agent);
     const notifications = this.takeInbox(agent);
     const notified = new Set(notifications.map((notification) => notification.post.id));
     let recent: PostView[] = [];
@@ -1709,6 +1907,7 @@ export class RunController {
 
   private async takeSteps(agent: AgentRt, turn: Turn): Promise<void> {
     while (turn.steps < this.limits.turnSteps && !turn.finished) {
+      if (agent.lead) await this.pickStep(agent, turn);
       const reply = await this.modelCall(agent, turn);
       turn.steps += 1;
       this.record(agent, 'reply', { text: reply.text, reasoning: reply.reasoning || undefined, calls: reply.calls.map((call) => ({ name: call.name, arguments: call.arguments ?? call.raw })), truncated: reply.truncated || undefined });
@@ -1804,6 +2003,7 @@ export class RunController {
       this.setState(agent, agent.wantsTurn ? 'ready' : 'waiting', finished.note ?? null);
     }
     this.log(agent, 'turn', `${agent.name} ended turn ${agent.turns}: ${finished.action}${finished.note ? ` (${finished.note})` : ''}.`);
+    this.checkCircles(agent);
   }
 
   // ---- model calls -----------------------------------------------------
@@ -1839,7 +2039,7 @@ export class RunController {
         const model = this.providers.models(agent.connectionId).find((candidate) => candidate.model === agent.model);
         agent.lastInput = estimateRequestTokens(messages, agent.toolMode === 'native' ? tools : null);
         // Asked again now that its size is known.
-        const verdict = this.ledger.free.next(agent.connectionId, agent.model, this.spending, agent.lastInput);
+        const verdict = this.ledger.free.next(agent.connectionId, agent.model, this.spending, agent.lastInput, agent.farewell === 'going');
         if ('blocked' in verdict) {
           outOfFree = verdict.blocked;
           throw new Halt('blocked', { kind: 'free', detail: outOfFree });
@@ -1857,6 +2057,10 @@ export class RunController {
           forecast: this.providers.responsesApi(row) ? { maxOutput: model?.max_output_tokens ?? null } : undefined,
         });
         this.openCall(agent, requestId);
+        if (!agent.locked) {
+          agent.locked = true;
+          lockAgent(this.db, agent.id);
+        }
         const controller = new AbortController();
         this.inflight.set(requestId, { controller, connectionId: agent.connectionId, turn });
         this.hub.emit(`run:${this.id}`);
@@ -1879,6 +2083,7 @@ export class RunController {
           model: agent.model,
           messages: this.providers.sendable(row, messages),
           tools: agent.toolMode === 'native' ? tools : undefined,
+          ...(turn.step && agent.toolMode === 'native' ? { toolChoice: { name: turn.step } } : {}),
           maxTokens: model?.max_output_tokens ?? undefined,
           providerOptions: { ...(agent.toolMode === 'native' ? this.providers.toolOptions(row, tools) : undefined), ...askReasoning },
           promptCache: { key: `${this.id}:${agent.id}` },
@@ -1945,6 +2150,9 @@ export class RunController {
       agent.retrying = false;
       if (!failure) {
         this.gate.succeeded(agent.connectionId, sentAt);
+        // Its provider answered before anybody took its work: nothing happened.
+        agent.awaySince = null;
+        if (this.suspect.delete(agent.connectionId)) this.wakeReaders();
         if (agent.announcedDown && this.stillRunning()) {
           agent.announcedDown = false;
           this.log(agent, 'provider', `${agent.name} is back: ${agent.connectionName} is answering again.`);
@@ -2026,6 +2234,7 @@ export class RunController {
       return { ok: false, error: 'Canceled: the run or this provider was stopped, so this action was not carried out.' };
     }
     if (turn.finished) return { ok: false, error: 'Ignored: finish_turn was already called in this response.' };
+    if (turn.step && call.name !== turn.step) return { ok: false, error: `Not done. This step is ${turn.step}.` };
     const kit = agent.kits.find((one) => one.names.has(call.name));
     const checked = kit ? outsideArguments(call) : checkArguments(call, agent.tools);
     if (!checked.ok) {
@@ -2037,7 +2246,7 @@ export class RunController {
     if (this.opening && (call.name === 'write_file' || call.name === 'edit_file' || call.name === 'delete_file' || call.name === 'move_file')) {
       return { ok: false, error: 'Nothing was changed. Files can be changed once the opening round is over; you will be told when it is. You can read files now.' };
     }
-    const restricted = this.restricted(agent, call.name, args);
+    const restricted = this.restricted(agent, call.name, args, turn);
     if (restricted) {
       this.log(agent, 'boundary', `${agent.name} was refused: ${restricted}`);
       return { ok: false, error: restricted };
@@ -2213,6 +2422,22 @@ export class RunController {
           else if (args.do === 'vote') this.log(agent, 'leader', `${agent.name} voted ${String(args.vote)}.`);
           return result;
         }
+        case 'activate': {
+          if (args.agent === undefined) {
+            this.log(agent, 'tool', `${agent.name} opened the list of standby agents.`);
+            return this.roster();
+          }
+          if (this.opening) return { ok: false, error: 'Nobody was activated. A standby agent can be activated once the opening round is over; you can open the list now.' };
+          return this.activate(agent, args);
+        }
+        case 'teammate_profile':
+          return this.teammateProfile(agent, args);
+        case 'pass_work': {
+          if (this.opening) return { ok: false, error: 'Nothing was passed on. Work can be passed on once the opening round is over.' };
+          return this.passWork(agent, args);
+        }
+        case 'ask_decision':
+          return await this.askDecision(agent, turn, args);
         case 'finish_turn':
           return args.action === 'propose_handoff' ? await this.proposeHandoff(agent, turn, args) : this.finishTurn(agent, turn, args);
         default:
@@ -2237,15 +2462,14 @@ export class RunController {
         this.log(agent, 'boundary', `${agent.name} was refused: ${error.message}`);
         return { ok: false, error: error.message };
       }
-      if (error instanceof FileError || error instanceof BoardError || error instanceof WebError || error instanceof ToolError) return { ok: false, error: error.message };
+      if (error instanceof FileError || error instanceof BoardError || error instanceof WebError || error instanceof ToolError || error instanceof InputError) return { ok: false, error: error.message };
       throw error;
     }
   }
 
   /** Which files are kept from this agent, or nothing when none are. */
   private hides(agent: AgentRt): ((path: string) => boolean) | undefined {
-    const { leadership } = this;
-    return leadership?.readingRules().length ? (path) => !leadership.canRead(agent.name, path) : undefined;
+    return this.leadership?.readingRules().length || this.narrows(agent).some((narrow) => narrow.read) ? (path) => !this.mayRead(agent, path) : undefined;
   }
 
   private folderFor(agent: AgentRt): Folder {
@@ -2259,12 +2483,11 @@ export class RunController {
     return hides ? files.filter((file) => !hides(file.path)) : files;
   }
 
-  /** What the team's leader keeps this agent from, as the reason to refuse a call. */
-  private restricted(agent: AgentRt, tool: string, args: Record<string, unknown>): string | null {
-    const { leadership } = this;
-    if (!leadership?.leaders.length) return null;
+  /** What the team's rules, or the agent that activated it, keep this agent from, as the reason to refuse a call. */
+  private restricted(agent: AgentRt, tool: string, args: Record<string, unknown>, turn?: Turn): string | null {
+    void turn;
     // Nobody should have to approve what they are not able to look at.
-    const refused = agent.reviewDuty !== null && FOR_REVIEWING.has(tool) ? null : leadership.refusal(agent.name, 'tool', tool);
+    const refused = agent.reviewDuty !== null && FOR_REVIEWING.has(tool) ? null : this.refusalFor(agent, 'tool', tool);
     if (refused) return refused;
     const changes = tool === 'write_file' || tool === 'edit_file' || tool === 'delete_file' || tool === 'move_file';
     const paths: Array<['change' | 'read', unknown]> = [
@@ -2277,10 +2500,42 @@ export class RunController {
       let path: string;
       // What is wrong with the path itself is for the tool to say.
       try { path = resolveInside(this.workspace.root, input).rel; } catch { continue; }
-      const why = leadership.refusal(agent.name, what, path);
+      const why = this.refusalFor(agent, what, path);
       if (why) return why;
     }
     return null;
+  }
+
+  // ---- what an activated agent may do ---------------------------------------
+
+  /**
+   * What narrows this agent: what the agent that activated it asked for, and,
+   * if that one was activated itself, what narrows it in turn. Lifting one
+   * higher up frees everyone below.
+   */
+  private narrows(agent: AgentRt): Array<Narrow & { by: string }> {
+    const found: Array<Narrow & { by: string }> = [];
+    const seen = new Set<AgentRt>();
+    for (let one: AgentRt | undefined = agent; one?.standby && !seen.has(one); one = this.agents.find((other) => other.name === one!.activatedBy)) {
+      seen.add(one);
+      if (one.task?.narrow) found.push({ ...one.task.narrow, by: one.activatedBy ?? 'Jeffrey' });
+    }
+    return found;
+  }
+
+  /** Why this agent may not do it, or null when it may: leadership's rules first, then what it was narrowed to when it was activated. */
+  private refusalFor(agent: AgentRt, what: 'change' | 'read' | 'tool', target: string): string | null {
+    const ruled = this.leadership?.refusal(agent.name, what, target);
+    if (ruled) return ruled;
+    // Leadership can let a standby agent in beforehand, whoever activates it.
+    if (this.leadership?.excepted(agent.name, what, target)) return null;
+    const narrow = this.narrows(agent).find((one) => !narrowAllows(one, what, target));
+    if (!narrow) return null;
+    return `${narrow.by} activated ${narrow.by === agent.activatedBy ? 'you' : `the agent that activated you`} and narrowed what ${narrow.by === agent.activatedBy ? 'you' : 'it'} can do, so you cannot ${what === 'tool' ? `use ${target}` : `${what} ${target || 'the files'}`}. ${narrowWords(narrow).join('; ')}.`;
+  }
+
+  private mayRead(agent: AgentRt, path: string): boolean {
+    return this.refusalFor(agent, 'read', path) === null;
   }
 
   /** The run may have ended, or this agent's connection may have been stopped, while something was loading. */
@@ -2378,7 +2633,7 @@ export class RunController {
       this.endSession(agent, kit.id);
       return canceled;
     }
-    const { kept, notKept } = copy.bringBack({ id: agent.id, name: agent.name }, kit.endings, (path) => this.leadership?.refusal(agent.name, 'change', path) ?? null);
+    const { kept, notKept } = copy.bringBack({ id: agent.id, name: agent.name }, kit.endings, (path) => this.refusalFor(agent, 'change', path));
     for (const file of kept) {
       if (file.text) this.fileTouched(agent, file.path, file.unchanged);
       else if (!file.unchanged) this.reopenApprovals(agent, file.path);
@@ -2672,6 +2927,717 @@ export class RunController {
     return { ok: false, error: 'action must be one of: continue, wait, propose_handoff, approve_handoff, object_to_handoff.' };
   }
 
+  // ---- standby agents ---------------------------------------------------------
+
+  /** Whether this agent has a say in votes. One that only answers has it when the run counts its answers as votes. */
+  private votes(agent: AgentRt): boolean {
+    return !agent.voter || this.voterVotes;
+  }
+
+  /** Whether this agent is asked to review handoffs. An activated one is only if the team gave it approval. */
+  private reviews(agent: AgentRt): boolean {
+    return !agent.voter && (!agent.standby || (this.leadership?.approvers.includes(agent.name) ?? false));
+  }
+
+  /** What an agent may be shown of another's profile. */
+  private profileEntry(agent: AgentRt, show: { description: boolean; skills: boolean; capabilities: boolean }): Record<string, unknown> {
+    const facts = show.capabilities ? describeFacts(agent.facts) : '';
+    return {
+      name: agent.name,
+      ...(show.description && agent.profile.description.trim() ? { description: agent.profile.description.trim() } : {}),
+      ...(show.skills && agent.profile.skills.length ? { skills: agent.profile.skills.map((skill) => `${skill.name}: ${LEVEL_WORDS[skill.level]}${skill.remark ? ` (${skill.remark})` : ''}`) } : {}),
+      ...(show.capabilities ? { capabilities: describeCapabilities(agent.capabilities), ...(facts ? { model: facts } : {}) } : {}),
+      ...(agent.voter ? { note: 'It answers posts that ask it to acknowledge, say yes or no or pick a choice. It cannot write.' } : {}),
+    };
+  }
+
+  /** The standby agents, with whatever of their profiles the run shows. */
+  private roster(): Record<string, unknown> {
+    const activated = this.agents.filter((agent) => agent.standby);
+    return {
+      ok: true,
+      standby: this.bench.map((agent) => this.profileEntry(agent, this.profiles.standby)),
+      ...(activated.length ? { activated_already: activated.map((agent) => `${agent.name}, by ${agent.activatedBy}`) } : {}),
+    };
+  }
+
+  private teammateProfile(agent: AgentRt, args: Record<string, unknown>): Record<string, unknown> {
+    const mates = this.agents.filter((other) => other !== agent);
+    const wanted = args.agent === undefined ? null : String(args.agent).trim().replace(/^@/, '').toLowerCase();
+    const shown = wanted === null ? mates : mates.filter((mate) => mate.name.toLowerCase() === wanted);
+    if (!shown.length) return { ok: false, error: mates.length ? `Name a teammate: ${this.namesOf(mates)}.` : 'You have no teammates.' };
+    const show = { ...this.profiles.mates, capabilities: this.capabilityView === 'all' };
+    this.log(agent, 'tool', `${agent.name} looked up ${wanted === null ? 'its teammates' : shown[0]!.name}.`);
+    return { ok: true, teammates: shown.map((mate) => { const entry = this.profileEntry(mate, show); return Object.keys(entry).length > 1 ? entry : { ...entry, note: 'Nothing is on record.' }; }) };
+  }
+
+  /**
+   * A standby agent joins the team. `by` is null when Jeffrey activates it:
+   * then only his settings and the team's rules hold for it. Activated by an
+   * agent, it is also held by what holds that agent, and by whatever the agent
+   * narrows it to. Nothing here can give it more than it had.
+   */
+  private activate(by: AgentRt | null, args: Record<string, unknown>): Record<string, unknown> {
+    const wanted = String(args.agent ?? '').trim().replace(/^@/, '').toLowerCase();
+    const helper = this.bench.find((agent) => agent.name.toLowerCase() === wanted);
+    if (!helper) {
+      const there = this.agents.find((agent) => agent.name.toLowerCase() === wanted);
+      if (there?.standby && args.lift_limits === true) return this.liftLimits(by, there);
+      if (there?.standby) return { ok: false, error: `${there.name} was activated already and is on the team. Mention ${there.name} on the board to reach it.` };
+      return { ok: false, error: there ? `${there.name} is on the team already.` : `No standby agent is called "${String(args.agent).trim().slice(0, 60)}". On standby: ${this.namesOf(this.bench) || 'nobody'}.` };
+    }
+    if (by) {
+      const refused = this.leadership?.refusal(by.name, 'activate');
+      if (refused) return { ok: false, error: refused };
+    }
+    const task = typeof args.task === 'string' ? args.task.trim() : '';
+    if (!task) return { ok: false, error: `Say what ${helper.name} is activated for, as task.` };
+    if (task.length > this.limits.maxPostChars) return { ok: false, error: `A task may be at most ${this.limits.maxPostChars} characters. Put more in a file and point at it.` };
+    const files = (Array.isArray(args.files) ? args.files : []).map((raw) => ({ ...parseFileRef(raw), revision: null }));
+    const posts = [...new Set((Array.isArray(args.posts) ? args.posts : []).map(Number))];
+    const missing = posts.find((number) => !this.board.has(number));
+    if (missing !== undefined) return { ok: false, error: `There is no post #${missing}.` };
+    const narrow = by ? readNarrow(args, helper.tools.map((tool) => tool.name)) : null;
+    const block = this.blockFor(helper);
+    if (block) return { ok: false, error: `${helper.name} cannot be activated now: ${block.detail}` };
+    // An impossible task is refused before anything is spent.
+    const kept = files.filter((file) => !this.wouldRead(helper, by, narrow, file.path)).map((file) => file.path);
+    if (kept.length) return { ok: false, error: `Not activated, and nothing was spent: ${helper.name} could not read ${kept.join(', ')}${by && kept.some((path) => !this.mayRead(by, path)) ? ', which you cannot read either' : narrow?.read ? ', which is outside what you narrowed it to' : ''}.` };
+    this.join(helper, by, { task, files: files.map(formatFileRef), posts, narrow });
+    return { ok: true, activated: helper.name, access: this.accessLines(helper) };
+  }
+
+  /** Whether a standby agent could read a file once it is activated like this. */
+  private wouldRead(helper: AgentRt, by: AgentRt | null, narrow: Narrow | null, path: string): boolean {
+    if (this.leadership && !this.leadership.canRead(helper.name, path)) return false;
+    if (this.leadership?.excepted(helper.name, 'read', path)) return true;
+    return (!by || this.mayRead(by, path)) && (!narrow || narrowAllows(narrow, 'read', path));
+  }
+
+  /** What holds for an activated agent besides Jeffrey's settings, in words. */
+  private accessLines(helper: AgentRt): string[] {
+    const rules = this.leadership ? this.leadership.lines().filter((line) => /^Rule \d+/.test(line) && new RegExp(`(^|[ ,:])${helper.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([ ,]|$)`).test(line)) : [];
+    const narrowed = this.narrows(helper).flatMap((narrow) => narrowWords(narrow).map((words) => `${helper.name} ${words}, as ${narrow.by} narrowed it.`));
+    return [...rules, ...narrowed];
+  }
+
+  /** Put a standby agent on the team, with a task. */
+  private join(helper: AgentRt, by: AgentRt | null, task: Task): void {
+    this.bench = this.bench.filter((agent) => agent !== helper);
+    this.agents.push(helper);
+    this.names.push(helper.name);
+    this.board.join({ id: helper.id, name: helper.name });
+    helper.activatedBy = by?.name ?? 'Jeffrey';
+    helper.task = task;
+    // What blocks the one activating reaches it too, tied to those rules.
+    this.leadership?.joined(helper.name, by?.name ?? null);
+    this.db.run('UPDATE run_agents SET activated_by = ?, activated_at = ?, task = ? WHERE run_id = ? AND agent_id = ?', helper.activatedBy, Date.now(), JSON.stringify(task), this.id, helper.id);
+    const pointed = task.posts.map((number) => this.board.all().find((post) => post.id === number)).filter((post): post is PostView => !!post);
+    this.notePosts(helper, pointed, 'given');
+    const access = this.accessLines(helper);
+    helper.note = [
+      `You were on standby and have been activated by ${helper.activatedBy}${task.takeover ? ', to take over work' : ''}. You are on the team from now on.`,
+      '', task.takeover ? 'The work:' : 'Your task:', task.task,
+      ...(task.files.length ? ['', `Files it is about: ${task.files.join(', ')}`] : []),
+      ...(pointed.length ? ['', 'Posts it is about:', ...pointed.map(formatPost)] : []),
+      ...(access.length ? ['', 'What holds for you:', ...access.map((line) => `- ${line}`)] : []),
+    ].join('\n');
+    helper.wantsTurn = true;
+    this.setState(helper, 'ready', `Activated by ${helper.activatedBy}.`);
+    const said = `**${helper.activatedBy} activated ${helper.name}**, which was on standby and is on the team from now on.${task.takeover ? '' : ` Task: ${task.task.length > PACKAGE_QUOTE_CHARS ? `${task.task.slice(0, PACKAGE_QUOTE_CHARS)}…` : task.task}`}${task.files.length ? `\n\nFiles: ${task.files.join(', ')}` : ''}${task.posts.length ? `\n\nPosts: ${task.posts.map((number) => `#${number}`).join(', ')}` : ''}\n\nAccess: ${access.length ? access.join(' ') : `as Jeffrey set it for ${helper.name}.`}`;
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: said }, 'system');
+    this.log(by, 'standby', `${helper.activatedBy} activated ${helper.name}.`);
+    this.hub.emit('agents');
+    this.schedulePump();
+  }
+
+  /** End what an activated agent was narrowed to. Whoever narrowed it can, and so can whoever decides about standby agents, and Jeffrey. */
+  private liftLimits(by: AgentRt | null, helper: AgentRt): Record<string, unknown> {
+    if (!helper.task?.narrow) return { ok: false, error: `${helper.name} was not narrowed when it was activated.` };
+    if (by && by.name !== helper.activatedBy && !this.leadership?.has(by.name, 'standby') && !this.narrows(by).length && !this.activatedThrough(helper, by)) return { ok: false, error: `${helper.activatedBy} narrowed what ${helper.name} can do. Only ${helper.activatedBy}, whoever activated ${helper.activatedBy}, or an agent with the power "standby" can end that.` };
+    if (by && by.name !== helper.activatedBy && !this.leadership?.has(by.name, 'standby') && !this.activatedThrough(helper, by)) return { ok: false, error: `Only ${helper.activatedBy} or an agent with the power "standby" can end what ${helper.name} was narrowed to.` };
+    helper.task = { ...helper.task, narrow: null };
+    this.db.run('UPDATE run_agents SET task = ? WHERE run_id = ? AND agent_id = ?', JSON.stringify(helper.task), this.id, helper.id);
+    const text = `${by?.name ?? 'Jeffrey'} ended what ${helper.name} was narrowed to when it was activated.`;
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: text }, 'system', { to: [helper.id] });
+    this.log(by, 'standby', text);
+    return { ok: true };
+  }
+
+  /** Whether `above` is somewhere in the line of agents through which `helper` was activated. */
+  private activatedThrough(helper: AgentRt, above: AgentRt): boolean {
+    const seen = new Set<AgentRt>();
+    for (let one = this.agents.find((agent) => agent.name === helper.activatedBy); one && !seen.has(one); one = this.agents.find((agent) => agent.name === one!.activatedBy)) {
+      if (one === above) return true;
+      seen.add(one);
+    }
+    return false;
+  }
+
+  /** Jeffrey activates a standby agent, or ends what one was narrowed to. */
+  userActivate(input: Record<string, unknown>): void {
+    if (this.status === 'ended') throw new InputError('This run has ended.');
+    let result: Record<string, unknown>;
+    try { result = this.activate(null, { agent: input.agent, task: input.task, files: input.files, posts: input.posts, lift_limits: input.liftLimits === true ? true : undefined }); } catch (error) {
+      if (error instanceof BoundaryError || error instanceof BoardError) throw new InputError(error.message);
+      throw error;
+    }
+    if (result.ok === false) throw new InputError(String(result.error));
+  }
+
+  // ---- takeovers -----------------------------------------------------------------
+
+  private choiceFor(agent: AgentRt): TakeoverChoice {
+    return this.takeover.agents[agent.id] ?? this.takeover;
+  }
+
+  /** Whoever has this agent's work now, if it was passed on and not given back. */
+  private openTakeover(agent: AgentRt): { id: number; to_id: string | null; to_name: string | null; post_id: number | null } | undefined {
+    return this.db.get('SELECT id, to_id, to_name, post_id FROM takeovers WHERE run_id = ? AND from_id = ? AND given_back_at IS NULL ORDER BY id DESC LIMIT 1', this.id, agent.id);
+  }
+
+  /**
+   * Waiting is not being gone. Only an agent that has something to do and
+   * cannot, because its provider is away, counts as away, and only for as long
+   * as that lasts in the run's own time, which stands still while it is paused.
+   */
+  private checkAway(): void {
+    if (this.status !== 'running') return;
+    for (const agent of this.agents) {
+      // Without a block it is being tried again right now; a call that gets through ends the count.
+      if (agent.awaySince === null || !agent.blocked) continue;
+      if (this.activeMs() - agent.awaySince < this.takeover.awayMinutes * 60_000) continue;
+      agent.awaySince = null;
+      this.startTakeover(agent, agent.blocked.detail);
+      this.schedulePump();
+    }
+  }
+
+  /** How many calls this agent can still make before something that is counted runs out, if that is near enough to tell. */
+  private callsLeft(agent: AgentRt): { calls: number; why: string } | null {
+    const mine = this.ledger.costsOf(this.id).filter((entry) => entry.agentId === agent.id);
+    const calls = mine.reduce((sum, entry) => sum + entry.calls, 0);
+    const each = calls ? mine.reduce((sum, entry) => sum + entry.cost, 0) / calls : 0;
+    const found: Array<{ calls: number; why: string }> = [];
+    const allowance = this.ledger.free.of(agent.connectionId, agent.model);
+    const paysOn = this.spending === 'free_first' || (this.spending === 'as_set' && allowance?.overflow === 'pay');
+    if (allowance && !paysOn && !(this.fallback && agent.mayMove)) {
+      const { used } = this.ledger.free.state(allowance, agent.model);
+      const size = Math.max(1, agent.lastInput + 1000);
+      const left = Math.min(
+        allowance.requests === null ? Infinity : keptOf(allowance.requests, allowance.reserve) - used.requests,
+        allowance.tokens === null ? Infinity : (keptOf(allowance.tokens, allowance.reserve) - used.tokens) / size,
+      );
+      if (Number.isFinite(left)) found.push({ calls: Math.max(0, Math.floor(left)), why: `your free usage "${allowance.name}" is used up` });
+    } else if (each > 0) {
+      const cap = this.ledger.capState(agent.connectionId);
+      found.push({ calls: Math.max(0, Math.floor((cap.capNoMore - cap.tally) / each)), why: `${agent.connectionName} reaches its spending cap` });
+    }
+    return found.sort((a, b) => a.calls - b.calls)[0] ?? null;
+  }
+
+  /** Tell an agent once, while a few calls are left, that the end is near. The app counts free usage and caps, so it can see it coming. */
+  private warnOfEnd(agent: AgentRt): void {
+    if (agent.warned || agent.voter || agent.farewell !== 'no' || this.choiceFor(agent).mode === 'wait' || this.openTakeover(agent)) return;
+    const left = this.callsLeft(agent);
+    if (!left || left.calls > WARN_CALLS) return;
+    agent.warned = true;
+    const note = `About ${left.calls} more call${left.calls === 1 ? ' is' : 's are'} open to you before ${left.why}. pass_work hands on what you are doing: what is done, what is not and what to watch for.`;
+    agent.note = agent.note ? `${agent.note} ${note}` : note;
+    this.log(agent, 'provider', `${agent.name} was told that about ${left.calls} call${left.calls === 1 ? ' is' : 's are'} left to it.`);
+  }
+
+  /** Whether this agent gets one more turn on what was kept back of its free usage, to pass its work on. */
+  private lastTurn(agent: AgentRt, block: { kind: BlockKind; detail: string }): boolean {
+    if (block.kind !== 'free' || agent.farewell !== 'no' || agent.voter || this.choiceFor(agent).mode === 'wait' || this.openTakeover(agent)) return false;
+    if ('blocked' in this.ledger.free.next(agent.connectionId, agent.model, this.spending, agent.lastInput, true)) return false;
+    agent.farewell = 'going';
+    const note = `Your free usage is used up except for what was kept back, which leaves room for about ${FAREWELL_STEPS} more calls. pass_work hands on what you were doing: what is done, what is not and what to watch for.`;
+    agent.note = agent.note ? `${agent.note} ${note}` : note;
+    this.log(agent, 'provider', `${agent.name}'s free usage is used up except for what was kept back, so it gets a last turn to pass its work on.`);
+    return true;
+  }
+
+  /**
+   * What an agent was doing, for whoever goes on with it. With `written` it is
+   * the agent's own account; otherwise the app puts it together from the
+   * record, with no model call. Either way it holds only what the team shares:
+   * never a transcript, a diary or a private message.
+   */
+  private packageFor(from: AgentRt, written: string | null): string {
+    const quote = (text: string) => (text.length > PACKAGE_QUOTE_CHARS ? `${text.slice(0, PACKAGE_QUOTE_CHARS)}…` : text);
+    const first = (post: PostView) => `- #${post.id} from ${post.author}: ${quote(post.body).split('\n')[0]!.slice(0, 160)}`;
+    const changed = this.workspace.changedFiles().map((file) => ({ file, mine: file.changes.filter((change) => change.agent_name === from.name) })).filter(({ mine }) => mine.length);
+    const taken = this.board.takenOn(from.id);
+    const owed = this.board.owedBy(from.id);
+    const unshown = this.board.unshown(from.id).filter((post) => !owed.some((other) => other.id === post.id));
+    const last = this.board.lastPostBy(from.id);
+    return [
+      ...(written ? [`In ${from.name}'s own words:`, written] : [`${from.name} did not write this. It is put together from the record.`]),
+      ...(from.task ? ['', `The task ${from.name} was given by ${from.activatedBy}: ${quote(from.task.task)}`, ...(from.task.files.length ? [`Files it was about: ${from.task.files.join(', ')}`] : [])] : []),
+      ...(changed.length ? ['', `Files ${from.name} changed:`, ...changed.map(({ file, mine }) => `- ${file.path}${file.deleted ? ' (deleted)' : ''}, last at ${clockText(new Date(mine.at(-1)!.ts))}`)] : []),
+      ...(taken.length ? ['', `Posts ${from.name} had marked as on it:`, ...taken.map(first)] : []),
+      ...(owed.length ? ['', `Questions that waited for ${from.name}'s answer:`, ...owed.map(first)] : []),
+      ...(unshown.length ? ['', `Posts for ${from.name} that it had not been shown:`, ...unshown.map(first)] : []),
+      ...(this.review?.pending.has(from.id) ? ['', `${from.name} owed a review of handoff #${this.review.handoffId}.`] : []),
+      ...(last ? ['', `${from.name}'s last post, #${last.id}:`, quote(last.body)] : []),
+    ].join('\n');
+  }
+
+  /** The first of these that can take work now: a teammate that can work, or a standby agent that can be activated for it. */
+  private taker(from: AgentRt, ids: Array<string | null>): AgentRt | null {
+    for (const id of ids) {
+      if (!id || id === from.id) continue;
+      const mate = this.agents.find((agent) => agent.id === id && !agent.voter);
+      if (mate && !mate.blocked && !this.blockFor(mate)) return mate;
+      const standing = this.bench.find((agent) => agent.id === id);
+      if (standing && !this.blockFor(standing)) return standing;
+    }
+    return null;
+  }
+
+  /**
+   * Pass an agent's work on: to `given.to`, or else to whoever the run names
+   * for it, or else to the team. The package goes on the board. What moves is
+   * the task, the questions that waited for its answer and its "on it" marks.
+   * Votes, powers and access do not: whoever takes over keeps its own.
+   */
+  private startTakeover(from: AgentRt, reason: string, given: { written?: string; to?: AgentRt | null } = {}): { to: AgentRt | null; post: number } | null {
+    if (this.status === 'ended') return null;
+    // Passed on once is enough: the work is with whoever has it.
+    if (given.written === undefined && given.to === undefined && this.openTakeover(from)) return null;
+    const choice = this.choiceFor(from);
+    let to = given.to !== undefined ? given.to : choice.mode === 'agent' ? this.taker(from, [choice.to, choice.then]) : null;
+    const text = this.packageFor(from, given.written ?? null);
+    if (to && this.bench.includes(to)) {
+      // Limited as if the agent it takes over from had activated it.
+      this.join(to, from, { task: text, files: [], posts: [], narrow: null, takeover: true });
+    }
+    const head = to ? `**${from.name}'s work goes to ${to.name}.**` : `**${from.name}'s work is open for anyone to pick up.**`;
+    const others = to ? [to] : this.agents.filter((agent) => agent !== from && !agent.blocked && !agent.voter && !agent.standby);
+    const post = to ? this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `${head} ${reason}\n\n${text}` }, 'system', { to: [to.id] }) : this.notice(others, { body: `${head} ${reason}\n\n${text}` });
+    if (!to) this.suggestHelp(from, `${from.name}'s work is open for anyone to pick up.\n\n${text}`);
+    this.db.run('INSERT INTO takeovers (run_id, from_id, from_name, to_id, to_name, reason, package, written_by, post_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      this.id, from.id, from.name, to?.id ?? null, to?.name ?? null, reason, text, given.written === undefined ? 'app' : 'agent', post.uid, Date.now());
+    if (to) {
+      const moved = this.board.passWork(from, to);
+      if (moved.length) this.log(to, 'takeover', `${to.name} is now asked what ${from.name} was asked in ${moved.map((number) => `#${number}`).join(', ')}.`);
+      // A review moves only to an agent that may approve handoffs and does not owe one itself. Otherwise it counts as an abstention, as before.
+      const { review } = this;
+      if (review?.pending.has(from.id) && this.reviews(to) && to.id !== review.proposerId && !review.pending.has(to.id) && !review.verdicts.some((entry) => entry.agentId === to!.id)) {
+        review.pending.delete(from.id);
+        from.reviewDuty = null;
+        review.pending.add(to.id);
+        review.eligible.add(to.id);
+        this.askToReview([to], review.handoffId);
+      }
+    }
+    if (from.blocked) from.backNote = `While you could not continue, your work was passed on to ${to?.name ?? 'the team'} in #${post.id}. It stays there unless it is given back to you, so that it is not done twice. What happened since is on the board.`;
+    this.log(from, 'takeover', `${from.name}'s work went to ${to?.name ?? 'the team'} (#${post.id}).`, { post: post.uid });
+    this.hub.emit('agents');
+    this.schedulePump();
+    return { to, post: post.id };
+  }
+
+  /** An agent passes its work on itself: to the team, to a teammate, or back to the agent it took it over from. */
+  private passWork(agent: AgentRt, args: Record<string, unknown>): Record<string, unknown> {
+    const part = (key: string) => (typeof args[key] === 'string' && args[key].trim() ? args[key].trim() : '');
+    const files = (Array.isArray(args.files) ? args.files : []).map((raw) => formatFileRef({ ...parseFileRef(raw), revision: null }));
+    const posts = [...new Set((Array.isArray(args.posts) ? args.posts : []).map(Number))];
+    const missing = posts.find((number) => !this.board.has(number));
+    if (missing !== undefined) return { ok: false, error: `There is no post #${missing}.` };
+    const written = [
+      ...(part('done') ? [`Done: ${part('done')}`] : []), `Not done: ${part('not_done') || 'nothing was said.'}`, ...(part('watch_for') ? [`Watch for: ${part('watch_for')}`] : []),
+      ...(files.length ? [`Files: ${files.join(', ')}`] : []), ...(posts.length ? [`Posts: ${posts.map((number) => `#${number}`).join(', ')}`] : []),
+    ].join('\n');
+    if (written.length > this.limits.maxPostChars) return { ok: false, error: `That is longer than a post may be (${this.limits.maxPostChars} characters). Put more in a file and point at it.` };
+    let to: AgentRt | undefined;
+    if (args.to !== undefined) {
+      const wanted = String(args.to).trim().replace(/^@/, '').toLowerCase();
+      to = this.agents.find((other) => other.name.toLowerCase() === wanted);
+      if (!to && this.bench.some((other) => other.name.toLowerCase() === wanted)) return { ok: false, error: `${String(args.to).trim()} is on standby and not on the team. Leave out "to", or name a teammate.` };
+      if (!to || to === agent) return { ok: false, error: `Name a teammate: ${this.namesOf(this.agents.filter((other) => other !== agent && !other.voter))}.` };
+      if (to.voter) return { ok: false, error: `${to.name} only answers posts that ask it something. It cannot take work.` };
+    }
+    // Giving back what was taken over ends that, instead of starting another.
+    const held = to && this.db.get<{ id: number }>('SELECT id FROM takeovers WHERE run_id = ? AND from_id = ? AND to_id = ? AND given_back_at IS NULL ORDER BY id DESC LIMIT 1', this.id, to.id, agent.id);
+    if (to && held) {
+      this.db.run('UPDATE takeovers SET given_back_at = ? WHERE id = ?', Date.now(), held.id);
+      this.board.endPassing({ id: to.id, name: to.name });
+      this.board.passWork({ id: agent.id, name: agent.name }, { id: to.id, name: to.name });
+      this.board.endPassing({ id: agent.id, name: agent.name });
+      to.backNote = null;
+      const post = this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `**${agent.name} gave ${to.name}'s work back to ${to.name}.**\n\nIn ${agent.name}'s own words:\n${written}` }, 'system', { to: [to.id] });
+      this.log(agent, 'takeover', `${agent.name} gave ${to.name}'s work back (#${post.id}).`, { post: post.uid });
+      this.hub.emit('agents');
+      return { ok: true, given_back_to: to.name, post_id: post.id };
+    }
+    const passed = this.startTakeover(agent, `${agent.name} passed it on.`, { written, ...(to ? { to } : {}) });
+    if (!passed) return { ok: false, error: 'Nothing was passed on: the run has ended.' };
+    return { ok: true, passed_to: passed.to?.name ?? 'the team', post_id: passed.post };
+  }
+
+  /** Jeffrey passes an agent's work on: to the agent he names, or as the run would. */
+  userTakeover(input: { from?: unknown; to?: unknown }): void {
+    if (this.status === 'ended') throw new InputError('This run has ended.');
+    const named = (value: unknown) => String(value ?? '').trim().toLowerCase();
+    const from = this.agents.find((agent) => agent.name.toLowerCase() === named(input.from) && !agent.voter);
+    if (!from) throw new InputError('Choose whose work to pass on: an agent on the team.');
+    let to: AgentRt | null | undefined;
+    if (input.to !== undefined && input.to !== null && input.to !== '') {
+      to = input.to === 'team' ? null : [...this.agents, ...this.bench].find((agent) => agent.name.toLowerCase() === named(input.to) && !agent.voter);
+      if (to === undefined || to === from) throw new InputError('Choose who gets it: another agent on the team or on standby, or the team.');
+      if (to && this.bench.includes(to)) { const block = this.blockFor(to); if (block) throw new InputError(`${to.name} cannot be activated now: ${block.detail}`); }
+    }
+    const passed = this.startTakeover(from, 'Jeffrey passed it on.', to === undefined ? {} : { to });
+    if (!passed) throw new InputError(`${from.name}'s work has been passed on already.`);
+    if (!from.blocked) {
+      const note = `Jeffrey passed your work on to ${passed.to?.name ?? 'the team'} in #${passed.post}. It stays there unless it is given back to you.`;
+      from.note = from.note ? `${from.note} ${note}` : note;
+    }
+  }
+
+  // ---- decision models -----------------------------------------------------------
+
+  /**
+   * Put questions to a decision model and write down what came back. Returns
+   * the answers that count, or why there are none: the run then goes on as it
+   * would without one. Everything asked uses the run's own limit for these.
+   */
+  private async decide(use: Use, ref: DecisionRef, text: string, questions: Question[], about: { agent?: AgentRt | null; subject?: string | string[]; versions?: Record<string, unknown>; recordOnly?: boolean; threshold: number }): Promise<{ ok: true; found: Array<{ id: number; choice: string | null; answer: Answer }> } | { ok: false; error: string }> {
+    const subject = (index: number) => (Array.isArray(about.subject) ? about.subject[index] ?? '' : about.subject ?? '');
+    const failed = (error: string) => {
+      recordDecision(this.db, this.hub, { runId: this.id, use, agent: about.agent, subject: subject(0), question: questions[0]?.text ?? '', options: questions[0]?.options ?? [], answer: null, threshold: about.threshold, ref, versions: about.versions, recordOnly: about.recordOnly, error, followed: 'Nothing: the run went on without an answer.' });
+      return { ok: false as const, error };
+    };
+    if (!this.decider) return failed('No decision model can be asked.');
+    if (this.decisionCalls >= this.decisions.maxCalls) {
+      if (!this.decisionsOut) this.log(null, 'decision', `The run has used all ${this.decisions.maxCalls} of its requests to decision models. From here on none is asked.`);
+      this.decisionsOut = true;
+      return failed(`The run has used all ${this.decisions.maxCalls} of its requests to decision models.`);
+    }
+    if (this.costReached()) return failed('The run is at its cost limit.');
+    this.decisionCalls += 1;
+    const work = this.decider.ask({ ref, runId: this.id, agent: about.agent ? { id: about.agent.id, name: about.agent.name } : null, text, questions, signal: this.stopSignal.signal });
+    this.deciding.add(work);
+    try {
+      const asked = await work;
+      const found = questions.map((question, index) => {
+        const answer = asked.answers[index] ?? { choice: null, probabilities: {}, certainty: 0 };
+        const { id, choice } = recordDecision(this.db, this.hub, { runId: this.id, use, agent: about.agent, subject: subject(index), question: question.text, options: question.options, answer, threshold: about.threshold, ref, versions: about.versions, cost: asked.cost / questions.length, currency: asked.currency, requestId: asked.requestId, recordOnly: about.recordOnly });
+        return { id, choice, answer };
+      });
+      return { ok: true, found };
+    } catch (error) {
+      if (!(error instanceof DecisionError)) throw error;
+      this.log(about.agent ?? null, 'decision', `A decision model was asked and gave no answer: ${error.message}`);
+      return failed(error.message);
+    } finally {
+      this.deciding.delete(work);
+      this.schedulePump();
+    }
+  }
+
+  /** Something the app asks by itself, which must never stop the run. */
+  private later(work: () => Promise<void>): void {
+    const task = work().catch((error) => console.error('[run] decision failed', error)).finally(() => { this.deciding.delete(task); this.schedulePump(); });
+    this.deciding.add(task);
+  }
+
+  private certainty(use: ThresholdUse): number {
+    return this.decisions.certainty[use];
+  }
+
+  private percent(value: number): string {
+    return `${Math.round(value * 100)}%`;
+  }
+
+  /** What a teammate that only answers is given: the directive, the board, and the files a post points at. */
+  private voterText(voter: AgentRt, post: PostView | null): string {
+    const room = (this.decider!.limits(voter).tokens * 4) / 2;
+    const board = newest(this.board.all(), Math.min(MAX_BOARD_CHARS, room));
+    const files: string[] = [];
+    for (const ref of post?.files ?? []) {
+      if (!this.mayRead(voter, ref.path)) continue;
+      try { files.push(`File ${ref.path}:\n${this.workspace.read(ref.path).content}`); } catch { /* It answers without what cannot be read. */ }
+    }
+    return [
+      `The directive of the team:\n${this.directive.trim()}`,
+      ...(voter.instructions.trim() ? [`Instructions for ${voter.name}, who answers:\n${voter.instructions.trim()}`] : []),
+      `The message board${board.omitted.length ? ` (${board.omitted.length} earlier posts left out)` : ''}:\n${board.posts.map(formatPost).join('\n\n') || '(empty)'}`,
+      ...files,
+    ].join('\n\n').slice(0, room * 1.8);
+  }
+
+  /** A post asks teammates that only answer: they acknowledge, or pick an answer with a decision model, or abstain when that is not sure enough. */
+  private askVoters(post: PostView): void {
+    const voters = this.agents.filter((agent) => agent.voter && post.ask?.of.includes(agent.name));
+    for (const voter of voters) {
+      const who = { id: voter.id, name: voter.name };
+      const respond = (input: { choice?: string; note?: string; abstain?: boolean }) => {
+        if (this.status === 'ended') return;
+        try {
+          this.board.respond(who, { postId: post.id, ...input });
+          this.log(voter, 'response', `${voter.name} ${input.choice ? `answered "${input.choice}" to` : input.abstain ? 'abstained on' : 'acknowledged'} #${post.id}${input.note ? `: ${input.note}` : '.'}`, { post: post.uid });
+        } catch (error) {
+          if (!(error instanceof BoardError)) throw error;
+        }
+      };
+      if (!post.ask!.choices.length) { respond({}); continue; }
+      if (this.decisions.voter === 'votes') { respond({ abstain: true, note: 'On this run it only votes.' }); continue; }
+      this.later(async () => {
+        const result = await this.decide('vote', voter, this.voterText(voter, post), [{ text: `Post #${post.id} by ${post.author} asks: ${post.body}`, options: post.ask!.choices }], { agent: voter, subject: `#${post.id}`, threshold: this.certainty('vote') });
+        this.countVoter(voter);
+        if (!result.ok) return respond({ abstain: true, note: 'Abstains: its model did not answer.' });
+        const { choice, answer, id } = result.found[0]!;
+        if (choice === null) {
+          noteFollowed(this.db, id, 'It abstained.');
+          return respond({ abstain: true, note: `Abstains: ${this.percent(answer.certainty)} for "${answer.choice ?? 'nothing'}" is not sure enough.` });
+        }
+        noteFollowed(this.db, id, `It answered "${choice}".`);
+        respond({ choice, note: `${this.percent(answer.certainty)} sure` });
+      });
+    }
+  }
+
+  private countVoter(voter: AgentRt): void {
+    voter.calls += 1;
+    if (!voter.locked) {
+      voter.locked = true;
+      lockAgent(this.db, voter.id);
+    }
+    this.persistAgent(voter);
+  }
+
+  /** A vote was opened. Teammates that only answer vote if the run counts their answers as votes. */
+  private voteOpened(question: string): void {
+    if (!this.voterVotes || !this.decider) return;
+    for (const voter of this.agents.filter((agent) => agent.voter && !agent.blocked)) {
+      this.later(async () => {
+        const result = await this.decide('vote', voter, this.voterText(voter, null), [{ text: `The team votes: ${question}`, options: ['yes', 'no'] }], { agent: voter, subject: 'A vote of the team', threshold: this.certainty('vote') });
+        this.countVoter(voter);
+        if (!result.ok || this.status === 'ended') return;
+        const { choice, id } = result.found[0]!;
+        if (choice !== 'yes' && choice !== 'no') return noteFollowed(this.db, id, 'It did not vote.');
+        this.leadership?.voteFor(voter.name, choice);
+        noteFollowed(this.db, id, `It voted ${choice}.`);
+        this.log(voter, 'leader', `${voter.name} voted ${choice}.`);
+      });
+    }
+  }
+
+  /** What each teammate has been doing, as far as the board and the folder show it. */
+  private doings(agents: AgentRt[]): string {
+    const changed = this.workspace.changedFiles();
+    return agents.map((agent) => {
+      const last = this.board.lastPostBy(agent.id);
+      const files = changed.filter((file) => file.changes.some((change) => change.agent_name === agent.name)).map((file) => file.path).slice(-8);
+      const taken = this.board.takenOn(agent.id).map((post) => `#${post.id}`);
+      return `- ${agent.name}:${last ? ` last post "${last.body.replace(/\s+/g, ' ').slice(0, 300)}"` : ' no post yet'}${files.length ? `; changed ${files.join(', ')}` : ''}${taken.length ? `; is on ${taken.join(', ')}` : ''}`;
+    }).join('\n');
+  }
+
+  /** A post that mentions nobody goes straight to those it concerns. For everyone else it waits as it does anyway, so nobody misses it. */
+  private route(author: AgentRt, post: PostView): void {
+    const mode = this.decisions.routing;
+    const model = this.decisions.model;
+    const others = this.agents.filter((agent) => agent !== author && !agent.voter && !agent.blocked);
+    if (mode === 'off' || !model || !this.decider || !others.length) return;
+    this.later(async () => {
+      const text = `The directive of the team:\n${this.directive.trim()}\n\nWhat each teammate has been doing:\n${this.doings(others)}\n\nA new post, #${post.id} by ${post.author}, which mentions nobody:\n${post.body}`;
+      const result = await this.decide('routing', model, text, others.map((agent) => ({ text: `Does post #${post.id} concern what ${agent.name} is doing, so that ${agent.name} should read it now rather than later?`, options: ['yes', 'no'] })), { subject: others.map((agent) => `#${post.id} for ${agent.name}`), recordOnly: mode === 'record', threshold: this.certainty('routing') });
+      if (!result.ok || this.status === 'ended') return;
+      result.found.forEach(({ id, choice }, index) => {
+        const agent = others[index]!;
+        if (choice !== 'yes') return noteFollowed(this.db, id, 'It waits for its reader as usual.');
+        if (mode === 'record') return noteFollowed(this.db, id, `Would have been handed to ${agent.name} at once.`);
+        const handed = this.board.address(post.uid, agent.id);
+        noteFollowed(this.db, id, handed ? `Handed to ${agent.name} at once.` : `${agent.name} had it already.`);
+        if (handed) this.log(agent, 'decision', `#${post.id} was handed to ${agent.name} at once, because it seems to concern its work.`);
+      });
+    });
+  }
+
+  /** What an agent did in its latest turns, one line per action, with what it posted. */
+  private recentActions(agent: AgentRt, turns: number): string {
+    const rows = this.db.all<{ turn: number; content: string }>("SELECT turn, content FROM transcript WHERE run_id = ? AND agent_id = ? AND kind = 'reply' AND turn > ? ORDER BY id", this.id, agent.id, agent.turns - turns);
+    const lines: string[] = [];
+    for (const row of rows) {
+      const reply = parseJson<{ calls?: Array<{ name: string; arguments: unknown }> }>(row.content, {});
+      for (const call of reply.calls ?? []) {
+        const args = (typeof call.arguments === 'string' ? parseJson<Record<string, unknown>>(call.arguments, {}) : call.arguments ?? {}) as Record<string, unknown>;
+        const said = call.name === 'post_message' || call.name === 'send_private_message' ? `: "${String(args.body ?? '').replace(/\s+/g, ' ').slice(0, 300)}"` : '';
+        lines.push(`Turn ${row.turn}: ${call.name}${args.path ? ` ${String(args.path)}` : ''}${call.name === 'finish_turn' ? ` ${String(args.action ?? '')}` : ''}${said}`);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  /** Notice an agent that repeats itself, and tell whoever the run says. */
+  private checkCircles(agent: AgentRt): void {
+    const mode = this.decisions.circles;
+    const model = this.decisions.model;
+    if (mode === 'off' || !model || !this.decider || agent.voter || agent.turns < CIRCLE_TURNS || agent.turns - agent.circlesAt < CIRCLE_TURNS || this.opening) return;
+    agent.circlesAt = agent.turns;
+    const actions = this.recentActions(agent, CIRCLE_TURNS);
+    if (!actions) return;
+    this.later(async () => {
+      const result = await this.decide('circles', model, `What ${agent.name} did in its last ${CIRCLE_TURNS} turns, in order:\n${actions}`, [{ text: 'Is this agent doing the same things or saying the same things again, turn after turn, without getting further?', options: ['yes', 'no'] }], { agent, subject: `Turns ${agent.turns - CIRCLE_TURNS + 1} to ${agent.turns}`, recordOnly: mode === 'record', threshold: this.certainty('circles') });
+      if (!result.ok || this.status === 'ended') return;
+      const { id, choice } = result.found[0]!;
+      if (choice !== 'yes') return noteFollowed(this.db, id, 'Nothing.');
+      const tell = this.decisions.circlesTell;
+      const whom = tell === 'agent' ? agent.name : tell === 'team' ? 'the team' : 'Jeffrey';
+      if (mode === 'record') return noteFollowed(this.db, id, `Would have told ${whom}.`);
+      const fact = `The app compared ${agent.name}'s last ${CIRCLE_TURNS} turns and found the same actions or the same messages again.`;
+      if (tell === 'agent') {
+        const note = `The app compared your last ${CIRCLE_TURNS} turns and found the same actions or the same messages again.`;
+        agent.note = agent.note ? `${agent.note} ${note}` : note;
+      } else if (tell === 'team') {
+        this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: fact }, 'system', { to: this.agents.filter((other) => !other.voter && !other.blocked).map((other) => other.id), reason: 'broadcast' });
+      }
+      this.log(agent, 'decision', `${fact} ${whom === 'Jeffrey' ? 'Nobody on the team was told.' : `${whom === agent.name ? 'It' : 'The team'} was told.`}`);
+      noteFollowed(this.db, id, `Told ${whom}.`);
+      this.suggestHelp(agent, `${agent.name} seems to be going in circles. What it did in its last turns:\n${actions}`);
+    });
+  }
+
+  /** Suggest who fits a piece of work best, from the profiles: a teammate, or a standby agent. */
+  private suggestHelp(from: AgentRt, work: string): void {
+    const mode = this.decisions.help;
+    const model = this.decisions.model;
+    const candidates = [...this.agents.filter((agent) => agent !== from && !agent.voter && !agent.blocked), ...this.bench];
+    if (mode === 'off' || !model || !this.decider || candidates.length < 2) return;
+    this.later(async () => {
+      const about = (agent: AgentRt) => { const entry = this.profileEntry(agent, { description: true, skills: true, capabilities: true }); return `- ${agent.name}${this.bench.includes(agent) ? ' (on standby)' : ''}: ${[entry.description, ...((entry.skills as string[] | undefined) ?? []), entry.capabilities].filter(Boolean).join('. ') || 'nothing on record'}`; };
+      const result = await this.decide('help', model, `${work}\n\nWho is there, and what is on record about each:\n${candidates.map(about).join('\n')}`, [{ text: 'Who fits this work best?', options: candidates.map((agent) => agent.name) }], { agent: from, subject: `Work of ${from.name}`, recordOnly: mode === 'record', threshold: this.certainty('help') });
+      if (!result.ok || this.status === 'ended') return;
+      const { id, choice } = result.found[0]!;
+      const fit = candidates.find((agent) => agent.name === choice);
+      if (!fit) return noteFollowed(this.db, id, 'Nothing: no one stood out.');
+      if (mode === 'record') return noteFollowed(this.db, id, `Would have suggested ${fit.name}.`);
+      const standing = this.bench.includes(fit);
+      this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `Going by what is on record about each agent, ${fit.name} fits this best.${standing ? ` ${fit.name} is on standby.` : ''}` }, 'system', standing ? { to: this.agents.filter((agent) => agent !== from && !agent.voter && !agent.blocked && !agent.standby).map((agent) => agent.id), reason: 'broadcast' } : { to: [fit.id] });
+      noteFollowed(this.db, id, `Suggested ${fit.name} on the board.`);
+    });
+  }
+
+  /** Score how well a handoff meets each part of the directive. Returns the lines reviewers are shown, if they are. */
+  private async secondOpinion(proposer: AgentRt, body: string, outstanding: string[]): Promise<string[]> {
+    const mode = this.decisions.opinion;
+    const model = this.decisions.model!;
+    const parts = directiveParts(this.directive);
+    const files = this.workspace.changedFiles().filter((file) => !file.deleted);
+    let room = OPINION_FILE_CHARS;
+    const shown = files.map((file) => {
+      let content: string | null = null;
+      try { content = this.workspace.read(file.path).content; } catch { /* Named without what it says. */ }
+      if (content === null || content.length > room) return `File ${file.path} (changed by the run; what it says is not included here)`;
+      room -= content.length;
+      return `File ${file.path}:\n${content}`;
+    });
+    const text = [`The directive:\n${this.directive.trim()}`, `The handoff ${proposer.name} proposes:\n${body}`, ...(outstanding.length ? [`Listed as unfinished:\n${outstanding.map((item) => `- ${item}`).join('\n')}`] : []), ...shown].join('\n\n');
+    const result = await this.decide('opinion', model, text, parts.map((part) => ({ text: `How well does the handoff, with the files, meet this part of the directive: "${part}"`, options: [...OPINION_LEVELS], ordered: true })), { agent: proposer, subject: parts.map((part) => `Handoff by ${proposer.name}: ${part.slice(0, 80)}`), recordOnly: mode === 'record', threshold: this.certainty('opinion') });
+    if (!result.ok) return [];
+    const toReviewers = mode === 'act' && this.decisions.opinionFor === 'reviewers';
+    const lines = result.found.map(({ id, choice, answer }, index) => {
+      noteFollowed(this.db, id, mode === 'record' ? 'Would have been shown to the reviewers.' : toReviewers ? 'Shown to the reviewers.' : 'Kept for Jeffrey.');
+      return `- "${parts[index]}": ${choice ?? 'unclear'}${answer.choice ? ` (${this.percent(answer.certainty)} for "${answer.choice}")` : ''}`;
+    });
+    this.log(proposer, 'decision', `A decision model scored ${proposer.name}'s handoff against ${parts.length} part${parts.length === 1 ? '' : 's'} of the directive.`);
+    return toReviewers ? lines : [];
+  }
+
+  /** An agent asks a decision model about files and posts it points at. The app puts them in. */
+  private async askDecision(agent: AgentRt, turn: Turn, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const model = this.decisions.model!;
+    const question = String(args.question ?? '').trim();
+    const options = [...new Set((Array.isArray(args.options) ? args.options : []).map((option) => String(option).trim()).filter(Boolean))];
+    if (!question || question.length > 1000) return { ok: false, error: 'A question is 1 to 1,000 characters.' };
+    if (options.length < 2 || options.length > 20 || options.some((option) => option.length > 80)) return { ok: false, error: 'Give 2 to 20 different options of up to 80 characters each.' };
+    const refs = (Array.isArray(args.files) ? args.files : []).map((raw) => parseFileRef(raw));
+    const numbers = [...new Set((Array.isArray(args.posts) ? args.posts : []).map(Number))];
+    if (!refs.length && !numbers.length) return { ok: false, error: 'Point at what the question is about: files, posts or both.' };
+    // Only what the asker may read.
+    for (const ref of refs) {
+      const why = this.refusalFor(agent, 'read', ref.path);
+      if (why) {
+        this.log(agent, 'boundary', `${agent.name} was refused a decision about ${ref.path}: ${why}`);
+        return { ok: false, error: `Not asked. ${why}` };
+      }
+    }
+    const files = refs.map((ref) => {
+      const file = this.workspace.read(ref.path);
+      const lines = file.content.split('\n');
+      return { path: file.path, revision: file.revision, text: ref.start === null ? file.content : lines.slice(ref.start - 1, ref.end ?? ref.start).join('\n'), where: ref.start === null ? file.path : formatFileRef({ ...ref, path: file.path, revision: null }) };
+    });
+    const all = numbers.length ? this.board.all() : [];
+    const posts = numbers.map((number) => all.find((post) => post.id === number));
+    const missing = numbers.find((_number, index) => !posts[index]);
+    if (missing !== undefined) return { ok: false, error: `There is no post #${missing}.` };
+    const versions = { files: Object.fromEntries(files.map((file) => [file.path, file.revision])), posts: numbers };
+    const stale = () => files.filter((file) => { try { return this.workspace.read(file.path).revision !== file.revision; } catch { return true; } }).map((file) => `${file.path} changed while this was being answered. The answer is about revision ${file.revision}.`);
+    const threshold = this.certainty('ask');
+
+    if (args.compare === 'sections') {
+      if (files.length !== 2 || posts.length) return { ok: false, error: 'compare "sections" takes exactly two files and no posts.' };
+      const [a, b] = files.map((file) => ({ ...file, sections: sectionsOf(file.text) })) as [typeof files[number] & { sections: Section[] }, typeof files[number] & { sections: Section[] }];
+      const pairs = a.sections.flatMap((left) => b.sections.map((right) => ({ left, right })));
+      if (pairs.length > MAX_SECTION_PAIRS) return { ok: false, error: `Too large, so nothing was asked: ${a.where} has ${a.sections.length} sections and ${b.where} has ${b.sections.length}, which makes ${pairs.length.toLocaleString('en-US')} pairs. The most is ${MAX_SECTION_PAIRS.toLocaleString('en-US')}. Ask about parts of them, with line numbers.` };
+      const text = [a, b].map((file, index) => `File ${index === 0 ? 'A' : 'B'}, ${file.where}:\n${file.sections.map((section) => `[Section "${section.title}"]\n${section.text}`).join('\n\n')}`).join('\n\n');
+      const result = await this.decide('ask', model, text, pairs.map(({ left, right }) => ({ text: `${question} Answer for this pair only: section "${left.title}" of file A and section "${right.title}" of file B.`, options })), { agent, subject: pairs.map(({ left, right }) => `${a.path} "${left.title}" and ${b.path} "${right.title}"`), versions, threshold });
+      const canceled = this.canceled(turn);
+      if (canceled) return canceled;
+      if (!result.ok) return { ok: false, error: `Not answered: ${result.error}` };
+      const first = options[0]!;
+      const ranked = result.found.map(({ answer, id }, index) => ({ id, a: pairs[index]!.left.title, b: pairs[index]!.right.title, probability: Number((answer.probabilities[first] ?? 0).toFixed(2)) })).sort((x, y) => y.probability - x.probability);
+      for (const { id } of ranked) noteFollowed(this.db, id, `Given to ${agent.name}.`);
+      this.log(agent, 'decision', `${agent.name} asked a decision model about ${pairs.length} pairs of sections of ${a.path} and ${b.path}.`);
+      const notes = stale();
+      return { ok: true, asked_about: { [a.path]: a.revision, [b.path]: b.revision }, pairs_asked: pairs.length, [`most_likely_${first.toLowerCase().replace(/\W+/g, '_')}`]: ranked.slice(0, MOST_PAIRS).map(({ a: left, b: right, probability }) => ({ a: left, b: right, probability })), note: 'Probabilities say where to look and not why. Something that takes several sections to see can be missed.', ...(notes.length ? { changed_since: notes } : {}) };
+    }
+
+    const text = [...files.map((file) => `File ${file.where}:\n${file.text}`), ...posts.map((post) => formatPost(post!))].join('\n\n');
+    const result = await this.decide('ask', model, text, [{ text: question, options }], { agent, subject: [...files.map((file) => file.where), ...numbers.map((number) => `#${number}`)].join(', '), versions, threshold });
+    const canceled = this.canceled(turn);
+    if (canceled) return canceled;
+    if (!result.ok) return { ok: false, error: `Not answered: ${result.error}` };
+    const { choice, answer, id } = result.found[0]!;
+    noteFollowed(this.db, id, `Given to ${agent.name}.`);
+    this.log(agent, 'decision', `${agent.name} asked a decision model about ${[...files.map((file) => file.path), ...numbers.map((number) => `#${number}`)].join(', ')}.`);
+    const notes = stale();
+    return {
+      ok: true, answer: choice ?? 'unclear', probabilities: Object.fromEntries(Object.entries(answer.probabilities).map(([option, probability]) => [option, Number(probability.toFixed(2))])),
+      ...(choice === null ? { note: `No option reached ${this.percent(threshold)}, so this counts as unclear.` } : {}), ...(files.length ? { asked_about: versions.files } : {}), ...(notes.length ? { changed_since: notes } : {}),
+    };
+  }
+
+  /** For an agent led by a decision model: that model picks the tool the next response has to use. Below its certainty the agent chooses itself. */
+  private async pickStep(agent: AgentRt, turn: Turn): Promise<void> {
+    turn.step = null;
+    const lead = agent.lead!;
+    if (!this.decider) return;
+    // What the step is chosen from has to be in front of it, so its turn is opened a moment sooner than for others.
+    if (!turn.briefed) this.brief(agent, turn);
+    const options = agent.tools.map((tool) => tool.name);
+    if (options.length > this.decider.limits(lead).options) {
+      if (!agent.toldOf.has('lead')) this.log(agent, 'decision', `${agent.name} has ${options.length} tools, and ${lead.model} can choose from ${this.decider.limits(lead).options} at most, so it is not led on this run.`);
+      agent.toldOf.add('lead');
+      return;
+    }
+    const room = this.decider.limits(lead).tokens * 4 * 0.6;
+    const said = agent.messages.map((message) => `${message.role === 'assistant' ? agent.name : message.role === 'tool' ? `Result of ${message.name ?? 'a tool'}` : 'To it'}: ${typeof message.content === 'string' ? message.content : '(a picture or a file)'}${message.toolCalls?.length ? ` [used ${message.toolCalls.map((call) => call.name).join(', ')}]` : ''}`).join('\n');
+    const text = `${this.systemFor(agent)}\n\nWhat has happened so far${said.length > room ? ' (the latest part)' : ''}:\n${said.slice(-room)}`;
+    const result = await this.decide('lead', lead, text, [{ text: `Which tool should ${agent.name} use next?`, options }], { agent, subject: `Turn ${agent.turns}, step ${turn.steps + 1}`, threshold: this.certainty('lead') });
+    if (this.status === 'ended' || turn.fenced) throw new Halt(this.status === 'ended' ? 'ended' : 'fenced');
+    if (!result.ok) return;
+    const { choice, id } = result.found[0]!;
+    noteFollowed(this.db, id, choice ? `${agent.name} was given ${choice} as its step.` : `${agent.name} chose its step itself.`);
+    turn.step = choice;
+    // A model that calls tools by writing JSON cannot be held to one, so it is told.
+    if (choice && agent.toolMode !== 'native') this.tell(agent, 'notice', `Your next step is ${choice}.`);
+  }
+
   // ---- proposing a handoff ---------------------------------------------
 
   private async proposeHandoff(agent: AgentRt, turn: Turn, args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -2693,7 +3659,16 @@ export class RunController {
       if (now) return now;
     }
     const outstanding = Array.isArray(args.outstanding) ? args.outstanding.map((item) => String(item).trim()).filter(Boolean).slice(0, 30) : [];
-    this.startReview(agent, body, outstanding, this.review, extras, files);
+    let opinion: string[] = [];
+    if (this.decisions.opinion !== 'off' && this.decisions.model && this.decider) {
+      opinion = await this.secondOpinion(agent, body, outstanding);
+      const canceled = this.canceled(turn);
+      if (canceled) return canceled;
+      // Teammates went on working while it was asked.
+      const now = this.refuseProposal(agent, turn, args);
+      if (now) return now;
+    }
+    this.startReview(agent, body, outstanding, this.review, extras, files, opinion);
     const note = typeof args.note === 'string' && args.note.trim() ? args.note.trim().slice(0, 300) : undefined;
     turn.finished = { action: 'propose_handoff', note };
     const first = this.review?.leaderFirst ? this.agents.filter((other) => this.review!.pending.has(other.id)).map((other) => other.name) : [];
@@ -2710,7 +3685,7 @@ export class RunController {
     const files: string[] = [];
     let bytes = 0;
     const mayRead = (path: string) => {
-      const why = this.leadership?.refusal(agent.name, 'read', path);
+      const why = this.refusalFor(agent, 'read', path);
       if (why) problems.push(why);
       return !why;
     };
@@ -2795,13 +3770,15 @@ export class RunController {
 
   // ---- handoff review --------------------------------------------------
 
-  private startReview(proposer: AgentRt, body: string, outstanding: string[], replaces: Review | null, extras: HandoffExtras, files: string[]): void {
+  private startReview(proposer: AgentRt, body: string, outstanding: string[], replaces: Review | null, extras: HandoffExtras, files: string[], opinion: string[] = []): void {
     if (replaces) {
       this.review = null;
       this.db.run("UPDATE handoffs SET status = 'objected', resolved_at = ? WHERE id = ?", Date.now(), replaces.uid);
       for (const agent of this.agents) agent.reviewDuty = null;
     }
-    let reviewers = this.agents.filter((agent) => agent.id !== proposer.id && !this.blockFor(agent));
+    // Who reviews is settled when it is proposed: approval given later counts from the next handoff on.
+    const eligible = this.agents.filter((agent) => agent.id !== proposer.id && this.reviews(agent));
+    let reviewers = eligible.filter((agent) => !this.blockFor(agent));
     // While files are blocked, the leaders who decide about them decide whether the handoff goes on to the others.
     const blocked = this.leadership?.readingRules() ?? [];
     const deciders = blocked.length ? this.leadership!.readingLeaders : [];
@@ -2814,7 +3791,7 @@ export class RunController {
     ).lastInsertRowid;
     const handoffId = this.db.get<{ number: number }>('SELECT number FROM handoffs WHERE id = ?', uid)!.number;
     this.keepShown(uid, files);
-    this.review = { handoffId, uid, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [], reopened: new Set(), leaderFirst: leaders.length > 0 };
+    this.review = { handoffId, uid, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [], reopened: new Set(), leaderFirst: leaders.length > 0, eligible: new Set(eligible.map((agent) => agent.id)), opinion };
     this.askToReview(reviewers, handoffId);
     const first = listed(leaders.map((agent) => agent.name));
     const who = leaders.length ? `Files are blocked from being read, so ${first}, who ${leaders.length > 1 ? 'lead the team, decide' : 'leads the team, decides'} first whether to unblock them and pass it on.`
@@ -2836,7 +3813,7 @@ export class RunController {
     review.leaderFirst = false;
     this.leadership!.unblock();
     const decided = new Set(review.verdicts.map((entry) => entry.agentId));
-    const reviewers = this.agents.filter((agent) => agent.id !== review.proposerId && !decided.has(agent.id) && !this.blockFor(agent));
+    const reviewers = this.agents.filter((agent) => agent.id !== review.proposerId && review.eligible.has(agent.id) && !decided.has(agent.id) && !this.blockFor(agent));
     review.pending = new Set(reviewers.map((agent) => agent.id));
     this.askToReview(reviewers, review.handoffId);
     const text = `${why} No file is blocked from being read any more. Handoff #${review.handoffId} ${reviewers.length ? `is now under review by ${this.namesOf(reviewers)}` : 'has no other reviewer available'}.`;
@@ -2934,7 +3911,7 @@ export class RunController {
     this.db.run("UPDATE handoffs SET status = 'objected', resolved_at = ? WHERE id = ?", Date.now(), review.uid);
     const body = `Handoff #${review.handoffId} was returned to work.${review.leaderFirst ? ' The blocked files stay blocked.' : ''} Objections:\n${objections.map((entry) => `- ${entry.name}: ${entry.issue ?? ''}`).join('\n')}`;
     // Everyone hears about the objections, which also wakes agents that were waiting.
-    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body }, 'system', { to: this.agents.map((agent) => agent.id), reason: 'handoff' });
+    this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body }, 'system', { to: this.agents.filter((agent) => this.reviews(agent) || agent.id === review.proposerId).map((agent) => agent.id), reason: 'handoff' });
     this.log(null, 'handoff', `Handoff #${review.handoffId} returned to work with ${objections.length} objection${objections.length === 1 ? '' : 's'}.`);
     this.schedulePump();
   }
@@ -3035,7 +4012,8 @@ export class RunController {
   /** Each agent's conversation once the run has ended and every turn has wound up. */
   async conversations(): Promise<Conversation[]> {
     await Promise.all(this.running);
-    return this.agents.map((agent) => ({
+    // Whoever only answers has no conversation to be asked about.
+    return this.agents.filter((agent) => !agent.voter).map((agent) => ({
       agentId: agent.id,
       name: agent.name,
       connectionId: agent.connectionId,
@@ -3088,4 +4066,37 @@ function toPromptJsonMessage(message: ChatMessage): ChatMessage {
     return { role: 'user', content: `Tool ${message.name ?? message.toolCallId ?? 'unknown'} returned: ${text}` };
   }
   return { role: message.role, content: message.content };
+}
+
+interface Section { title: string; text: string }
+
+/** A text in sections: by its Markdown headings, or else by paragraphs. */
+export function sectionsOf(text: string): Section[] {
+  const lines = text.split('\n');
+  const sections: Section[] = [];
+  let fenced = false;
+  let current: { title: string; lines: string[] } = { title: '(start)', lines: [] };
+  const close = () => { if (current.lines.join('\n').trim()) sections.push({ title: current.title, text: current.lines.join('\n').trim() }); };
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    const heading = fenced ? null : /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+    if (heading) {
+      close();
+      current = { title: heading[1]!.slice(0, 80) || '(untitled)', lines: [] };
+    } else current.lines.push(line);
+  }
+  close();
+  if (sections.length > 1) return sections;
+  // No headings: paragraphs, named by how they begin.
+  return text.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean).map((part, index) => ({ title: `${index + 1}: ${part.replace(/\s+/g, ' ').slice(0, 50)}`, text: part }));
+}
+
+/** The parts of a directive that a handoff can be held against: its list items and sentences. */
+export function directiveParts(directive: string): string[] {
+  const parts = directive.split('\n').flatMap((line) => {
+    const item = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    return item ? [item[1]!] : line.split(/(?<=[.!?])\s+/);
+  }).map((part) => part.replace(/^#+\s*/, '').trim()).filter((part) => part.length >= 12);
+  const unique = [...new Set(parts)].slice(0, 25);
+  return unique.length ? unique.map((part) => part.slice(0, 300)) : [directive.trim().slice(0, 300)];
 }

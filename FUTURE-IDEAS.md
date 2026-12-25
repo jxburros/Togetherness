@@ -94,6 +94,8 @@ Some of the prompt explains how the workspace functions, such as how to save a f
 
 ### Everywhere agents are told something
 
+Since 0.22.0 all of these are listed in one place with their exact text, in [STEERING.md](STEERING.md), and each run keeps the texts and tools it was given. Editing them is still an idea. What follows is the original one.
+
 The system prompt is not the only text that steers them, so all of these should be editable in one place:
 
 - **The system prompt.**
@@ -142,6 +144,8 @@ This matters more once agents have different abilities. Vision is the first real
 
 ### Rating how good they are
 
+The user's own rating was built in 0.22.0, as skills with four levels in a profile; see the [README](README.md#profiles). Tests, teammates' opinions and the agent's own estimate as sources of their own are still ideas. What follows is the original one.
+
 "Can do" is a yes or no. A rating says how well, and needs evidence and a date, because models change under the same name.
 
 - **Keep each source apart:** the user's rating, a test, teammates' opinions and the agent's own estimate. The gap between an agent's estimate and a test is a finding in itself, and an average would hide it.
@@ -158,6 +162,8 @@ This matters more once agents have different abilities. Vision is the first real
 An order that fits: the user's own ratings, user-defined capabilities, tests for a few of them, then ratings agents can see.
 
 ## Agent identity and history
+
+Partly built in 0.22.0: an agent is locked once it has been used, each change makes a version and a mark in its timeline, runs record the version they used, and a successor records the agent it carries on from; see the [README](README.md#locked-agents). Private notes were built in 0.18.1. Restoring an earlier version, naming the good ones and undeleting are still ideas. What follows is the original one.
 
 Each agent should be a lasting individual whose past can be looked up and brought back. If one starts behaving strangely, the user can restore settings that worked.
 

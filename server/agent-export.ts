@@ -12,6 +12,7 @@ import { tagsByAgent } from './tags.js';
 import type { RunManager } from './runner/manager.js';
 import { webReads } from './web.js';
 import type { ZipEntry } from './zip.js';
+import { LEVEL_WORDS, type Agents, type ChangeKind, type Mark } from './agents.js';
 
 /**
  * What one agent wrote, did and heard about itself, across its runs or on one
@@ -136,6 +137,35 @@ const README_LINES: Array<[string, string]> = [
   ['notes.md', 'Your own notes about it, its tags and the badges you gave it. No agent has seen these.'],
 ];
 
+const CHANGE_WORDS: Record<ChangeKind, string> = { change: 'Changed', correction: 'Corrected', profile: 'Profile changed', moved: 'Went on with another model', sunset: 'Sunset', successor: 'Successor made', note: 'Note' };
+
+/** The agent as it is now: what it runs on, its profile, where it comes from, and everything that was changed about it. */
+function aboutNow(agent: { model: string; instructions: string }, now: ReturnType<Agents['get']>): string {
+  const line = (mark: Mark) => `- ${day(mark.at)} ${clock(mark.at)} ${CHANGE_WORDS[mark.kind] ?? mark.kind}${mark.version ? `, version ${mark.version}` : ''}${mark.heavy ? '' : ' (a correction or a note: the same agent)'}${mark.reason ? `. ${mark.reason.replace(/\s*\n\s*/g, ' ')}` : ''}`
+    + mark.what.map((change) => `\n  - ${change.field}: ${excerpt(change.before) || 'nothing'} → ${excerpt(change.after) || 'nothing'}`).join('');
+  return [
+    `Now: ${agent.model}${now.lead ? `, led by ${now.lead.model}` : ''} · version ${now.version}${now.locked ? '' : ' · not locked: it has made no call yet'}${now.sunsetAt ? ` · sunset ${day(now.sunsetAt)}, so it joins no new run` : ''}${now.mayMove ? '' : ' · never goes on with another model'}`,
+    agent.instructions ? quoted(agent.instructions) : 'No instructions.',
+    ...(now.predecessors.length ? [`Carries on from ${now.predecessors.map((one) => one.name).join(', then ')}. Their history is theirs, and is linked here, not copied.`] : []),
+    ...(now.successors.length ? [`Carried on by ${now.successors.map((one) => one.name).join(', ')}.`] : []),
+    ...(now.description || now.skills.length ? ['**Profile**', ...(now.description ? [`${quoted(now.description)}${now.descriptionInherited ? '\n\nInherited, and not confirmed for this agent yet.' : ''}`] : []),
+      ...(now.skills.length ? [now.skills.map((skill) => `- ${skill.name}${skill.level ? `: ${LEVEL_WORDS[skill.level]}` : ''}${skill.remark ? ` (${skill.remark})` : ''}${skill.inherited ? ' (inherited, not confirmed)' : ''}`).join('\n')] : [])] : []),
+    ...(now.marks.length ? ['**What was changed, and marks on its timeline**', [...now.marks].reverse().map(line).join('\n')] : []),
+  ].join('\n\n');
+}
+
+/** What was different about its part on one run. */
+function partWords(stint: Stint): string[] {
+  return [
+    ...(stint.agentVersion && stint.agentVersion > 1 ? [`As version ${stint.agentVersion}.`] : []),
+    ...(stint.standby ? [stint.activatedBy ? `On standby, activated by ${stint.activatedBy}.` : 'On standby, and not activated: it took no part.'] : []),
+    ...(stint.voter ? ['As a decision model: it answered posts that asked it something, and voted.'] : []),
+    ...(stint.lead ? [`Led by ${stint.lead.model}.`] : []),
+    ...(stint.sawOwn ? ['It was shown its own profile.'] : []),
+    ...stint.takeovers.map((one) => ('passedTo' in one ? `Its work went to ${one.passedTo}${one.givenBack ? ', and came back' : ''}.` : `It took over ${one.tookOverFrom}'s work${one.givenBack ? ', and gave it back' : ''}.`)),
+  ];
+}
+
 export function buildAgentExport(db: Db, runs: RunManager, id: string, query: { parts?: unknown; run?: unknown }): Download {
   const has = chosenParts<AgentPart>(query.parts, AGENT_PARTS, STANDARD);
   const { agent, stints, whole } = find(db, runs, id, query.run);
@@ -156,18 +186,28 @@ export function buildAgentExport(db: Db, runs: RunManager, id: string, query: { 
     };
   });
   type One = (typeof record)[number];
+  const now = runs.agents.get(id);
   const notes = has.has('notes') ? notesOn(db, id).reverse() : [];
   const badges = has.has('notes') ? badgesOn(db, id, stints, whole) : [];
   const tags = has.has('notes') ? tagsByAgent(db).get(id) ?? [] : [];
 
   if (has.has('data')) entries.push({ name: 'agent.json', data: JSON.stringify({
     format: 'togetherness-agent', version: 1, parts: AGENT_PARTS.filter((part) => has.has(part)),
-    agent: { id, name: agent.name, model: agent.model, ...(has.has('setup') ? { instructions: agent.instructions } : {}), createdAt: agent.created_at, deletedAt: agent.deleted_at },
+    agent: {
+      id, name: agent.name, model: agent.model, ...(has.has('setup') ? { instructions: agent.instructions } : {}), createdAt: agent.created_at, deletedAt: agent.deleted_at,
+      ...(has.has('setup') ? {
+        version: now.version, lockedAt: now.lockedAt, sunsetAt: now.sunsetAt, mayMove: now.mayMove, lead: now.lead ? { connection: now.leadName, model: now.lead.model } : null,
+        description: now.description, skills: now.skills, predecessors: now.predecessors.map((one) => ({ id: one.id, name: one.name })), successors: now.successors.map((one) => ({ id: one.id, name: one.name })),
+        // Every change to it and every mark on its timeline, oldest first.
+        timeline: [...now.marks].reverse(),
+      } : {}),
+    },
     runs: record.map((one) => ({
       id: one.stint.runId, number: one.stint.number, title: one.stint.title, name: one.stint.name, startedAt: one.stint.startedAt, status: one.stint.status, outcome: one.stint.outcome,
       ...(has.has('setup') ? {
         directive: one.stint.directive, model: one.stint.model, connection: one.stint.connectionName, instructions: one.stint.instructions, teammates: one.stint.teammates.map((mate) => mate.name),
         turns: one.stint.turns, calls: one.stint.calls, cost: one.stint.cost, currency: one.stint.currency, filesChanged: one.stint.filesChanged,
+        agentVersion: one.stint.agentVersion, standby: one.stint.standby, activatedBy: one.stint.activatedBy, voter: one.stint.voter, lead: one.stint.lead, sawOwnProfile: one.stint.sawOwn, takeovers: one.stint.takeovers, decisions: one.stint.decisions,
       } : {}),
       ...(has.has('diary') ? { diary: one.diary } : {}),
       ...(has.has('posts') ? {
@@ -191,17 +231,19 @@ export function buildAgentExport(db: Db, runs: RunManager, id: string, query: { 
   }, null, 2) });
 
   /** One document, with a section for each run that has something for it. */
-  const document = (part: AgentPart, file: string, title: string, about: string, of: (one: One) => string[]) => {
+  const document = (part: AgentPart, file: string, title: string, about: string, of: (one: One) => string[], always = false) => {
     if (!has.has(part)) return;
     const sections = record.map((one) => ({ one, pieces: of(one) })).filter(({ pieces }) => pieces.length);
-    if (!sections.length) return;
+    if (!sections.length && !always) return;
     entries.push({ name: file, data: [`# ${agent.name}: ${title}`, ...(about ? [about] : []), ...sections.flatMap(({ one, pieces }) => [`## ${runTitle(one.stint)}`, `_${day(one.stint.startedAt)}${one.stint.name === agent.name ? '' : `, as ${one.stint.name}`}_`, ...pieces])].join('\n\n') + '\n' });
   };
   const nothing = (text: string | null) => (text === null ? 'Nothing to report.' : quoted(text));
-  document('setup', 'setup.md', 'runs and setup', `Now: ${agent.model}\n\n${agent.instructions ? quoted(agent.instructions) : 'No instructions.'}`, ({ stint }) => [
+  document('setup', 'setup.md', 'runs and setup', aboutNow(agent, now), ({ stint }) => [
     `${stint.connectionName} · ${stint.model} · ${stint.teammates.length ? `with ${stint.teammates.map((mate) => mate.name).join(', ')}` : 'alone'} · ${stint.status === 'ended' ? `ended: ${stint.outcome}` : stint.status}`,
+    ...(partWords(stint).length ? [partWords(stint).join(' ')] : []),
     '**Directive**', quoted(stint.directive), '**Instructions**', stint.instructions ? quoted(stint.instructions) : 'None.',
-  ]);
+    // What it is, was and comes from is worth having also when it has been on no run.
+  ], whole);
   document('diary', 'diary.md', 'diary', 'Teammates never saw this.', (one) => one.diary.map((entry) => `### Turn ${entry.turn}\n\n_${clock(entry.at)}_\n\n${quoted(entry.body)}`));
   document('posts', 'posts.md', 'board posts', '', (one) => [
     ...one.posts.map((post) => ({ at: post.at, text: postMarkdown(post) })),

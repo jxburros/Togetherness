@@ -6,16 +6,17 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { WebReader, type Ask } from './web.js';
 import { Access, isLoopback, type Network } from './access.js';
 import { CodeRunner } from './code.js';
-import { cleanCapabilities, storedCapabilities } from './capabilities.js';
-import { awards, badgeCounts, BADGES, changeBadgeNote, giveBadge, takeBadge } from './badges.js';
-import { Db, newId } from './db.js';
+import { Agents } from './agents.js';
+import { awards, BADGES, changeBadgeNote, giveBadge, takeBadge } from './badges.js';
+import { Db } from './db.js';
+import { labelTable, LABELS, markDecision, readLabels } from './decisions.js';
 import { deleteDiaryEntry, hideDiaryEntry } from './diary.js';
 import { EventHub } from './events.js';
 import { FolderDialog } from './folder-dialog.js';
-import { agentTotals, deletedAgents } from './history.js';
+import { deletedAgents } from './history.js';
 import { archiveBoard, boardState, createBoard, deleteGlobalPost, hideGlobalPost, listBoards } from './global-board.js';
 import { Libraries } from './libraries.js';
-import { nextLook, prunePictures, readPicture, savePicture } from './pictures.js';
+import { prunePictures, readPicture } from './pictures.js';
 import { instanceId } from './instance.js';
 import { ensureDataDir, resolveDataDir } from './paths.js';
 import { OutsideTools } from './outside-tools.js';
@@ -31,7 +32,7 @@ import { addNote, changeNote, deleteNote, notesOn } from './notes.js';
 import type { Fetch } from './registries.js';
 import { Setups } from './setups.js';
 import { forgetTool, keepEarlierDesigns, savedTools } from './space-tools.js';
-import { deleteTag, renameTag, setTags, tagMany, tagsByAgent } from './tags.js';
+import { deleteTag, renameTag, tagMany } from './tags.js';
 import { RunManager } from './runner/manager.js';
 import { Updater, type UpdateOptions } from './updates.js';
 import { Ledger } from './usage.js';
@@ -149,6 +150,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   const hub = new EventHub();
   const ledger = new Ledger(db, hub);
   const providers = new Providers(db, ledger, hub);
+  const agents = new Agents(db, hub, providers);
   const browser = options.browser === undefined ? findBrowser() : options.browser;
   const viewer = browser ? new PageViewer(browser) : null;
   const libraries = new Libraries(db, hub, dataDir, () => runs.busy(), options.libraryFetch);
@@ -350,75 +352,30 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   };
 
   // ---- agents ----
-  const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null; created_at: number; starred: number; archived_at: number | null }) =>
-    ({ createdAt: row.created_at, starred: row.starred === 1, archived: row.archived_at !== null, id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions, look: row.look, picture: row.picture, capabilitiesByHand: storedCapabilities(row.capabilities) });
-  const agentInput = (body: Record<string, unknown>) => {
-    const name = String(body.name ?? '').trim();
-    if (!name) throw new InputError('Give the agent a name.');
-    if (name.length > 40 || /[\n@,]/.test(name)) throw new InputError('Agent names are at most 40 characters, without commas, @ or line breaks.');
-    const connectionId = String(body.connectionId ?? '');
-    if (!providers.row(connectionId)) throw new InputError('Choose a provider connection.');
-    const model = String(body.model ?? '').trim();
-    if (!providers.models(connectionId).some((candidate) => candidate.model === model)) throw new InputError('Choose one of the models added to that connection.');
-    // Only what the user set by hand. Left out, an agent keeps its own unless its model changes.
-    const capabilities = body.capabilitiesByHand === undefined ? undefined : cleanCapabilities(body.capabilitiesByHand);
-    if (capabilities === null) throw new InputError('Capabilities must be a yes or no for each.');
-    return { name, connectionId, model, instructions: String(body.instructions ?? ''), capabilities: capabilities && JSON.stringify(capabilities) };
-  };
-  api.get('/agents', wrap(() => {
-    const totals = agentTotals(db);
-    const tags = tagsByAgent(db);
-    const badges = badgeCounts(db);
-    return db.all<Parameters<typeof agentView>[0]>('SELECT * FROM agents WHERE deleted_at IS NULL ORDER BY created_at')
-      .map((row) => ({ ...agentView(row), tags: tags.get(row.id) ?? [], badges: badges.get(row.id) ?? [], ...(totals.get(row.id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0 }) }));
-  }));
+  api.get('/agents', wrap(() => agents.list()));
   api.get('/agents/deleted', wrap(() => deletedAgents(db)));
+  api.get('/skills', wrap(() => agents.skillNames()));
   api.get('/agents/:id', wrap((req) => {
     const id = param(req, 'id');
-    const row = db.get<Parameters<typeof agentView>[0] & { deleted_at: number | null }>('SELECT * FROM agents WHERE id = ?', id);
-    if (!row) throw new InputError('Unknown agent.');
-    return { ...agentView(row), tags: tagsByAgent(db).get(id) ?? [], connectionName: providers.row(row.connection_id)?.name ?? null, deletedAt: row.deleted_at, notes: notesOn(db, id), badges: badgeCounts(db).get(id) ?? [], awards: awards(db, { agent: id }), history: runs.agentRuns(id) };
+    const agent = agents.get(id);
+    // What the agents it carries on from did still belongs to them, and is shown as theirs.
+    const inherited = agent.predecessors.map((earlier) => ({ agent: earlier, history: runs.agentRuns(earlier.id), awards: awards(db, { agent: earlier.id }) }));
+    return { ...agent, notes: notesOn(db, id), history: runs.agentRuns(id), inherited };
   }));
   api.get('/agents/:id/export', wrap((req, res) => send(res, buildAgentExport(db, runs, param(req, 'id'), req.query))));
   api.get('/agents/:id/export/parts', wrap((req) => agentExportParts(db, runs, param(req, 'id'), req.query.run)));
   api.post('/agents/:id/notes', wrap((req) => addNote(db, hub, param(req, 'id'), req.body?.body)));
   api.patch('/agent-notes/:id', wrap((req) => changeNote(db, hub, Number(param(req, 'id')), req.body?.body)));
   api.delete('/agent-notes/:id', wrap((req) => deleteNote(db, hub, Number(param(req, 'id')))));
-  api.post('/agents', wrap((req) => {
-    const fields = agentInput(req.body ?? {});
-    const id = newId('agent');
-    db.tx(() => {
-      const picture = req.body.picture ? savePicture(db, req.body.picture) : null;
-      db.run('INSERT INTO agents (id, name, connection_id, model, instructions, look, picture, capabilities, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        id, fields.name, fields.connectionId, fields.model, fields.instructions, nextLook(db), picture, fields.capabilities ?? null, Date.now());
-      if (req.body.tags !== undefined) setTags(db, id, req.body.tags);
-    });
-    hub.emit('agents');
-    return { id };
-  }));
-  api.patch('/agents/:id', wrap((req) => {
-    const id = param(req, 'id');
-    const fields = agentInput(req.body ?? {});
-    db.tx(() => {
-      const before = db.get<{ connection_id: string; model: string }>('SELECT connection_id, model FROM agents WHERE id = ? AND deleted_at IS NULL', id);
-      if (!before) throw new InputError('Unknown agent.');
-      db.run('UPDATE agents SET name = ?, connection_id = ?, model = ?, instructions = ? WHERE id = ?', fields.name, fields.connectionId, fields.model, fields.instructions, id);
-      // Corrections made by hand were about the old model.
-      const sameModel = before.connection_id === fields.connectionId && before.model === fields.model;
-      if (fields.capabilities !== undefined || !sameModel) db.run('UPDATE agents SET capabilities = ? WHERE id = ?', fields.capabilities ?? null, id);
-      if (req.body.tags !== undefined) setTags(db, id, req.body.tags);
-      // Leaving `picture` out keeps the current one; null goes back to the default block.
-      if (req.body.picture !== undefined) {
-        db.run('UPDATE agents SET picture = ? WHERE id = ?', req.body.picture === null ? null : savePicture(db, req.body.picture), id);
-        prunePictures(db);
-      }
-    });
-    hub.emit('agents');
-  }));
-  const deleteAgent = (id: string) => {
-    db.run('UPDATE agents SET deleted_at = ? WHERE id = ?', Date.now(), id);
-    db.run('DELETE FROM agent_tags WHERE agent_id = ?', id);
-  };
+  api.post('/agents', wrap((req) => agents.create(req.body ?? {})));
+  api.patch('/agents/:id', wrap((req) => agents.change(param(req, 'id'), req.body ?? {})));
+  api.put('/agents/:id/profile', wrap((req) => agents.setProfile(param(req, 'id'), req.body ?? {})));
+  api.post('/agents/:id/profile/confirm', wrap((req) => agents.confirmProfile(param(req, 'id'))));
+  api.post('/agents/:id/sunset', wrap((req) => agents.sunset(param(req, 'id'))));
+  api.post('/agents/:id/successor', wrap((req) => agents.successor(param(req, 'id'), req.body ?? {})));
+  api.post('/agents/:id/marks', wrap((req) => agents.addMark(param(req, 'id'), req.body?.text)));
+  api.delete('/agent-marks/:id', wrap((req) => agents.removeMark(Number(param(req, 'id')))));
+  const deleteAgent = (id: string) => agents.remove(id);
   api.delete('/agents/:id', wrap((req) => {
     deleteAgent(param(req, 'id'));
     prunePictures(db);
@@ -584,6 +541,21 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     return runs.startProgram(param(req, 'id'), Number(param(req, 'handoff')), Number(param(req, 'which')), left.signal);
   }));
   api.post('/runs/:id/leader/remove', wrap((req) => runs.controller(param(req, 'id')).removeLeader(req.body?.agent === undefined ? undefined : String(req.body.agent))));
+  // Standby agents and work that passes from one agent to another.
+  api.post('/runs/:id/activate', wrap((req) => runs.controller(param(req, 'id')).userActivate(req.body ?? {})));
+  api.post('/runs/:id/takeovers', wrap((req) => runs.controller(param(req, 'id')).userTakeover(req.body ?? {})));
+  // Decision models: what a run asked them, the user's own verdict on each, and labels on finished runs.
+  api.get('/runs/:id/decisions', wrap((req) => runs.decisions(param(req, 'id'))));
+  api.patch('/decisions/:id', wrap((req) => markDecision(db, hub, Number(param(req, 'id')), req.body ?? {})));
+  api.post('/runs/:id/labels', wrap((req) => {
+    if (moving) throw new InputError('Everything is being moved. Label the run after that.');
+    return runs.label(param(req, 'id'), req.body ?? {});
+  }));
+  api.get('/labels', wrap(() => ({ built: LABELS, own: runs.ownLabels(), runs: labelTable(db) })));
+  api.put('/labels', wrap((req) => {
+    db.setSetting('labels', readLabels(req.body?.labels));
+    hub.emit('labels');
+  }));
   api.get('/runs/:id/made/:made', wrap((req, res) => play(req, res, runs.madeFile(param(req, 'id'), Number(param(req, 'made'))))));
   api.get('/runs/:id/export', wrap((req, res) => {
     send(res, buildExport(db, runs, param(req, 'id'), req.query.parts));

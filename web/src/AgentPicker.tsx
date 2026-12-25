@@ -16,7 +16,8 @@ export function AgentPicker({ agents: everyone, connections, chosen, onChange }:
   const [freeNow, setFreeNow] = useState(false);
   const [starred, setStarred] = useState(false);
   // One that was chosen before it was archived can still be seen and taken off.
-  const agents = everyone.filter((agent) => !agent.archived || chosen.includes(agent.id));
+  // A sunset agent joins no new run.
+  const agents = everyone.filter((agent) => (!agent.archived && !agent.sunsetAt) || chosen.includes(agent.id));
   const all = listed(agents, connections);
   // A tag that was just taken off its last agent no longer narrows anything.
   const wanted = tags.filter((tag) => agents.some((agent) => agent.tags.includes(tag)));
@@ -54,7 +55,8 @@ export function AgentPicker({ agents: everyone, connections, chosen, onChange }:
             <input type="checkbox" checked={chosen.includes(agent.id)} onChange={() => toggle(agent.id)} />
             <AgentIcon agent={agent} size={36} />
             <span className="tile-text">
-              <span><strong>{agent.name}</strong><span className="small muted">{agent.model}</span></span>
+              <span><strong>{agent.name}</strong><span className="small muted">{agent.model}{agent.lead ? `, led by ${agent.lead.model}` : ''}</span></span>
+              {agent.decider ? <span className="small">A decision model: it answers and votes, and cannot write.</span> : null}
               {free ? <span><FreeChip free={free} /></span> : null}
               <span className="small">{agent.instructions || <span className="muted">No instructions</span>}</span>
             </span>

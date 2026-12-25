@@ -99,7 +99,9 @@ describe('moving to another computer', () => {
     expect(fs.readFileSync(path.join(place, 'deep', '.git', 'config'), 'utf8')).toBe('git');
     expect(fs.readFileSync(path.join(place, 'é long name '.padEnd(140, 'x')))).toEqual(Buffer.from([0, 1, 2, 255]));
     expect(fs.existsSync(path.join(place, 'node_modules'))).toBe(false);
-    expect((await get(other, '/setups'))[0]).toMatchObject({ name: 'Usual', notes: [], form: { agentIds: agents } });
+    // The stand-in provider runs on the computer itself, like Ollama. Its connection came along, and says that what it reached may not be here.
+    expect(sent.body.local).toEqual([{ connection: 'Main', models: ['fake-team'], decision: [] }]);
+    expect((await get(other, '/setups'))[0]).toMatchObject({ name: 'Usual', notes: [expect.stringMatching(/^Main reached a program on the computer this was moved from, and has not been tested here\. Ada, Bo, Cy need a model from it\./)], form: { agentIds: agents } });
     expect(other.db.get<{ api_key: string }>('SELECT api_key FROM secrets')!.api_key).toBe('sk-very-secret');
     expect(fs.readdirSync(dataDir).filter((name) => /^(arriv|moving)/.test(name))).toEqual([]);
     expect(fs.readdirSync(dataDir).some((name) => /^before-move-.*\.sqlite$/.test(name))).toBe(true);
@@ -167,6 +169,10 @@ describe('moving to another computer', () => {
     const connection = await h.addConnection('Main');
     const id = await h.addAgent('Ada', connection);
     const { id: run } = await h.api('POST', '/runs', { directive: 'x', agentIds: [id], folder: h.folder });
+    expect((await download(h.app, '')).status).toBe(400);
+    // Nor while one is paused: it could be resumed, and would then go on in two places.
+    await h.api('POST', `/runs/${run}/pause`);
+    await h.waitFor(async () => (await h!.api('GET', `/runs/${run}`)).run.status === 'paused', 'the run to pause');
     expect((await download(h.app, '')).status).toBe(400);
     await h.api('POST', `/runs/${run}/stop`);
   });

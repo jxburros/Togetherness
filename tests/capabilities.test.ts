@@ -122,11 +122,14 @@ describe('who is told', () => {
     expect(ada + bo).not.toMatch(/(Ada|Bo)'s model/);
   });
 
-  it('tells everyone about everyone', async () => {
+  it('lets everyone look everyone up, instead of handing the list out', async () => {
     const { ada, bo } = await told('all');
-    expect(ada).toContain("Bo's model: text.");
-    expect(bo).toContain("Ada's model: text, vision (image input).");
-    expect(ada).toContain('Every agent has been given this list.');
+    // Its own is in its prompt; a teammate's is in that teammate's profile, which opens with a tool.
+    expect(ada).toContain('Your model: text, vision (image input).');
+    expect(ada).toContain("Every agent can look up its teammates' capabilities with teammate_profile, and they yours.");
+    expect(ada + bo).not.toMatch(/(Ada|Bo)'s model/);
+    const tools = JSON.parse(h!.fake.rawBodies[0]!).tools.map((tool: any) => tool.function.name);
+    expect(tools).toContain('teammate_profile');
   });
 
   it('refuses any other choice', async () => {

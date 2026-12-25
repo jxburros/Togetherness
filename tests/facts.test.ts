@@ -68,7 +68,7 @@ describe('in a run', () => {
   it('says what an agent\'s context limit is worth here, when agents are told about models', async () => {
     const { state, system, conn } = await run({ capabilityView: 'all' });
     expect(system).toContain('- Your model: text. Context limit: 300,000 tokens. Longest reply: 50,000 tokens. Knowledge cutoff: March 2025.');
-    expect(system).toContain("- Bo's model: text. Context limit: 300,000 tokens.");
+    expect(system).not.toContain("Bo's model");
     expect(system).toMatch(/earlier turns are removed once your conversation passes about [\d,]+ characters/);
     expect(state.agents[0].facts).toEqual({ context: 300_000, output: 50_000, knowledge: '2025-03' });
     // Measured from the calls just made.

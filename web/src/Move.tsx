@@ -7,7 +7,7 @@ interface Plan {
   folders: Array<{ id: string; path: string; name: string | null; runs: number[]; files: number; bytes: number; skipped: number }>;
 }
 interface Here { runs: number; agents: number; into: string; restarts: boolean; allowed: boolean; /** What was brought in waits for the restart. */ arrived: boolean }
-interface Arrival { runs: number; agents: number; folders: number; keys: boolean; needKeys: string[]; notMoved: string[]; from: string }
+interface Arrival { runs: number; agents: number; folders: number; keys: boolean; needKeys: string[]; notMoved: string[]; local?: Array<{ connection: string; models: string[]; decision: string[] }>; from: string }
 
 const size = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(bytes >= 1e7 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1000))} KB`);
 
@@ -144,6 +144,12 @@ function Arrived({ arrival, restarts }: { arrival: Arrival; restarts: boolean })
       <h3>{back ? 'Everything is here' : 'Everything has arrived'}</h3>
       <p>{arrival.runs === 1 ? '1 run' : `${arrival.runs} runs`}, {arrival.agents === 1 ? '1 agent' : `${arrival.agents} agents`} and {arrival.folders === 1 ? '1 folder' : `${arrival.folders} folders`}.</p>
       {arrival.needKeys.length ? <p>Enter the API key again under Providers for: <strong>{arrival.needKeys.join(', ')}</strong>.</p> : null}
+      {arrival.local?.length ? (
+        <div>
+          <p>These connections reached a program on the other computer, such as Ollama. The connections came along. The models did not: install them here, or point the connection at the other computer, and test it under Providers. Until then a run or a setup that needs one says so.</p>
+          <ul>{arrival.local.map((one) => <li key={one.connection}><strong>{one.connection}</strong>: {one.models.join(', ') || 'no models'}{one.decision.length ? <> (decision model{one.decision.length === 1 ? '' : 's'}: {one.decision.join(', ')})</> : null}</li>)}</ul>
+        </div>
+      ) : null}
       {arrival.notMoved.length ? <p className="small">Folders that did not come along: {arrival.notMoved.map((folder, index) => <span key={folder}>{index ? ', ' : ''}<code>{folder}</code></span>)}. Their runs keep their pages and records.</p> : null}
       <p className="small">Now delete the file{arrival.keys ? ', which has your API keys in it,' : ''} on both computers.</p>
       {back ? <button className="btn primary" onClick={() => { window.location.hash = '/runs'; window.location.reload(); }}>Open it</button>

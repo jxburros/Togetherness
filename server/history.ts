@@ -1,4 +1,4 @@
-import type { Db } from './db.js';
+import { parseJson, type Db } from './db.js';
 import { InputError } from './providers.js';
 import type { ReportCards } from './runner/cards.js';
 import { cappedCost, type RequestRow } from './usage.js';
@@ -10,7 +10,7 @@ export interface AgentTotals { runs: number; lastRunAt: number | null; diaryEntr
 /** How much each agent has done, for the lists of agents. */
 export function agentTotals(db: Db): Map<string, AgentTotals> {
   const totals = new Map<string, AgentTotals>();
-  for (const row of db.all<{ agent_id: string; runs: number; last: number }>('SELECT ra.agent_id, COUNT(*) AS runs, MAX(r.started_at) AS last FROM run_agents ra JOIN runs r ON r.id = ra.run_id GROUP BY ra.agent_id')) {
+  for (const row of db.all<{ agent_id: string; runs: number; last: number }>('SELECT ra.agent_id, COUNT(*) AS runs, MAX(r.started_at) AS last FROM run_agents ra JOIN runs r ON r.id = ra.run_id WHERE ra.standby = 0 OR ra.activated_at IS NOT NULL GROUP BY ra.agent_id')) {
     totals.set(row.agent_id, { runs: row.runs, lastRunAt: row.last, diaryEntries: 0 });
   }
   for (const row of db.all<{ agent_id: string; entries: number }>('SELECT agent_id, COUNT(*) AS entries FROM diary_entries GROUP BY agent_id')) {
@@ -32,6 +32,7 @@ export function deletedAgents(db: Db) {
 interface StintRow {
   run_id: string; number: number; title: string | null; directive: string; status: string; outcome: string | null; started_at: number; active_ms: number;
   name: string; connection_name: string; model: string; instructions: string; turns: number; calls: number;
+  standby: number; activated_by: string | null; activated_at: number | null; agent_version: number | null; saw_own: number; kind: string | null; lead: string | null;
 }
 
 /** Every run an agent was on, newest first, with what it did there, what it wrote and what was said about it. */
@@ -50,6 +51,8 @@ export function agentRuns(db: Db, cards: ReportCards, agentId: string) {
   const requests = group(db.all<RequestRow & { run_id: string; currency: string; purpose: string | null }>('SELECT * FROM requests WHERE agent_id = ? AND run_id IS NOT NULL', agentId));
   const files = group(db.all<{ run_id: string; files: number }>('SELECT run_id, COUNT(DISTINCT path) AS files FROM file_changes WHERE agent_id = ? GROUP BY run_id', agentId));
   const proposed = group(db.all<{ run_id: string; status: string }>('SELECT run_id, status FROM handoffs WHERE proposer_id = ? ORDER BY id', agentId));
+  const passed = group(db.all<{ run_id: string; from_id: string; from_name: string; to_name: string | null; created_at: number; given_back_at: number | null }>('SELECT run_id, from_id, from_name, to_name, created_at, given_back_at FROM takeovers WHERE from_id = ? OR to_id = ? ORDER BY id', agentId, agentId));
+  const decided = group(db.all<{ run_id: string; n: number }>("SELECT run_id, COUNT(*) AS n FROM decisions WHERE agent_id = ? AND use IN ('vote', 'lead') GROUP BY run_id", agentId));
 
   return stints.map((stint) => {
     const id = stint.run_id;
@@ -68,6 +71,18 @@ export function agentRuns(db: Db, cards: ReportCards, agentId: string) {
       connectionName: stint.connection_name,
       model: stint.model,
       instructions: stint.instructions,
+      /** The version of the agent this run used. Null on runs from before versions were kept. */
+      agentVersion: stint.agent_version,
+      /** It was picked to stand by. `activatedBy` is null while nobody called it, and then it took no part. */
+      standby: stint.standby === 1,
+      activatedBy: stint.activated_by,
+      /** Its own description or skills were in its prompt. */
+      sawOwn: stint.saw_own === 1,
+      voter: stint.kind === 'voter',
+      lead: parseJson<{ connectionName: string; model: string } | null>(stint.lead, null),
+      /** Work that went from it or came to it. */
+      takeovers: (passed.get(id) ?? []).map((entry) => (entry.from_id === agentId ? { passedTo: entry.to_name ?? 'the team', at: entry.created_at, givenBack: entry.given_back_at !== null } : { tookOverFrom: entry.from_name, at: entry.created_at, givenBack: entry.given_back_at !== null })),
+      decisions: decided.get(id)?.[0]?.n ?? 0,
       turns: stint.turns,
       // Counted here because a run in progress only stores its own count now and then.
       calls: requests.has(id) ? requests.get(id)!.filter((row) => row.purpose === null).length : stint.calls,
@@ -77,7 +92,7 @@ export function agentRuns(db: Db, cards: ReportCards, agentId: string) {
       handoffsProposed: handoffs.length,
       handoffAccepted: handoffs.some((handoff) => handoff.status === 'accepted'),
       teammates: db.all<{ agent_id: string; name: string; look: number | null; picture: string | null; position: number }>(
-        'SELECT agent_id, name, look, picture, position FROM run_agents WHERE run_id = ? AND agent_id != ? ORDER BY position', id, agentId,
+        'SELECT agent_id, name, look, picture, position FROM run_agents WHERE run_id = ? AND agent_id != ? AND (standby = 0 OR activated_at IS NOT NULL) ORDER BY position', id, agentId,
       ).map((mate) => ({ id: mate.agent_id, name: mate.name, look: mate.look ?? mate.position, picture: mate.picture })),
       diary: (diary.get(id) ?? []).map((entry) => ({ id: entry.id, agentId, agent: entry.agent_name, turn: entry.turn, body: entry.body, at: entry.created_at, hidden: entry.hidden_at !== null })),
       cards: all.filter((card) => card.agentId === agentId && card.status === 'answered'),

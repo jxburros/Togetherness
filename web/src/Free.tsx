@@ -150,7 +150,7 @@ export function SpendingChoice({ connections, spending, fallback, onChange }: { 
       {spending !== 'free_first' && others.length ? (
         <label>When an agent would have to stop
           <select value={chosen} onChange={(event) => onChange({ fallback: event.target.value })}><option value="">It stops</option>{others.map((one) => <option key={one.key} value={one.key}>Go on with {one.text}</option>)}</select>
-          <span className="hint">{chosen ? 'It keeps its conversation and stays on that model for the rest of the run. Leave this off when you compare models.' : 'It could go on with a free or local model instead.'}</span>
+          <span className="hint">{chosen ? 'It keeps its conversation and stays on that model for the rest of the run, so for that run it is no longer the agent it was. Its timeline gets a heavy mark for it. An agent can be set never to move, on its own page; its work can go to another agent instead, under takeovers. Leave this off when you compare models.' : 'It could go on with a free or local model instead. That changes who the agent is for the run.'}</span>
         </label>
       ) : null}
     </div>

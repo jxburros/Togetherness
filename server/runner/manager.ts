@@ -5,7 +5,7 @@ import { isCapabilityView, storedCapabilities, type CapabilityView } from '../ca
 import type { CodeRunner } from '../code.js';
 import { diaryOf } from '../diary.js';
 import { NO_EXTRAS, type HandoffExtras } from '../handoff.js';
-import { leadershipOf, rulesOf, ruleText } from '../leadership.js';
+import { leadershipOf, leadershipView } from '../leadership.js';
 import { privateMessagesOf } from '../private-messages.js';
 import { spaceOf } from '../space.js';
 import { readWebAccess, storedWebAccess, webReads, webRequests, WebReader, type WebAccess } from '../web.js';
@@ -27,6 +27,11 @@ import { ProviderGate } from './gate.js';
 import { prunePictures } from '../pictures.js';
 import { FACTORY_DEFAULTS, limitsFromDefaults, mergeDefaults, mergeLimits, readLimit, type Limits, type RunDefaults, type RunOptions } from './limits.js';
 import { RunController, type AgentSeed, type Fallback } from './run.js';
+import { Agents, storedProfile, type ShownProfile } from '../agents.js';
+import { Decider, DecisionError, decisionsOf, decisionTotals, labelsOf, LABELS, readDecisions, recordDecision, storedDecisions, usesDecisions, NO_DECISIONS, DEFAULT_CERTAINTY, type Label } from '../decisions.js';
+import { storedReserved } from '../leadership.js';
+import { USER_ID } from '../board.js';
+import { readProfiles, readTakeover, storedProfiles, storedTakeover, type Task } from './team.js';
 
 const MAX_TITLE_CHARS = 80;
 
@@ -71,6 +76,11 @@ interface RunRow {
   fallback: string | null;
   global_board_id: string | null;
   global_seen: number;
+  /** Who sees which part of profiles, what is reserved for leadership, what becomes of an agent's work, and what decision models are used for. Null for none. */
+  profiles: string | null;
+  reserved: string | null;
+  takeover: string | null;
+  decisions: string | null;
   number: number;
   title: string | null;
   own_folder: number;
@@ -105,6 +115,16 @@ interface RunAgentRow {
   moved_to: string | null;
   turns: number;
   calls: number;
+  standby: number;
+  activated_by: string | null;
+  activated_at: number | null;
+  task: string | null;
+  profile: string | null;
+  agent_version: number | null;
+  saw_own: number;
+  may_move: number;
+  kind: string | null;
+  lead: string | null;
 }
 
 interface HandoffRow {
@@ -163,7 +183,11 @@ export class RunManager {
   /** The user's own programs that agents can be given. Set once the app has them. */
   outside: OutsideTools | null = null;
 
-  constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, dataDir: string, private viewer: PageViewer | null = null, private code: CodeRunner | null = null, private webReader = new WebReader()) {
+  /** Agents as they are now, with their profiles and what was changed about them. */
+  readonly agents: Agents;
+
+  constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, dataDir: string, private viewer: PageViewer | null = null, private code: CodeRunner | null = null, private webReader = new WebReader(), readonly decider = new Decider(db, providers, ledger)) {
+    this.agents = new Agents(db, hub, providers);
     this.folders = new Folders(db, hub, dataDir);
     this.cards = new ReportCards(db, hub, providers, ledger, this.gate);
   }
@@ -223,6 +247,7 @@ export class RunManager {
   async close(): Promise<void> {
     this.closed = true;
     for (const run of this.activeRuns()) run.stop();
+    this.decider.close();
     await this.cards.close();
   }
 
@@ -237,11 +262,14 @@ export class RunManager {
     return run;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; web?: unknown; postsAs?: unknown; tools?: unknown; spending?: unknown; fallback?: unknown; globalBoardId?: unknown; secrets?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; standbyIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; web?: unknown; postsAs?: unknown; tools?: unknown; spending?: unknown; fallback?: unknown; globalBoardId?: unknown; secrets?: unknown; profiles?: unknown; reserved?: unknown; takeover?: unknown; decisions?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
     if (ids.length === 0) throw new InputError('Select at least one agent.');
+    // Agents that stand by: picked now, and no part of the run until somebody activates them.
+    const standbyIds = Array.isArray(input.standbyIds) ? [...new Set(input.standbyIds.map(String))] : [];
+    if (standbyIds.some((id) => ids.includes(id))) throw new InputError('An agent is either on the team or on standby, not both.');
     // A new folder is only made once nothing else can refuse the run.
     const ownFolder = input.newFolder === true;
     const place = ownFolder ? this.folders.forNewRun() : this.folders.check(input.folderId ? this.folders.pathOf(input.folderId) : input.folder);
@@ -252,57 +280,86 @@ export class RunManager {
     const sharedSpace = input.sharedSpace === true;
     const runCode = input.runCode === true;
     const web = readWebAccess(input.web);
-    const grants = this.outside?.grants(input.tools, ids) ?? [];
+    const grants = this.outside?.grants(input.tools, [...ids, ...standbyIds]) ?? [];
     const spending = (input.spending ?? 'as_set') as Spending;
     if (!SPENDINGS.includes(spending)) throw new InputError('Choose what the run may spend: as_set, free_only or free_first.');
     const fallback = this.readFallback(input.fallback, spending);
-    const teamwork = {
-      spending, fallback, privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web), alerts: input.postsAs === 'alerts', ...this.outsideFor(grants) };
+    const profiles = readProfiles(input.profiles);
+    const reserved = storedReserved(JSON.stringify(input.reserved ?? null));
+    if ((reserved.activate || reserved.handoff || reserved.rules) && input.leaders !== true) throw new InputError('Reserving something for leadership needs a team that can name leaders. Turn that on as well.');
+    const decisions = readDecisions(input.decisions);
+    if (decisions.model === null && (decisions.ask || [decisions.routing, decisions.circles, decisions.help, decisions.opinion].some((mode) => mode !== 'off'))) throw new InputError('Choose the decision model that this run asks.');
+    if (usesDecisions(decisions)) {
+      const problem = this.decider.problem(decisions.model);
+      if (problem) throw new InputError(problem);
+    }
     if (!['alerts', 'full', undefined, null].includes(input.postsAs as string)) throw new InputError('Choose how agents get posts: alerts or full.');
     const globalBoardId = boardForRun(this.db, input.globalBoardId);
     const globalSeen = newestGlobalPost(this.db);
 
     const secrets = secretsFor(input.secrets, ids);
-    const seeds: Array<AgentSeed & { look: number; picture: string | null }> = [];
-    for (const [position, id] of ids.entries()) {
-      const agent = this.db.get<{ id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null }>(
+    const seeds: Array<AgentSeed & { look: number; picture: string | null; version: number; profile: ShownProfile }> = [];
+    for (const [position, id] of [...ids, ...standbyIds].entries()) {
+      const agent = this.db.get<{ id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null; sunset_at: number | null; version: number; may_move: number; lead_connection_id: string | null; lead_model: string | null }>(
         'SELECT * FROM agents WHERE id = ? AND deleted_at IS NULL', id,
       );
       if (!agent) throw new InputError('One of the selected agents no longer exists.');
-      const problem = this.problemWith(agent.name, agent.connection_id, agent.model) ?? this.notFree(agent.name, agent.connection_id, agent.model, spending);
-      if (problem) throw new InputError(problem);
+      if (agent.sunset_at !== null) throw new InputError(`${agent.name} is sunset and joins no new run. Its successor can.`);
+      const standby = standbyIds.includes(id);
+      const voter = this.providers.isDecision(agent.connection_id, agent.model);
+      if (voter && standby) throw new InputError(`${agent.name} is a decision model, which answers and cannot write, so it cannot stand by. Put it on the team.`);
+      const problem = this.problemWith(agent.name, agent.connection_id, agent.model) ?? this.notFree(agent.name, agent.connection_id, agent.model, spending)
+        ?? (voter ? this.decider.problem({ connectionId: agent.connection_id, model: agent.model }) : null)
+        ?? (agent.lead_connection_id && agent.lead_model ? this.decider.problem({ connectionId: agent.lead_connection_id, model: agent.lead_model }) : null);
+      if (problem) throw new InputError(standby ? `${agent.name} cannot stand by: ${problem}` : problem);
       const conn = this.providers.row(agent.connection_id)!;
-      seeds.push({ id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, secret: secrets.get(agent.id) ?? null, look: agent.look, picture: agent.picture, capabilities: { ...this.providers.capabilitiesOf(conn.id, agent.model), ...storedCapabilities(agent.capabilities) }, facts: this.providers.factsFor(conn.id, agent.model) });
+      const lead = agent.lead_connection_id && agent.lead_model ? { connectionId: agent.lead_connection_id, connectionName: this.providers.row(agent.lead_connection_id)?.name ?? '', model: agent.lead_model } : null;
+      seeds.push({
+        id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, secret: secrets.get(agent.id) ?? null, look: agent.look, picture: agent.picture,
+        capabilities: { ...this.providers.capabilitiesOf(conn.id, agent.model), ...storedCapabilities(agent.capabilities) }, facts: this.providers.factsFor(conn.id, agent.model),
+        profile: this.agents.shown(agent.id), mayMove: agent.may_move === 1, standby, kind: voter ? 'voter' : null, lead, version: agent.version,
+      });
     }
     const names = seeds.map((seed) => seed.name.toLowerCase());
     if (new Set(names).size !== names.length) throw new InputError('Agents on one run need different names, because they address each other by name.');
+    const writers = seeds.filter((seed) => !seed.standby && seed.kind !== 'voter').map((seed) => seed.id);
+    if (!writers.length) throw new InputError('A team needs at least one agent that can write. A decision model only answers.');
+    const takeover = readTakeover(input.takeover, seeds.filter((seed) => seed.kind !== 'voter').map((seed) => seed.id));
 
     // The order of first posts: every agent's id in turn, or 'random'. Left out, there is no opening round and everyone starts at once.
     let postingOrder: string[] | 'random' | null = null;
     if (input.postingOrder === 'random') postingOrder = 'random';
     else if (input.postingOrder !== undefined && input.postingOrder !== null) {
-      const order = Array.isArray(input.postingOrder) ? input.postingOrder.map(String) : [];
-      if (order.length !== ids.length || new Set(order).size !== ids.length || !order.every((id) => ids.includes(id))) throw new InputError('The posting order must name every selected agent once.');
+      // Whoever only answers makes no first post, whether or not it was listed.
+      const order = (Array.isArray(input.postingOrder) ? input.postingOrder.map(String) : []).filter((id) => writers.includes(id) || !ids.includes(id));
+      if (order.length !== writers.length || new Set(order).size !== writers.length || !order.every((id) => writers.includes(id))) throw new InputError('The posting order must name every selected agent once.');
       postingOrder = order;
     }
 
     // Anything not given falls back to the saved defaults.
     const limits = mergeLimits(limitsFromDefaults(this.defaults()), input);
     const { maxCalls, maxMinutes, turnSteps, ...options } = limits;
+    const teamwork = {
+      spending, fallback, privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web), alerts: input.postsAs === 'alerts', ...this.outsideFor(grants),
+      profiles, reserved, takeover, decisions: { setup: decisions, decider: this.decider } };
 
     const id = newId('run');
     const number = this.db.get<{ next: number }>('SELECT COALESCE(MAX(number), 0) + 1 AS next FROM runs')!.next;
     const folder = ownFolder ? this.folders.makeForRun(number) : place;
+    const chosen = <T,>(value: T, any: boolean) => (any ? JSON.stringify(value) : null);
     // The run keeps its own copy of the directive, roster and instructions; later edits to agents do not change it.
     this.db.tx(() => {
       this.db.run(
-        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, shared_space, run_code, global_board_id, global_seen, started_at, number, own_folder, private_messages, leaders, web, posts_as, posting_order, outside, spending, fallback) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, shared_space, run_code, global_board_id, global_seen, started_at, number, own_folder, private_messages, leaders, web, posts_as, posting_order, outside, spending, fallback, profiles, reserved, takeover, decisions) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, sharedSpace ? 1 : 0, runCode ? 1 : 0, globalBoardId, globalSeen, Date.now(), number, ownFolder ? 1 : 0, teamwork.privateMessages ? 1 : 0, teamwork.leaders ? 1 : 0, web && JSON.stringify(web), teamwork.alerts ? 'alerts' : null, postingOrder && JSON.stringify(postingOrder), grants.length ? JSON.stringify(grants) : null, spending === 'as_set' ? null : spending, fallback && JSON.stringify(fallback),
+        chosen(profiles, Object.values(profiles).some((group) => Object.values(group).some(Boolean))), chosen(reserved, reserved.activate || reserved.handoff || reserved.rules), chosen(takeover, takeover.mode !== 'wait' || Object.keys(takeover.agents).length > 0),
+        chosen(decisions, JSON.stringify(decisions) !== JSON.stringify(NO_DECISIONS)),
       );
       for (const seed of seeds) {
         this.db.run(
-          'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions, look, picture, capabilities, facts, secret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions, look, picture, capabilities, facts, secret, standby, profile, agent_version, may_move, kind, lead, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           id, seed.id, seed.position, seed.name, seed.connectionId, seed.connectionName, seed.model, seed.instructions, seed.look, seed.picture, JSON.stringify(seed.capabilities), JSON.stringify(seed.facts), seed.secret,
+          seed.standby ? 1 : 0, JSON.stringify(seed.profile), seed.version, seed.mayMove ? 1 : 0, seed.kind ?? null, seed.lead ? JSON.stringify(seed.lead) : null, seed.standby ? 'standby' : seed.kind === 'voter' ? 'waiting' : 'ready',
         );
       }
     });
@@ -389,15 +446,22 @@ export class RunManager {
     const place = cleared ? this.folders.forNewRun() : this.folders.check(row.folder);
     this.checkFree(place, cleared);
     const agents = this.db.all<RunAgentRow>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', id);
-    const seeds: AgentSeed[] = agents.map((agent) => ({
-      id: agent.agent_id, position: agent.position, name: agent.name, connectionId: agent.connection_id, connectionName: agent.connection_name, model: agent.model, instructions: agent.instructions, secret: agent.secret,
-      capabilities: storedCapabilities(agent.capabilities),
-      facts: storedFacts(agent.facts),
-      earlier: { turns: agent.turns, calls: agent.calls, absent: this.problemWith(agent.name, agent.connection_id, agent.model) },
-    }));
-    if (seeds.every((seed) => seed.earlier!.absent)) throw new InputError(`Nobody on this team can work now. ${seeds.map((seed) => seed.earlier!.absent).join(' ')}`);
+    // The team keeps those it had activated. The rest of the standby agents are on standby again.
+    const seeds: AgentSeed[] = agents.map((agent) => {
+      const onTeam = agent.standby === 0 || agent.activated_at !== null;
+      return {
+        id: agent.agent_id, position: agent.position, name: agent.name, connectionId: agent.connection_id, connectionName: agent.connection_name, model: agent.model, instructions: agent.instructions, secret: agent.secret,
+        capabilities: storedCapabilities(agent.capabilities),
+        facts: storedFacts(agent.facts),
+        profile: storedProfile(agent.profile), mayMove: agent.may_move !== 0, standby: agent.standby === 1, kind: agent.kind === 'voter' ? 'voter' as const : null, lead: parseJson<AgentSeed['lead']>(agent.lead, null),
+        activated: agent.standby === 1 && agent.activated_at !== null ? { by: agent.activated_by ?? 'Jeffrey', task: parseJson<Task | null>(agent.task, null) } : null,
+        ...(onTeam ? { earlier: { turns: agent.turns, calls: agent.calls, absent: this.problemWith(agent.name, agent.connection_id, agent.model) } } : {}),
+      };
+    });
+    const team = seeds.filter((seed) => seed.earlier && seed.kind !== 'voter');
+    if (team.every((seed) => seed.earlier!.absent)) throw new InputError(`Nobody on this team can work now. ${team.map((seed) => seed.earlier!.absent).join(' ')}`);
     const asked = Array.isArray(input.mentions) ? input.mentions.map(String) : [];
-    const gone = seeds.find((seed) => seed.earlier!.absent && asked.includes(seed.name));
+    const gone = seeds.find((seed) => seed.earlier?.absent && asked.includes(seed.name));
     if (gone) throw new InputError(gone.earlier!.absent!);
 
     const more = mergeLimits(limitsFromDefaults(this.defaults()), { maxCalls: input.maxCalls, maxMinutes: input.maxMinutes });
@@ -424,13 +488,14 @@ export class RunManager {
     this.db.run('UPDATE notifications SET delivered_at = ? WHERE run_id = ? AND delivered_at IS NULL', Date.now(), id);
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
       { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.number ?? null },
-      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)), alerts: row.posts_as === 'alerts', spending: row.spending ?? 'as_set', fallback: parseJson<Fallback | null>(row.fallback, null), ...this.outsideFor(parseJson<Grant[]>(row.outside, [])) });
+      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)), alerts: row.posts_as === 'alerts', spending: row.spending ?? 'as_set', fallback: parseJson<Fallback | null>(row.fallback, null), ...this.outsideFor(parseJson<Grant[]>(row.outside, [])),
+        profiles: storedProfiles(row.profiles), reserved: storedReserved(row.reserved), takeover: storedTakeover(row.takeover), decisions: { setup: storedDecisions(row.decisions), decider: this.decider } });
     const { maxCalls: _calls, maxMinutes: _minutes, turnSteps: _steps, ...options } = limits;
     // A message the board refuses leaves the run as it was.
     try { controller.userPost({ body: input.body, mentions: asked }); } catch (error) { giveUp(error); }
     this.db.run('UPDATE run_agents SET moved_to = NULL WHERE run_id = ?', id);
     this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, archived_at = NULL, folder = ?, cleared_at = NULL, max_calls = ?, max_minutes = ?, options = ? WHERE id = ?", folder, limits.maxCalls, limits.maxMinutes, JSON.stringify(options), id);
-    for (const seed of seeds) this.db.run('UPDATE run_agents SET state = ?, state_detail = ? WHERE run_id = ? AND agent_id = ?', seed.earlier!.absent ? 'blocked' : 'ready', seed.earlier!.absent, id, seed.id);
+    for (const seed of seeds) if (seed.earlier) this.db.run('UPDATE run_agents SET state = ?, state_detail = ? WHERE run_id = ? AND agent_id = ?', seed.earlier.absent ? 'blocked' : 'ready', seed.earlier.absent, id, seed.id);
     this.active.set(id, controller);
     controller.start(() => this.ended(controller));
     this.hub.emit('runs');
@@ -448,7 +513,7 @@ export class RunManager {
     let rows = this.db.all<RunRow>(`SELECT * FROM runs WHERE deleted_at IS NULL AND archived_at IS ${input.archived ? 'NOT ' : ''}NULL ORDER BY started_at DESC, number DESC`);
     if (words.length) {
       const teams = new Map<string, string>();
-      for (const row of this.db.all<{ run_id: string; name: string }>('SELECT run_id, name FROM run_agents')) teams.set(row.run_id, `${teams.get(row.run_id) ?? ''} ${row.name}`);
+      for (const row of this.db.all<{ run_id: string; name: string }>('SELECT run_id, name FROM run_agents WHERE standby = 0 OR activated_at IS NOT NULL')) teams.set(row.run_id, `${teams.get(row.run_id) ?? ''} ${row.name}`);
       const text = (row: RunRow) => `run ${row.number} ${row.title ?? ''} ${row.directive} ${row.folder} ${teams.get(row.id) ?? ''}`.toLowerCase();
       rows = rows.filter((row) => { const all = text(row); return words.every((word) => all.includes(word)); });
     }
@@ -477,7 +542,7 @@ export class RunManager {
         title: row.title,
         /** How the latest handoff begins. */
         handoff: this.handoffStart(row.id),
-        agents: this.db.all<Pick<RunAgentRow, 'agent_id' | 'name' | 'look' | 'picture' | 'position' | 'calls'>>('SELECT agent_id, name, look, picture, position, calls FROM run_agents WHERE run_id = ? ORDER BY position', row.id)
+        agents: this.db.all<Pick<RunAgentRow, 'agent_id' | 'name' | 'look' | 'picture' | 'position' | 'calls'>>('SELECT agent_id, name, look, picture, position, calls FROM run_agents WHERE run_id = ? AND (standby = 0 OR activated_at IS NOT NULL) ORDER BY position', row.id)
           .map((agent) => ({ id: agent.agent_id, name: agent.name, look: agent.look ?? agent.position, picture: agent.picture, calls: agent.calls })),
       };
     });
@@ -628,6 +693,11 @@ export class RunManager {
         postsAs: row.posts_as === 'alerts' ? 'alerts' : 'full',
         spending: row.spending ?? 'as_set',
         fallback: parseJson<Fallback | null>(row.fallback, null),
+        /** Which parts of profiles agents are shown, what is reserved for leadership, and what becomes of the work of an agent that cannot go on. */
+        profiles: storedProfiles(row.profiles),
+        reserved: storedReserved(row.reserved),
+        takeover: storedTakeover(row.takeover),
+        decisionSetup: storedDecisions(row.decisions),
         /** The user's tools it was given; `agents` is null for everyone. */
         tools: parseJson<Grant[]>(row.outside, []).map(({ id: tool, name, agents }) => ({ id: tool, name, agents: agents && agentRows.filter((agent) => agents.includes(agent.agent_id)).map((agent) => agent.name) })),
         globalBoard: row.global_board_id ? { id: row.global_board_id, name: boardName(this.db, row.global_board_id) } : null,
@@ -654,6 +724,18 @@ export class RunManager {
         state: agent.state,
         detail: agent.state_detail,
         movedTo: parseJson<{ connection: string; model: string } | null>(agent.moved_to, null),
+        /** Picked to stand by. Until `activatedBy` is set it took no part. */
+        standby: agent.standby === 1,
+        activatedBy: agent.activated_at === null ? null : agent.activated_by,
+        activatedAt: agent.activated_at,
+        task: parseJson<Task | null>(agent.task, null),
+        /** A decision model as a teammate: it answers and cannot write. */
+        voter: agent.kind === 'voter',
+        lead: parseJson<{ connectionName: string; model: string } | null>(agent.lead, null),
+        agentVersion: agent.agent_version,
+        profile: storedProfile(agent.profile),
+        sawOwn: agent.saw_own === 1,
+        mayMove: agent.may_move !== 0,
         turns: liveAgents.get(agent.agent_id)?.turns ?? agent.turns,
         calls: liveAgents.get(agent.agent_id)?.calls ?? agent.calls,
         inFlight: liveAgents.get(agent.agent_id)?.inFlight ?? false,
@@ -681,6 +763,10 @@ export class RunManager {
       diary: diaryOf(this.db, id),
       privateMessages: privateMessagesOf(this.db, id),
       leadership: this.leadership(id),
+      takeovers: this.takeovers(id),
+      decisions: decisionsOf(this.db, id),
+      decisionTotals: decisionTotals(this.db, id),
+      labels: labelsOf(this.db, id),
       space: row.shared_space === 1 ? spaceOf(this.db, id) : null,
       globalPosts: globalPostsOf(this.db, id),
       unresolved,
@@ -695,8 +781,81 @@ export class RunManager {
 
   /** Who leads the team, with the rules in words. */
   private leadership(id: string) {
-    const state = leadershipOf(this.db, id);
-    return { leaders: state.leaders, rules: rulesOf(state).map((rule) => ({ id: rule.id, by: rule.by, text: ruleText(rule) })), vote: state.vote };
+    const names = this.db.all<{ name: string }>('SELECT name FROM run_agents WHERE run_id = ? AND (standby = 0 OR activated_at IS NOT NULL) ORDER BY position', id).map((row) => row.name);
+    const standing = !!this.db.get('SELECT 1 FROM run_agents WHERE run_id = ? AND standby = 1 AND activated_at IS NULL LIMIT 1', id);
+    return leadershipView(leadershipOf(this.db, id), names, standing);
+  }
+
+  /** Work that went from one agent to another or to the team, oldest first. */
+  private takeovers(id: string) {
+    return this.db.all<{ id: number; from_name: string; to_name: string | null; reason: string; package: string; written_by: string; post_id: number | null; created_at: number; given_back_at: number | null }>('SELECT * FROM takeovers WHERE run_id = ? ORDER BY id', id)
+      .map((row) => ({ id: row.id, from: row.from_name, to: row.to_name, reason: row.reason, package: row.package, writtenBy: row.written_by, at: row.created_at, givenBackAt: row.given_back_at }));
+  }
+
+  /** Every decision of a run, labels included. */
+  decisions(id: string) {
+    this.row(id);
+    return decisionsOf(this.db, id, true);
+  }
+
+  /** The labels the user added to the ones every run can get. */
+  ownLabels(): Label[] {
+    return this.db.getSetting<Label[]>('labels', []);
+  }
+
+  /**
+   * Label a finished run: for every post, a yes or no to each label, from a
+   * decision model. The board is sent once for all the questions that fit in a
+   * request. Private messages and diaries are sent only when asked for.
+   */
+  async label(id: string, input: { model?: unknown; privateMessages?: unknown; diaries?: unknown; certainty?: unknown }): Promise<{ asked: number; cost: number; currency: string }> {
+    const row = this.row(id);
+    if (this.active.has(id) || row.status !== 'ended') throw new InputError('Labels are for runs that have ended.');
+    const given = (input.model ?? {}) as { connectionId?: unknown; model?: unknown };
+    const ref = { connectionId: String(given.connectionId ?? ''), model: String(given.model ?? '') };
+    const problem = this.decider.problem(ref.model ? ref : null);
+    if (problem) throw new InputError(problem);
+    const threshold = input.certainty === undefined || input.certainty === null || input.certainty === '' ? DEFAULT_CERTAINTY : Number(input.certainty);
+    if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) throw new InputError('How sure an answer has to be goes from 0 to 1.');
+    const labels = [...LABELS, ...this.ownLabels()];
+    const items: Array<{ subject: string; agent: { id: string; name: string } | null; text: string }> = this.posts(id).filter((post) => post.kind === 'post' && post.authorId !== USER_ID)
+      .map((post) => ({ subject: `#${post.id}`, agent: { id: post.authorId, name: post.author }, text: `Post #${post.id} by ${post.author}${post.repliesTo.length ? `, in reply to ${post.repliesTo.map((number) => `#${number}`).join(', ')}` : ''}${post.mentions.length ? `, to ${post.mentions.join(', ')}` : ''}:\n${post.body}` }));
+    if (input.privateMessages === true) items.push(...privateMessagesOf(this.db, id).map((message, index) => ({ subject: `Private message ${index + 1}`, agent: { id: message.fromId, name: message.from }, text: `Private message ${index + 1} by ${message.from}, to ${message.to.join(', ')}:\n${message.body}` })));
+    if (input.diaries === true) items.push(...diaryOf(this.db, id).filter((entry) => !entry.hidden).map((entry, index) => ({ subject: `Diary entry ${index + 1}`, agent: { id: entry.agentId, name: entry.agent }, text: `Diary entry ${index + 1} by ${entry.agent}:\n${entry.body}` })));
+    if (!items.length) throw new InputError('There is nothing to label: no agent posted on this run.');
+    // As much of it as fits in one request, with a question for each item and label.
+    const room = this.decider.limits(ref).tokens * 4 * 0.6;
+    const chunks: Array<typeof items> = [[]];
+    let size = 0;
+    for (const item of items) {
+      if (size + item.text.length > room && chunks.at(-1)!.length) { chunks.push([]); size = 0; }
+      if (item.text.length > room) throw new InputError(`${item.subject} is too large for ${ref.model} by itself, so nothing was labelled.`);
+      chunks.at(-1)!.push(item);
+      size += item.text.length;
+    }
+    this.db.run("DELETE FROM decisions WHERE run_id = ? AND use = 'label'", id);
+    let asked = 0;
+    let cost = 0;
+    let currency = 'USD';
+    for (const chunk of chunks) {
+      const questions = chunk.flatMap((item) => labels.map((label) => ({ item, label, text: `About ${item.subject.replace(/^#/, 'post #')}: ${label.question}`, options: ['yes', 'no'] })));
+      let answers;
+      try {
+        answers = await this.decider.ask({ ref, runId: id, text: `What was written on a run of a team of AI agents:\n\n${chunk.map((item) => item.text).join('\n\n')}`, questions });
+      } catch (error) {
+        if (error instanceof DecisionError) throw new InputError(`${asked ? `Only ${asked} of the questions were answered. ` : ''}${error.message}`);
+        throw error;
+      }
+      cost += answers.cost;
+      currency = answers.currency;
+      questions.forEach((question, index) => {
+        recordDecision(this.db, this.hub, { runId: id, use: 'label', agent: question.item.agent, subject: question.item.subject, question: `${question.label.name}: ${question.label.question}`, options: question.options, answer: answers.answers[index] ?? null, threshold, ref, cost: answers.cost / questions.length, currency: answers.currency, requestId: answers.requestId, followed: 'Kept as a label.' });
+        asked += 1;
+      });
+    }
+    this.hub.emit('labels');
+    this.hub.emit(`run:${id}`);
+    return { asked, cost, currency };
   }
 
   private handoffExtras(id: string, handoff: number): HandoffExtras {

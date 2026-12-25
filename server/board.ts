@@ -223,7 +223,9 @@ function toView(row: PostRow, names: Map<string, string>, responses: ResponseRow
  * wakes nobody until the last one asked for is in.
  */
 export class Board {
-  private onNotify: (agentId: string) => void = () => undefined;
+  private onNotify: (agentId: string, reason: Notification['reason']) => void = () => undefined;
+  /** Whose answers go to whom, for an agent whose work was taken over: by id. */
+  private heirs = new Map<string, string>();
 
   /** Longest post an agent or the user may publish; the run controller keeps it current. */
   maxPostChars = DEFAULT_MAX_POST_CHARS;
@@ -234,8 +236,13 @@ export class Board {
 
   constructor(private db: Db, private hub: EventHub, readonly runId: string, private agents: Participant[]) {}
 
-  setNotifier(fn: (agentId: string) => void): void {
+  setNotifier(fn: (agentId: string, reason: Notification['reason']) => void): void {
     this.onNotify = fn;
+  }
+
+  /** Somebody joined the team after the run began: a standby agent that was activated. From now on it can be mentioned and gets posts. */
+  join(agent: Participant): void {
+    if (!this.agents.some((other) => other.id === agent.id)) this.agents.push(agent);
   }
 
   private names(): Map<string, string> {
@@ -439,19 +446,21 @@ export class Board {
     });
     this.hub.emit(`run:${this.runId}`);
     // Only addressed posts wake anyone; unaddressed ones wait for the digest.
-    for (const [agentId, reason] of recipients) if (reason !== 'broadcast' || this.unaddressedWakes) this.onNotify(agentId);
+    for (const [agentId, reason] of recipients) if (reason !== 'broadcast' || this.unaddressedWakes) this.onNotify(agentId, reason);
     return this.view(this.byId(id)!);
   }
 
   /** Acknowledge a post, or answer the question it asks. Responding again replaces the earlier response. */
-  respond(author: Participant, input: { postId: unknown; choice?: unknown; note?: unknown }): PostView {
+  respond(author: Participant, input: { postId: unknown; choice?: unknown; note?: unknown; /** Answers without picking, where a choice was asked for: it was not sure enough. */ abstain?: boolean }): PostView {
     const row = this.row(input.postId);
     if (!row) throw new BoardError(`There is no post #${String(input.postId)} to respond to.`);
     if (row.author_id === author.id) throw new BoardError('That is your own post.');
     const ask = parseJson<Ask | null>(row.ask, null);
     const given = typeof input.choice === 'string' ? input.choice.trim() : '';
     let choice: string | null = null;
-    if (ask?.choices.length) {
+    if (ask?.choices.length && input.abstain === true) {
+      choice = null;
+    } else if (ask?.choices.length) {
       choice = ask.choices.find((candidate) => candidate.toLowerCase() === given.toLowerCase()) ?? null;
       if (!choice) throw new BoardError(`Post #${row.number} asks for one of: ${ask.choices.join(', ')}. Pass one of them as choice.`);
     } else if (given && !/^(ok|okay|ack|acknowledged?)$/i.test(given)) {
@@ -463,7 +472,8 @@ export class Board {
     if (earlier && earlier.choice === choice && earlier.note === note) return this.view(row);
 
     const now = Date.now();
-    const asker = this.agents.find((agent) => agent.id === row.author_id);
+    // The answers to an agent whose work was taken over go to whoever has it now.
+    const asker = this.agents.find((agent) => agent.id === (this.heirs.get(row.author_id) ?? row.author_id));
     const wakes = this.db.tx(() => {
       this.db.run('DELETE FROM responses WHERE post_id = ? AND author_id = ?', row.id, author.id);
       const responseId = this.db.run(
@@ -480,7 +490,7 @@ export class Board {
       return wake;
     });
     this.hub.emit(`run:${this.runId}`);
-    if (asker && wakes) this.onNotify(asker.id);
+    if (asker && wakes) this.onNotify(asker.id, 'answer');
     return this.view(row);
   }
 
@@ -525,6 +535,67 @@ export class Board {
       .map((mark) => ({ id: mark.id, postId: this.numberOf(mark.post_id), authorId: mark.author_id, author: mark.author_name, kind: mark.kind, at: mark.at, done: mark.ended_why === 'done' }));
   }
 
+  // ---- work that passes from one agent to another ------------------------
+
+  /** Posts addressed to this agent that it has not been shown, oldest first. */
+  unshown(agentId: string): PostView[] {
+    const names = this.names();
+    return this.db.all<PostRow>("SELECT p.* FROM notifications n JOIN posts p ON p.id = n.post_id WHERE n.run_id = ? AND n.agent_id = ? AND n.delivered_at IS NULL AND n.response_id IS NULL AND n.reason NOT IN ('broadcast', 'ack') AND p.kind = 'post' ORDER BY p.id", this.runId, agentId)
+      .map((row) => this.view(row, names));
+  }
+
+  /** Posts this agent marked "on it" and neither finished nor dropped: the mark is still open, or ended because the agent could not go on. */
+  takenOn(agentId: string): PostView[] {
+    const names = this.names();
+    return this.db.all<PostRow>("SELECT DISTINCT p.* FROM marks m JOIN posts p ON p.id = m.post_id WHERE m.run_id = ? AND m.author_id = ? AND m.kind = 'on_it' AND (m.ended_at IS NULL OR m.ended_why = 'left') ORDER BY p.id", this.runId, agentId)
+      .map((row) => this.view(row, names));
+  }
+
+  lastPostBy(authorId: string): PostView | null {
+    const row = this.db.get<PostRow>("SELECT * FROM posts WHERE run_id = ? AND author_id = ? AND kind = 'post' ORDER BY id DESC LIMIT 1", this.runId, authorId);
+    return row ? this.view(row) : null;
+  }
+
+  /**
+   * An agent's work goes to another: the "on it" marks it left, the questions
+   * that waited for its answer, and from now on the answers to its own
+   * questions. Returns the numbers of the posts whose question moved.
+   */
+  passWork(from: Participant, to: Participant): number[] {
+    const moved: number[] = [];
+    this.db.tx(() => {
+      for (const post of this.takenOn(from.id)) {
+        this.db.run("UPDATE marks SET ended_at = COALESCE(ended_at, ?), ended_why = 'passed' WHERE post_id = ? AND author_id = ? AND kind = 'on_it' AND (ended_at IS NULL OR ended_why = 'left')", Date.now(), post.uid, from.id);
+        if (!this.db.get("SELECT 1 FROM marks WHERE post_id = ? AND author_id = ? AND kind = 'on_it' AND ended_at IS NULL", post.uid, to.id)) this.db.run("INSERT INTO marks (run_id, post_id, author_id, author_name, kind, at) VALUES (?, ?, ?, ?, 'on_it', ?)", this.runId, post.uid, to.id, to.name, Date.now());
+      }
+      for (const row of this.db.all<PostRow>('SELECT * FROM posts WHERE run_id = ? AND ask IS NOT NULL ORDER BY id', this.runId)) {
+        const ask = parseJson<Ask | null>(row.ask, null);
+        if (!ask?.of.includes(from.id) || this.responsesTo(row.id).some((response) => response.author_id === from.id)) continue;
+        // Whoever asked cannot answer itself, and nobody answers twice.
+        const of = ask.of.flatMap((id) => (id !== from.id ? [id] : row.author_id === to.id || ask.of.includes(to.id) ? [] : [to.id]));
+        this.db.run('UPDATE posts SET ask = ? WHERE id = ?', JSON.stringify({ ...ask, of }), row.id);
+        if (of.includes(to.id) && !ask.of.includes(to.id)) moved.push(row.number);
+      }
+    });
+    this.heirs.set(from.id, to.id);
+    // Whoever took over from this agent earlier now answers to the new one too.
+    for (const [earlier, heir] of this.heirs) if (heir === from.id) this.heirs.set(earlier, to.id);
+    this.hub.emit(`run:${this.runId}`);
+    return moved;
+  }
+
+  /** The work was given back, so answers go to the agent itself again. */
+  endPassing(from: Participant): void {
+    this.heirs.delete(from.id);
+  }
+
+  /** A post that named nobody turns out to concern this agent: it is handed over as one addressed to it. Returns false when the agent has it already. */
+  address(postUid: number, agentId: string): boolean {
+    const changed = this.db.run("UPDATE notifications SET reason = 'mention' WHERE run_id = ? AND post_id = ? AND agent_id = ? AND delivered_at IS NULL AND reason = 'broadcast'", this.runId, postUid, agentId).changes > 0;
+    if (changed) this.onNotify(agentId, 'mention');
+    return changed;
+  }
+
   /** Posts that still wait for a response from this person, oldest first. */
   owedBy(id: string): PostView[] {
     const names = this.names();
@@ -534,8 +605,8 @@ export class Board {
   }
 
   /** Undelivered notifications addressed to this agent (mentions, replies, messages from the user). */
-  hasUnread(agentId: string): boolean {
-    const skip = this.unaddressedWakes ? "AND reason != 'ack'" : "AND reason NOT IN ('broadcast', 'ack')";
+  hasUnread(agentId: string, /** Leave out posts that name nobody, also on runs where those wake agents. */ addressedOnly = false): boolean {
+    const skip = this.unaddressedWakes && !addressedOnly ? "AND reason != 'ack'" : "AND reason NOT IN ('broadcast', 'ack')";
     return !!this.db.get(`SELECT 1 AS present FROM notifications WHERE run_id = ? AND agent_id = ? AND delivered_at IS NULL ${skip} LIMIT 1`, this.runId, agentId);
   }
 

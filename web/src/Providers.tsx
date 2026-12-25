@@ -41,6 +41,8 @@ interface ModelView {
   speed: number | null;
   runnable: boolean;
   free: FreeView | null;
+  /** It answers from fixed options and writes nothing. */
+  decision: boolean;
 }
 
 export interface ConnectionView {
@@ -58,6 +60,11 @@ export interface ConnectionView {
   currency: string;
   hasKey: boolean;
   lastTest: { ok: boolean; message: string | null; at: number } | null;
+  /** The form of request its decision models take, as set or as its provider has it. */
+  decisionForm: 'openai' | 'gemini' | 'systemone' | null;
+  decisionFormSet: string | null;
+  /** It came with a move from another computer, reached a program there, and has not been tested here. */
+  movedHere: boolean;
   cap: CapView;
   usage: { current: CycleUsage | null; archived: CycleUsage[] };
   models: ModelView[];
@@ -110,6 +117,7 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
   const [maxConcurrent, setMaxConcurrent] = useState(String(existing?.maxConcurrent ?? (preset.local ? 1 : 3)));
   const [capNoMore, setCapNoMore] = useState(String(existing?.capNoMore ?? 5));
   const [capStop, setCapStop] = useState(String(existing?.capStop ?? 7.5));
+  const [decisionForm, setDecisionForm] = useState(existing?.decisionFormSet ?? '');
   const [saved, setSaved] = useState(false);
   const action = useAction();
 
@@ -129,6 +137,7 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
       maxConcurrent: Number(maxConcurrent),
       capNoMore: Number(capNoMore),
       capStop: Number(capStop),
+      decisionForm: decisionForm || null,
     };
     if (apiKey.trim()) body.apiKey = apiKey.trim();
     if (existing) await api('PATCH', `/connections/${existing.id}`, body);
@@ -189,6 +198,13 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
               <option value="promptJson">JSON in text (for models without tool support)</option>
             </select>
           </label>
+          <label>Decision models take requests as
+            <select value={decisionForm} onChange={(event) => setDecisionForm(event.target.value)}>
+              <option value="">{existing?.decisionForm && !existing.decisionFormSet ? `As this provider has it (${DECISION_FORMS[existing.decisionForm]})` : 'As this provider has it, if it has one'}</option>
+              {Object.entries(DECISION_FORMS).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+            </select>
+            <span className="hint">Only for models that answer from fixed options. The services differ a little in how they are asked, so the app has one form of its own and one for each. OpenAI, Google and Ollama are known by themselves; any other connection has to be told.</span>
+          </label>
         </div>
       </details>
       <p className="muted small">
@@ -205,12 +221,15 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
   );
 }
 
+const DECISION_FORMS: Record<string, string> = { openai: 'OpenAI does', gemini: 'Google Gemini does', systemone: 'Ollama does (also reported for Jev)' };
+
 type Tab = 'models' | 'free' | 'usage' | 'settings';
 
 /** What stops a connection from being used, most basic first. */
 function problemWith(connection: ConnectionView, needsKey: boolean): string | null {
   if (needsKey && !connection.hasKey) return 'No API key';
   if (connection.lastTest && !connection.lastTest.ok) return 'Last test failed';
+  if (connection.movedHere) return 'Not tested on this computer';
   if (connection.cap.stop) return 'Hard cap reached';
   if (connection.cap.noMore) return 'Soft cap reached';
   if (connection.models.length === 0) return 'No models added';
@@ -259,6 +278,7 @@ function ConnectionBody({ connection, meta, label, noKey }: { connection: Connec
         </div>
         <button className="btn chipbtn" disabled={action.busy} onClick={() => action.run(() => api('POST', `/connections/${connection.id}/test`))}>Test connection</button>
       </div>
+      {connection.movedHere ? <p className="notice small">This connection came with a move from another computer, where it reached a program on that computer. The connection came along; what the program served did not. Test it to see whether it answers here, and check under Models that each model is installed here too{connection.models.some((model) => model.decision) ? `, also the decision model${connection.models.filter((model) => model.decision).length === 1 ? '' : 's'} ${connection.models.filter((model) => model.decision).map((model) => model.model).join(', ')}` : ''}.</p> : null}
       {connection.lastTest ? (
         <p className={connection.lastTest.ok ? 'muted small' : 'error small'}>
           {connection.lastTest.ok ? 'Test passed' : 'Test failed'} {dateTime(connection.lastTest.at)}{connection.lastTest.message ? `: ${connection.lastTest.message}` : ''}
@@ -449,7 +469,7 @@ function ModelRow({ connection, model }: { connection: ConnectionView; model: Mo
   return (
     <div className={`model ${model.enabled ? '' : 'off'}`}>
       <div className="model-row">
-        <span><code>{model.model}</code>{model.enabled ? null : <span className="small muted"> off</span>}{model.enabled && !model.runnable ? <span className="error small"> needs a price to run</span> : null} <FreeChip free={model.free} /> <Retiring facts={model.facts} /></span>
+        <span><code>{model.model}</code>{model.enabled ? null : <span className="small muted"> off</span>}{model.enabled && !model.runnable ? <span className="error small"> needs a price to run</span> : null} {model.decision ? <span className="chip">decision model</span> : null} <FreeChip free={model.free} /> <Retiring facts={model.facts} /></span>
         <span>{price(model.inputRate)}</span>
         <span>{price(model.outputRate)}</span>
         <button className="btn link small" aria-expanded={editing} aria-label={`${editing ? 'Close' : 'Edit'} ${model.model}`} onClick={() => { setDraft(initial()); setEditing(!editing); }}>{editing ? 'Close' : 'Edit'}</button>
@@ -460,6 +480,8 @@ function ModelRow({ connection, model }: { connection: ConnectionView; model: Mo
           <div className="fields rates">
             {RATE_FIELDS.map(([key, title]) => <label key={key}>{title}<input inputMode="decimal" value={draft[key]} placeholder="not set" onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /></label>)}
           </div>
+          <label className="check small"><input type="checkbox" checked={model.decision} disabled={action.busy} onChange={(event) => action.run(() => put({ decision: event.target.checked }))} /> A decision model: it answers a question from fixed options, with a probability for each, and writes nothing</label>
+          {model.decision ? <p className="small muted">It can be asked by a run, be a voting teammate, or lead an agent, as chosen on New run and on the agent. It is billed for what it reads and nothing for its answers, so only <strong>Input</strong> counts. No price for decision models comes with the app: OpenAI and Google were reported at about $0.10 for a million tokens in December 2026, which is worth checking.{connection.decisionForm ? '' : <strong> This connection has not been told how its decision models are asked. Choose it under Settings, More settings.</strong>}</p> : null}
           <div className="row wrap">
             <button className="btn primary" disabled={action.busy || !changed.length} onClick={save}>Save</button>
             <button className="btn" disabled={action.busy} onClick={() => action.run(() => put({ enabled: !model.enabled }))}>{model.enabled ? 'Turn off' : 'Turn on'}</button>
