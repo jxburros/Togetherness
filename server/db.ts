@@ -708,7 +708,7 @@ export class Db {
     // Archived runs are out of the list. Of a deleted run only this row is left, without its words: numbers are not used
     // twice, and what it cost still counts.
     for (const column of ['archived_at', 'deleted_at']) if (!has('runs', column)) this.raw.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);
-    // The allowance a request was made on, and how much of it that covered, from 0 to 1.
+    // The allowance a request was made on, and 1 if that covered it.
     if (!has('requests', 'free')) this.raw.exec('ALTER TABLE requests ADD COLUMN free TEXT');
     if (!has('requests', 'free_share')) this.raw.exec('ALTER TABLE requests ADD COLUMN free_share REAL NOT NULL DEFAULT 0');
     this.raw.exec('CREATE INDEX IF NOT EXISTS requests_free ON requests (free, started_at)');

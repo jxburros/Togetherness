@@ -117,7 +117,7 @@ describe('free usage', () => {
     expect(await model()).toMatchObject({ kind: 'out', told: true });
   });
 
-  it('splits the cost of a call that runs past the end', async () => {
+  it('counts a call that runs past the end as paid for in full', async () => {
     const { conn, allowanceId } = await start(1, { tokens: 1500, overflow: 'pay' });
     const { ledger, db } = h!.app;
     const verdict = ledger.free.next(conn, 'fake-team', 'as_set', 100);
@@ -125,8 +125,8 @@ describe('free usage', () => {
     const id = ledger.begin({ connectionId: conn, model: 'fake-team', inputTokens: 100, free: (verdict as any).allowance });
     ledger.reconcile(id, { inputTokens: 1000, outputTokens: 2000 } as any);
     ledger.finish(id, 'done');
-    expect(db.get<{ free_share: number }>('SELECT free_share FROM requests WHERE id = ?', id)!.free_share).toBeCloseTo(0.5);
-    expect(ledger.tally(conn)).toBeCloseTo(0.0025);
+    expect(db.get<{ free_share: number }>('SELECT free_share FROM requests WHERE id = ?', id)!.free_share).toBe(0);
+    expect(ledger.tally(conn)).toBeCloseTo(0.005);
     expect(ledger.free.next(conn, 'fake-team', 'as_set')).toEqual({ pay: true });
   });
 

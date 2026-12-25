@@ -33,7 +33,7 @@ export interface RequestRow {
   rate_cached: number | null;
   rate_cache_write: number | null;
   currency: string;
-  /** The allowance it was made on, and the part of it that covered, from 0 to 1. */
+  /** The allowance it was made on, and 1 if that covered it, 0 if it ran past the end. */
   free: string | null;
   free_share: number;
 }
@@ -302,14 +302,17 @@ export class Ledger {
     return true;
   }
 
-  /** How much of a request its allowance covers. A call that runs past the end of it is paid for in part. */
+  /**
+   * Whether its allowance still covers a request that is under way. One that
+   * runs past the end counts as paid for in full: OpenAI bills it like that,
+   * and where a provider bills only the rest, the caps are reached early
+   * rather than late.
+   */
   private share(row: RequestRow): void {
     const allowance = row.free ? this.free.on(row.connection_id).find((candidate) => candidate.id === row.free) : undefined;
     if (!allowance) return;
     const used = this.free.used(allowance, row.model);
-    const live = this.live.has(row.id);
-    const covered = (limit: number | null, all: number, own: number) => (limit === null || own <= 0 ? 1 : Math.min(1, Math.max(0, (limit - (live ? all - own : all)) / own)));
-    row.free_share = Math.min(covered(allowance.tokens, used.tokens, tokensOf(row)), covered(allowance.value, used.value, worthOf(row)));
+    row.free_share = (allowance.tokens !== null && used.tokens > allowance.tokens) || (allowance.value !== null && used.value > allowance.value) ? 0 : 1;
   }
 
   /** Streamed output (answer text, reasoning, tool-call arguments) as it arrives. */

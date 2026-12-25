@@ -189,7 +189,7 @@ export class FreeUsage {
     const parts = ([[allowance.requests, used.requests], [allowance.tokens, used.tokens], [allowance.value, used.value]] as const)
       .flatMap(([limit, taken]) => (limit === null ? [] : [limit > 0 ? Math.max(0, 1 - taken / (limit * keep)) : 0]));
     let out = told || parts.some((left) => left <= 0) || (allowance.requests !== null && used.requests + 1 > allowance.requests * keep);
-    // A call that will not fit would be billed for the rest, so it is not begun.
+    // A call that will not fit would be billed, so it is not begun.
     if (!out && allowance.tokens !== null) out = used.tokens + input + this.reply(allowance.connectionId, model) > allowance.tokens * keep;
     if (!out && allowance.value !== null) {
       const rate = this.db.get<{ input: number | null; output: number | null }>('SELECT input_rate AS input, output_rate AS output FROM models WHERE connection_id = ? AND model = ?', allowance.connectionId, model);
@@ -256,7 +256,7 @@ export interface FreePreset { key: string; provider: string; title: string; /** 
 export const FREE_AS_OF = '2026-12-24';
 const base = { shared: true, requests: null, tokens: null, value: null, perMinute: null, period: 'day', zone: 'UTC' } as const;
 const OPENAI = { ...base, provider: 'openai', match: 'none', link: 'https://platform.openai.com/settings/organization/data-controls/sharing' } as const;
-const OPENAI_NOTE = 'Only for organizations that OpenAI invites, that share their inputs and outputs with it, and that have a positive balance. Some tool use is not covered, and anything beyond the amount is billed. Check on your usage page that calls from here really are free.';
+const OPENAI_NOTE = 'Only for organizations that OpenAI invites, that share their inputs and outputs with it, and that have a positive balance. A call that would go past the amount is billed in full. OpenAI also leaves out "tool use" without saying what that covers, most likely its own hosted tools, which this app never uses. Free calls show on your OpenAI usage page as "data sharing incentive tier".';
 export const FREE_PRESETS: FreePreset[] = [
   { ...OPENAI, key: 'openai-premium', title: 'OpenAI, premium models (Build tier)', name: 'Daily premium tokens', tokens: 250_000, note: `${OPENAI_NOTE} Launch and Grow tiers get 1,000,000.` },
   { ...OPENAI, key: 'openai-other', title: 'OpenAI, other models (Build tier)', name: 'Daily tokens', tokens: 2_500_000, note: `${OPENAI_NOTE} Launch and Grow tiers get 10,000,000.` },

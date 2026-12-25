@@ -718,7 +718,7 @@ Some providers give away a number of calls or tokens every day or month. Tell th
 - **Start from** a known offer (OpenAI, OpenRouter, Cloudflare, Groq, Google, Cohere, NVIDIA) or enter your own: calls, tokens or a worth in money, a day, a month or once, the time zone its day goes by, and calls a minute. The amounts offered are from December 24, 2026 and change often, so compare them with the provider's page.
 - **Units of a provider's own**, such as Cloudflare's neurons, are kept as what they are worth at list price: 10,000 neurons are $0.11.
 - **When it is used up**, agents on those models **stop**, or **go on and pay**. An agent that stopped goes on by itself when the free usage starts again, if the run is still open.
-- **Keep back** a part of it, for a margin. The app does not begin a call that is not likely to fit, but a reply can turn out longer than usual. If a call runs past the end, the part that was free costs nothing and the rest counts towards your caps.
+- **Keep back** a part of it, for a margin. The app does not begin a call that is not likely to fit, but a reply can turn out longer than usual. A call that runs past the end counts as paid for in full, as OpenAI bills it.
 - **The app counts only its own calls.** If the provider says that it is used up, that counts, whatever the app had counted. You can say so yourself with **Mark as used up**.
 
 Marks on agents and models show how it stands: **Free, 40% left**, **Free used up until 00:00**, **Free used up, now paid**, **Free** for a model that has no price, and **Local**.
@@ -733,7 +733,7 @@ On New run, **Spending** decides for one run:
 
 **When an agent would have to stop** it can go on with another free or local model of your choice. It keeps its conversation and stays on that model for the rest of the run; **Team** says so. Leave this off when you compare models.
 
-**OpenAI's free tokens** need an invitation, data sharing and a positive balance, do not cover all tool use, and anything beyond them is billed. Agents here always use tools, so check on OpenAI's usage page that your calls really are free before you rely on it.
+**OpenAI's free tokens** need an eligible organization, data sharing and a positive balance. Its [help page](https://help.openai.com/en/articles/10306912) also leaves out "tool use", without saying what that covers. Most likely it means OpenAI's own hosted tools, such as web search, which this app never uses; agents here use ordinary function calls. To be sure, look at your OpenAI usage page after a first run: free calls are shown as "data sharing incentive tier".
 
 **Check for Price Updates** compares your rates with a versioned catalog and lets you apply the changes you tick; manual overrides are left unticked. The bundled catalog is `catalog/rates.json`. It has the models that agents can use, from every provider in the list, as of 2026-12-23. Each price names its source: the provider's own pricing page, or models.dev where that page gives none, which the note then says. Set a catalog URL on the Providers screen to use a maintained one.
 
