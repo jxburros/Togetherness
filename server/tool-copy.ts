@@ -29,8 +29,14 @@ const STALE = 'stale';
 
 export interface BroughtBack { kept: Array<Kept & { insteadOf?: string }>; notKept: Array<{ path: string; why: string }> }
 
+/** File times are coarse on some systems, so a file this new may change again without looking different. */
+const SETTLED_MS = 2000;
+let unsettled = 0;
+
+/** The same as before only if the file was not touched. A file written just now never is, so its content gets compared. */
 const mark = (file: string): string => {
   const stat = fs.statSync(file, { bigint: true });
+  if (Math.abs(Date.now() - Number(stat.mtimeMs)) < SETTLED_MS) return `new:${unsettled += 1}`;
   return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 };
 
@@ -59,12 +65,14 @@ export class ToolCopy {
       try {
         const from = resolveInside(this.workspace.root, rel);
         const there = mark(from.abs);
-        if (this.known.get(rel)?.there === there) continue;
+        const known = this.known.get(rel);
+        if (known?.there === there) continue;
         const data = fs.readFileSync(from.abs);
+        const revision = revisionOf(data);
+        if (known && known.there !== null && known.there !== STALE && known.revision === revision) { known.there = there; continue; }
         const to = resolveInside(this.root, rel);
         fs.mkdirSync(path.dirname(to.abs), { recursive: true });
         fs.writeFileSync(to.abs, data);
-        const revision = revisionOf(data);
         this.known.set(rel, { there, here: mark(to.abs), revision, copied: revision });
       } catch {
         const known = this.known.get(rel);

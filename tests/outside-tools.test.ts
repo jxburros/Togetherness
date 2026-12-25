@@ -187,7 +187,10 @@ describe('a copy of the folder', () => {
     expect(fs.readFileSync(here('a.txt'), 'utf8')).toBe('by Bo');
     expect(back()).toEqual({ kept: [], notKept: [] });
 
+    // As long as what was there, and with the same times: a coarse clock would show no difference.
+    const { atime, mtime } = fs.statSync(here('a.txt'));
     fs.writeFileSync(here('a.txt'), 'again');
+    fs.utimesSync(here('a.txt'), atime, mtime);
     expect(back((name) => `No changing ${name}.`).notKept).toEqual([{ path: 'a.txt', why: 'No changing a.txt.' }]);
     expect(there('a.txt')).toBe('by Bo');
     // A file the agent may no longer see leaves the copy.
