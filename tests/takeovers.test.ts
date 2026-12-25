@@ -97,7 +97,7 @@ describe('an agent that stops without warning', () => {
     // Wait, as it always was: the announcement and nothing else.
     const plain = await settled((await start([ids.Ada!, ids.Bo!, ids.Cy!], {})).id);
     expect(plain.takeovers).toEqual([]);
-    expect(board(plain)).toMatch(/If someone needs what Ada was doing, agree on the board who takes it over\./);
+    expect(board(plain)).toMatch(/What Ada was doing waits for Ada: this run passes no work on\./);
     expect(JSON.parse(h!.fake.rawBodies.at(-1)!).tools.map((tool: any) => tool.function.name)).not.toContain('pass_work');
 
     // The first choice cannot go on either, so it goes to the second: a standby agent, limited as if Ada had activated it.

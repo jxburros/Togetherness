@@ -196,6 +196,8 @@ export function transcriptMarkdown(name: string, model: string, rows: Transcript
       for (const call of reply.calls ?? []) parts.push(`**Tool call: ${call.name}**`, fence(typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments, null, 2), 'json'));
     } else if (row.kind === 'results') {
       for (const result of content as Array<{ name: string; result: string }>) parts.push(`**Result: ${result.name}**`, fence(result.result));
+    } else if (row.kind === 'tools') {
+      parts.push(`### ${clock(row.ts)} Tools it was given, in this order`, ...(content as Array<{ name: string; description: string; parameters: unknown }>).flatMap((tool) => [`**${tool.name}**`, fence(tool.description), fence(JSON.stringify(tool.parameters), 'json')]));
     } else {
       parts.push(`### ${clock(row.ts)} ${TOLD[row.kind] ?? row.kind}`, fence(String(content)));
     }

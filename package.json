@@ -20,6 +20,7 @@
     "installer": "node scripts/installer.mjs",
     "capabilities": "node scripts/capabilities.mjs",
     "rates": "tsx scripts/rates.ts",
+    "steering": "tsx scripts/steering.ts",
     "smoke": "node scripts/smoke-package.mjs"
   },
   "dependencies": {

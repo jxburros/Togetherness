@@ -55,7 +55,7 @@ export function recap(db: Db, runId: string, agentId: string, posts: PostView[],
   files.push(...workspace.made().map((file) => `- ${file.path}: ${describeMade(file).what}${workspace.madeContent(file) ? '' : '; changed since, or no longer there'}`));
   const omitted = (count: number, what: string) => (count ? [`(${count} earlier ${what} left out)`] : []);
   const text = [
-    'You worked on this directive with the same team before, and that work had ended. Jeffrey has brought the team back, with a message that follows. Your earlier conversation is not available; this is the record of it. Files may have changed since, so read a file again before you rely on what it says.',
+    'You worked on this directive with the same team before, and that work had ended. Jeffrey has brought the team back, with a message that follows. Your earlier conversation is not available; this is the record of it. Files may have changed since: the record says what they were then.',
     '',
     standing === null
       ? 'If every agent is waiting and nothing is pending, the run ends again.'

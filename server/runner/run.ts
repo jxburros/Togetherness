@@ -844,7 +844,7 @@ export class RunController {
     if (this.pauseReason === 'question' && !answered) {
       for (const post of this.openQuestions()) {
         this.waived.add(post.id);
-        this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `Jeffrey resumed the run without answering #${post.id}. Decide it yourselves.` }, 'system', { to: [post.authorId] });
+        this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `Jeffrey resumed the run without answering #${post.id}. No answer to it is coming.` }, 'system', { to: [post.authorId] });
       }
     }
     // Resuming is also "try again": forget transient provider failures and let blocked agents re-check.
@@ -1575,7 +1575,7 @@ export class RunController {
     if (block.kind === 'unavailable') this.suspect.add(agent.connectionId);
     const minutes = this.takeover.awayMinutes;
     this.notice(others, {
-      body: `**${agent.name} cannot continue** and will not answer for now. ${agent.name}'s finished work is still in the folder.${passes ? (later ? ` If ${agent.name} is still away after ${minutes} minute${minutes === 1 ? '' : 's'} of the run, its work is passed on.` : '') : ` If someone needs what ${agent.name} was doing, agree on the board who takes it over.`}${block.kind === 'agent' || block.kind === 'context' ? '' : ` You will be told here if ${agent.name} comes back.`}\n\nReason: ${block.detail}`,
+      body: `**${agent.name} cannot continue** and will not answer for now. ${agent.name}'s finished work is still in the folder.${passes ? (later ? ` If ${agent.name} is still away after ${minutes} minute${minutes === 1 ? '' : 's'} of the run, its work is passed on.` : '') : ` What ${agent.name} was doing waits for ${agent.name}: this run passes no work on.`}${block.kind === 'agent' || block.kind === 'context' ? '' : ` You will be told here if ${agent.name} comes back.`}\n\nReason: ${block.detail}`,
     });
     if (passes && !later) this.startTakeover(agent, block.detail);
   }
@@ -1621,7 +1621,7 @@ export class RunController {
   }
 
   /** What the agent was told, said and did, for the export. */
-  private record(agent: AgentRt, kind: 'system' | 'briefing' | 'update' | 'reply' | 'results' | 'notice', content: unknown): void {
+  private record(agent: AgentRt, kind: 'system' | 'tools' | 'briefing' | 'update' | 'reply' | 'results' | 'notice', content: unknown): void {
     this.db.run('INSERT INTO transcript (run_id, agent_id, turn, kind, content, ts) VALUES (?, ?, ?, ?, ?, ?)', this.id, agent.id, agent.turns, kind, JSON.stringify(content), Date.now());
   }
 
@@ -1631,6 +1631,8 @@ export class RunController {
       const run = { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: agent.tools, outside: agent.kits, capabilityView: this.capabilityView, teammates: this.agents.filter((other) => other !== agent), ownProfile: this.profiles.own };
       agent.system = systemPrompt(agent, run);
       this.record(agent, 'system', agent.system);
+      // A tool that is there steers as well as a sentence does, so the record has them as they were given: names, descriptions and order.
+      this.record(agent, 'tools', agent.tools);
       // What it reads about itself may change what it does, so its timeline says that it did.
       if (ownProfileLines(agent, run).length) this.db.run('UPDATE run_agents SET saw_own = 1 WHERE run_id = ? AND agent_id = ?', this.id, agent.id);
     }
