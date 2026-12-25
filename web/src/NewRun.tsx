@@ -80,7 +80,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     sharedSpace ? 'a shared workspace' : 'no shared workspace',
     diary ? 'a diary' : 'no diary',
     privateMessages ? 'private messages' : 'no private messages',
-    leaders ? 'may name a leader' : 'no leader',
+    leaders ? 'may name leaders' : 'no leader',
     chosenBoard ? `global board: ${chosenBoard === 'new' ? 'a new one' : openBoards.find((candidate) => candidate.id === chosenBoard)?.name}` : 'no global board',
     reportCards ? 'report cards at the end' : 'no report cards',
     { hidden: 'not told what they can do', own: 'each told what it can do', all: 'all told what everyone can do' }[capabilityView],
@@ -209,8 +209,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
         </div>
 
         <div className="run-choice">
-          <label className="check"><input type="checkbox" checked={leaders} onChange={(event) => changeForm({ leaders: event.target.checked })} /> Let the team name a leader</label>
-          <span className="muted small">By vote, and only if they want one. The team chooses the leader's powers: deciding who can change or read files, use tools or propose the handoff. The app enforces them. Agents find this among their tools and are not told to use it. You can remove a leader on the run.</span>
+          <label className="check"><input type="checkbox" checked={leaders} onChange={(event) => changeForm({ leaders: event.target.checked })} /> Let the team name leaders</label>
+          <span className="muted small">By vote, and only if they want one. There can be one leader or several. The team chooses each leader's powers: deciding who can change or read files, use tools or propose the handoff. The app enforces them. Agents find this among their tools and are not told to use it. You can remove a leader on the run.</span>
         </div>
 
         <div className="run-choice">

@@ -249,7 +249,7 @@ describe('on a run', () => {
   it('is mentioned nowhere but among the tools until there is something in it', async () => {
     const id = await start({});
     const ended = await runEnded(h!, id);
-    expect(ended.space).toEqual({ objects: [], uses: [], events: [] });
+    expect(ended.space).toEqual({ files: [], objects: [], uses: [], events: [] });
     for (const request of h!.fake.requests) expect(said(request)).not.toMatch(/shared.workspace/i);
     const system = String(by('Ada')[0]!.messages[0]!.content);
     expect(system).not.toMatch(/workspace|only things you share/i);

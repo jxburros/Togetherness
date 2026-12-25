@@ -5,7 +5,7 @@ import { isCapabilityView, storedCapabilities, type CapabilityView } from '../ca
 import type { CodeRunner } from '../code.js';
 import { diaryOf } from '../diary.js';
 import { NO_EXTRAS, type HandoffExtras } from '../handoff.js';
-import { leadershipOf, ruleText } from '../leadership.js';
+import { leadershipOf, rulesOf, ruleText } from '../leadership.js';
 import { privateMessagesOf } from '../private-messages.js';
 import { spaceOf } from '../space.js';
 import { readWebAccess, storedWebAccess, webReads, webRequests, WebReader, type WebAccess } from '../web.js';
@@ -662,8 +662,8 @@ export class RunManager {
 
   /** Who leads the team, with the rules in words. */
   private leadership(id: string) {
-    const { leader, powers, rules, vote } = leadershipOf(this.db, id);
-    return { leader, powers, rules: rules.map((rule) => ({ id: rule.id, text: ruleText(rule) })), vote };
+    const state = leadershipOf(this.db, id);
+    return { leaders: state.leaders, rules: rulesOf(state).map((rule) => ({ id: rule.id, by: rule.by, text: ruleText(rule) })), vote: state.vote };
   }
 
   private handoffExtras(id: string, handoff: number): HandoffExtras {

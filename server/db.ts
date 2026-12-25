@@ -317,6 +317,38 @@ CREATE TABLE IF NOT EXISTS space_events (
 );
 CREATE INDEX IF NOT EXISTS space_events_run ON space_events (run_id, id);
 
+-- What teams made in their shared workspaces, without what was in it. The run's id is not called run_id, because
+-- deleting a run clears every table that has one, and these and badges outlive it.
+CREATE TABLE IF NOT EXISTS space_tools (
+  id TEXT PRIMARY KEY,
+  from_run TEXT NOT NULL,
+  name TEXT NOT NULL,
+  made_by TEXT NOT NULL,
+  made_at INTEGER NOT NULL,
+  saved_at INTEGER NOT NULL,
+  design TEXT NOT NULL,
+  -- Names of the agents on that run.
+  team TEXT NOT NULL,
+  -- The most entries it held, and how often its parts were used.
+  entries INTEGER NOT NULL,
+  uses INTEGER NOT NULL,
+  -- 1 when the team took it away again.
+  dropped INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (from_run, name, made_at)
+);
+
+-- Badges the user gave agents for what they did on a run. Never given to agents. One can be given several times.
+CREATE TABLE IF NOT EXISTS agent_badges (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id TEXT NOT NULL,
+  from_run TEXT NOT NULL,
+  badge TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_badges_agent ON agent_badges (agent_id, id);
+CREATE INDEX IF NOT EXISTS agent_badges_run ON agent_badges (from_run, id);
+
 CREATE TABLE IF NOT EXISTS global_boards (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

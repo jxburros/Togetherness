@@ -3,6 +3,7 @@ import { parseJson, type Db } from './db.js';
 import { askLines, clipName, clock, day, pad, patchOf, postHeading, programMarkdown, promptRecord, quoted, slug, transcriptMarkdown, webLine, type ChangeRow, type ProgramRow, type TranscriptRow } from './export.js';
 import { chosenParts, contents, pack, type Download, type Part } from './export-parts.js';
 import { formatFileRef } from './board.js';
+import { awards, BADGES } from './badges.js';
 import { globalPostsOf } from './global-board.js';
 import { notesOn } from './notes.js';
 import { privateMessagesOf } from './private-messages.js';
@@ -66,7 +67,7 @@ function wrote(db: Db, runs: RunManager, agentId: string, stint: Stint) {
 
 /** What there is to export about an agent, on all its runs or one. Parts it has nothing for are not offered. */
 export function agentExportParts(db: Db, runs: RunManager, id: string, run?: unknown): Part[] {
-  const { stints } = find(db, runs, id, run);
+  const { stints, whole } = find(db, runs, id, run);
   const written = stints.map((stint) => wrote(db, runs, id, stint));
   const total = (pick: (one: (typeof written)[number]) => number) => written.reduce((sum, one) => sum + pick(one), 0);
   const size = (table: string, bytes: string) => {
@@ -90,10 +91,14 @@ export function agentExportParts(db: Db, runs: RunManager, id: string, run?: unk
     { key: 'code', title: 'Programs it ran', count: size('code_runs', '0').count },
     { key: 'web', title: 'Pages it read online', count: total((one) => one.web.length) },
     ...(transcripts.count ? [{ key: 'transcripts', title: 'Transcripts', note: 'All it was told, said and did, so also what it wrote and read in the other parts. The data adds which posts and files each call had in front of it', bytes: transcripts.bytes }] : []),
-    { key: 'notes', title: 'Your notes and tags', note: 'Private, so not ticked for you', count: notesOn(db, id).length + (tagsByAgent(db).get(id)?.length ?? 0), off: true },
+    { key: 'notes', title: 'Your notes, tags and badges', note: 'Private, so not ticked for you', count: notesOn(db, id).length + badgesOn(db, id, stints, whole).length + (tagsByAgent(db).get(id)?.length ?? 0), off: true },
   ];
   return parts.filter((part) => part.count !== 0);
 }
+
+/** Badges from the runs in question. Those from a run that was deleted since come with all of them. */
+const badgesOn = (db: Db, id: string, stints: Stint[], whole: boolean) => awards(db, { agent: id }).filter((award) => (award.run.id === null ? whole : stints.some((stint) => stint.runId === award.run.id))).reverse()
+  .map(({ badge, note, at, run }) => ({ badge: BADGES.find((candidate) => candidate.key === badge)?.name ?? badge, note, at, run: run.number }));
 
 const EXCERPT_CHARS = 200;
 const excerpt = (text: string) => { const line = text.replace(/\s+/g, ' ').trim(); return line.length > EXCERPT_CHARS ? `${line.slice(0, EXCERPT_CHARS)}…` : line; };
@@ -128,7 +133,7 @@ const README_LINES: Array<[string, string]> = [
   ['transcripts/', 'One file per run: what it was told, what it replied, every tool call and its result.'],
   ['changes/', 'Every file change it made as a patch, by run.'],
   ['looks/', 'The pictures it saw when it looked at a page, and the recordings of pages it watched.'],
-  ['notes.md', 'Your own notes about it, and its tags. No agent has seen these.'],
+  ['notes.md', 'Your own notes about it, its tags and the badges you gave it. No agent has seen these.'],
 ];
 
 export function buildAgentExport(db: Db, runs: RunManager, id: string, query: { parts?: unknown; run?: unknown }): Download {
@@ -152,6 +157,7 @@ export function buildAgentExport(db: Db, runs: RunManager, id: string, query: { 
   });
   type One = (typeof record)[number];
   const notes = has.has('notes') ? notesOn(db, id).reverse() : [];
+  const badges = has.has('notes') ? badgesOn(db, id, stints, whole) : [];
   const tags = has.has('notes') ? tagsByAgent(db).get(id) ?? [] : [];
 
   if (has.has('data')) entries.push({ name: 'agent.json', data: JSON.stringify({
@@ -181,7 +187,7 @@ export function buildAgentExport(db: Db, runs: RunManager, id: string, query: { 
       ...(has.has('web') ? { webReads: one.web } : {}),
       ...(has.has('transcripts') ? { transcript: one.transcript.map((row) => ({ ...row, content: parseJson<unknown>(row.content, null) })), ...promptRecord(db, one.stint.runId, id) } : {}),
     })),
-    ...(has.has('notes') ? { notes, tags } : {}),
+    ...(has.has('notes') ? { notes, tags, badges } : {}),
   }, null, 2) });
 
   /** One document, with a section for each run that has something for it. */
@@ -220,7 +226,7 @@ export function buildAgentExport(db: Db, runs: RunManager, id: string, query: { 
   document('global', 'global-board.md', 'global board posts', '', (one) => one.global.map((post) => `### G${post.number}${post.title ? `: ${post.title}` : ` (reply to G${post.replyTo})`}\n\n_${clock(post.at)}_\n\n${quoted(post.body)}`));
   document('code', 'programs.md', 'programs it ran', '', (one) => one.programs.map((program) => programMarkdown(program, '###')));
   document('web', 'internet.md', 'pages it read online', '', (one) => (one.web.length ? [one.web.map(webLine).join('\n')] : []));
-  if (notes.length || tags.length) entries.push({ name: 'notes.md', data: [`# Notes about ${agent.name}`, 'Your own. No agent has seen these.', ...(tags.length ? [`Tags: ${tags.join(', ')}`] : []), ...notes.map((note) => `## ${day(note.at)} ${clock(note.at)}\n\n${note.body}`)].join('\n\n') + '\n' });
+  if (notes.length || tags.length || badges.length) entries.push({ name: 'notes.md', data: [`# Notes about ${agent.name}`, 'Your own. No agent has seen these.', ...(tags.length ? [`Tags: ${tags.join(', ')}`] : []), ...(badges.length ? [`## Badges\n\n${badges.map((one) => `- **${one.badge}**, run ${one.run ?? '?'}, ${day(one.at)}${one.note ? `: ${one.note.replace(/\s+/g, ' ')}` : ''}`).join('\n')}`] : []), ...notes.map((note) => `## ${day(note.at)} ${clock(note.at)}\n\n${note.body}`)].join('\n\n') + '\n' });
   for (const one of record) {
     if (one.transcript.length) entries.push({ name: `transcripts/${one.folder}.md`, data: transcriptMarkdown(one.stint.name, one.stint.model, one.transcript) });
     for (const [index, change] of one.changes.entries()) entries.push({ name: `changes/${one.folder}/${pad(index + 1, 4)}-${slug(change.path)}.patch`, data: patchOf(change) });

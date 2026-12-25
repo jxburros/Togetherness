@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { matches } from './AgentPicker';
 import { api, count, day, useAction, useLive } from './api';
+import { BadgeCounts, useBadges, type BadgeCount } from './Badges';
 import { AgentIcon, type Look } from './Blocks';
 import { CapabilityFields, type Capabilities } from './Capabilities';
 import { Retiring, factsLine } from './ModelFacts';
@@ -18,6 +19,8 @@ export interface AgentView extends Look {
   capabilitiesByHand: Capabilities;
   /** The user's own labels. All agents with one are a group. */
   tags: string[];
+  /** The user's own record of what it did on runs. */
+  badges: BadgeCount[];
   runs: number;
   lastRunAt: number | null;
   diaryEntries: number;
@@ -42,6 +45,7 @@ const GROUP_KEY = 'togetherness.agentGroups';
 /** Every agent, one short row each. The rest is on the agent's own page. */
 export function Agents({ go }: { go: (route: string) => void }) {
   const agents = useLive<AgentView[]>('/agents', ['agents', 'runs', 'history']);
+  const badges = useBadges();
   const connections = useLive<ConnectionView[]>('/connections', ['providers']);
   const deleted = useLive<Array<Look & { id: string; name: string; model: string; runs: number }>>('/agents/deleted', ['agents', 'history']);
   const [adding, setAdding] = useState(false);
@@ -99,7 +103,7 @@ export function Agents({ go }: { go: (route: string) => void }) {
               {ticked === null ? <AgentIcon agent={agent} size={48} /> : (
                 <label className="tick"><input type="checkbox" aria-label={`Select ${agent.name}`} checked={ticked.includes(agent.id)} onChange={(event) => setTicked(event.target.checked ? [...ticked, agent.id] : ticked.filter((id) => id !== agent.id))} /><AgentIcon agent={agent} size={32} /></label>
               )}
-              <div><a className="list-name" href={`#/agents/${agent.id}`}>{agent.name}</a><div className="small muted">{agent.model} · {connectionName(agent)}</div>{agent.tags.length ? <div className="small">{agent.tags.join(', ')}</div> : null}</div>
+              <div><a className="list-name" href={`#/agents/${agent.id}`}>{agent.name}</a><div className="small muted">{agent.model} · {connectionName(agent)}</div>{agent.tags.length ? <div className="small">{agent.tags.join(', ')}</div> : null}<BadgeCounts counts={agent.badges} badges={badges} small /></div>
               <p className="two-lines small">{agent.instructions || <span className="muted">No instructions</span>}</p>
               <div className="small">{agent.runs ? <>{count(agent.runs, 'run')}, last {day(agent.lastRunAt!)}</> : <span className="muted">Not used yet</span>}{agent.diaryEntries ? <div className="muted">{agent.diaryEntries === 1 ? '1 diary entry' : `${agent.diaryEntries} diary entries`}</div> : null}</div>
             </li>

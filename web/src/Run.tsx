@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, clock, count, dateTime, money, spending, timeOfDay, tokens, useAction, useLive, type Spent } from './api';
+import { AgentBadges, useBadges, useRunAwards } from './Badges';
 import { AgentIcon, FileBlock, clothColor, type Look } from './Blocks';
 import { Board, type Post } from './Board';
 import { factsLine, type Facts } from './ModelFacts';
@@ -368,6 +369,7 @@ function Summary({ state, onOpenFile, onView }: { state: RunState; onOpenFile: (
             </>
           ) : <p className="muted">The run changed no files.</p>}
         </div>
+        <TeamStatus state={state} />
         <RunFolder runId={run.id} folder={run.folder} place={run.place} />
         <Directive run={run} />
       </aside>
@@ -513,6 +515,8 @@ const activityOf = (agent: RunState['agents'][number], live: boolean) => (live &
 /** Who is on the run and what they are doing, beside the board. */
 function TeamStatus({ state }: { state: RunState }) {
   const live = state.run.status !== 'ended';
+  const badges = useBadges();
+  const awards = useRunAwards(state.run.id);
   return (
     <div>
       <h2>Team</h2>
@@ -526,6 +530,7 @@ function TeamStatus({ state }: { state: RunState }) {
                 {live || agent.state === 'blocked' ? `${activityOf(agent, live)}${live && agent.turnMs !== null && agent.turnMs >= 60_000 ? `, ${clock(agent.turnMs)} into this turn` : ''}${agent.reviewing && live ? ', reviewing' : ''} · ` : ''}{count(agent.calls, 'call')} · {spending(spentBy(state, agent.id))}
               </div>
               {agent.detail && (live || agent.state === 'blocked') ? <div className="small muted two-lines">{agent.detail}</div> : null}
+              <AgentBadges runId={state.run.id} agent={agent} awards={awards} badges={badges} />
             </div>
           </li>
         ))}
@@ -538,6 +543,8 @@ function Team({ state, onView }: { state: RunState; onView: (ref: FileRef) => vo
   const live = state.run.status !== 'ended';
   const paths = state.files.map((file) => file.path).join('\n');
   const asked = state.cards.length > 0;
+  const badges = useBadges();
+  const awards = useRunAwards(state.run.id);
   return (
     <>
       <CardsIntro state={state} />
@@ -557,6 +564,7 @@ function Team({ state, onView }: { state: RunState; onView: (ref: FileRef) => vo
                   <div className="small muted">{agent.connectionName} · {agent.model}</div>
                   {agent.capabilities ? <div className="small muted">Can do: <CapabilityList capabilities={agent.capabilities} />{factsLine(agent.facts) ? ` · ${factsLine(agent.facts)}` : ''}{TOLD[state.run.capabilityView]}</div> : null}
                   {agent.detail ? <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>{agent.detail}</div> : null}
+                  <AgentBadges runId={state.run.id} agent={agent} awards={awards} badges={badges} />
                   {agent.secret ? (
                     <details className="small">
                       <summary className="muted">Secret for this run</summary>

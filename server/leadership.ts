@@ -3,10 +3,13 @@ import type { EventHub } from './events.js';
 import { BoundaryError, normalizeRelative } from './workspace.js';
 
 /**
- * A team may give one of its agents powers that the app enforces. Nothing asks
- * it to: the tool is there, and what it can do is explained to whoever opens
- * it. A leader is chosen and removed by vote, and has only the powers the team
- * named.
+ * A team may give one or more of its agents powers that the app enforces.
+ * Nothing asks it to: the tool is there, and what it can do is explained to
+ * whoever opens it. Leaders are chosen and removed by vote, and each has only
+ * the powers the team named.
+ *
+ * Leaders with the same power share it: neither can restrict the other in it,
+ * and either can lift what the other restricted.
  *
  * Two things no leader can take away: talking to the others and to the user,
  * and voting.
@@ -28,24 +31,40 @@ const MAX_RULES = 50;
 /** What an agent gets when it opens the tool. It says what is possible and not what to do with it. */
 export const LEADER_GUIDE = [
   'A team works without a leader unless it votes for one. Nobody has to use this.',
-  'propose_leader (agent, powers): starts a vote, and is your own yes. It passes when more than half the team agrees. Proposing the present leader again changes its powers.',
+  'There can be one leader or several, each with powers of its own. Leaders who have the same power share it: a rule under that power applies to none of them, and any of them can lift it.',
+  'propose_leader (agent, powers): starts a vote, and is your own yes. It passes when more than half the team agrees. To propose several at once with the same powers, give agents instead of agent. Whoever leads already goes on leading. Proposing a present leader again changes its powers.',
   'Powers: "files" decides who can change files; "reading" can block files from being read; "tools" can restrict tools; "handoff" decides who can propose the handoff. The app enforces them.',
   'vote (vote): yes or no to the vote that is open.',
-  'propose_removal: starts a vote to remove the leader. It passes when more than half of the others agree. The restrictions end with it.',
-  'For the leader: restrict (what, path or tool, agents) with what "change", "read", "tool" or "handoff". A path can be a file, a folder, or "." for everything. Without agents it applies to everyone but the leader. lift (rule) ends one. step_down ends them all.',
-  'An agent that cannot read a file cannot change it either. What it has already read stays in its memory. If files are blocked from being read when a handoff is proposed, the leader sees the handoff first: approving it unblocks the files and passes the handoff on to everyone else for review, objecting sends it back and keeps them blocked.',
+  'propose_removal (agent): starts a vote to remove a leader. It passes when more than half of the others agree. The restrictions it made end with it. agent can be left out when there is only one leader.',
+  'For a leader: restrict (what, path or tool, agents) with what "change", "read", "tool" or "handoff". A path can be a file, a folder, or "." for everything. Without agents it applies to everyone who does not have that power. lift (rule) ends one. step_down ends your leading and the restrictions you made.',
+  'An agent that cannot read a file cannot change it either. What it has already read stays in its memory. If files are blocked from being read when a handoff is proposed, the leaders with the power "reading" see the handoff first: if they approve it, the files are unblocked and the handoff goes on to everyone else for review. If one objects, it is sent back and the files stay blocked.',
   'No leader can restrict posting, private messages, voting or reviewing.',
 ];
 
-export interface Rule { id: number; what: Restriction; /** A path, '' for the whole folder, or a tool's name. */ target: string; agents: string[] }
-export interface Vote { id: number; about: 'lead' | 'remove'; agent: string; powers: Power[]; by: string; yes: string[]; no: string[] }
-export interface LeadershipState { leader: string | null; powers: Power[]; rules: Rule[]; vote: Vote | null; next: number }
+export interface Rule { id: number; what: Restriction; /** A path, '' for the whole folder, or a tool's name. */ target: string; agents: string[]; /** The leader who made it. */ by: string }
+export interface Leader { name: string; powers: Power[] }
+export interface Vote { id: number; about: 'lead' | 'remove'; agents: string[]; powers: Power[]; by: string; yes: string[]; no: string[] }
+export interface LeadershipState { leaders: Leader[]; rules: Rule[]; vote: Vote | null; next: number }
 
-const NOTHING: LeadershipState = { leader: null, powers: [], rules: [], vote: null, next: 1 };
+/** Up to 0.20.0 a team had at most one leader. */
+interface OldState { leader: string | null; powers: Power[]; rules: Array<Omit<Rule, 'by'>>; vote: (Omit<Vote, 'agents'> & { agent: string }) | null; next: number }
 
 export function leadershipOf(db: Db, runId: string): LeadershipState {
-  return parseJson<LeadershipState>(db.get<{ state: string }>('SELECT state FROM leadership WHERE run_id = ?', runId)?.state, structuredClone(NOTHING));
+  const stored = parseJson<LeadershipState | OldState>(db.get<{ state: string }>('SELECT state FROM leadership WHERE run_id = ?', runId)?.state, { leaders: [], rules: [], vote: null, next: 1 });
+  if ('leaders' in stored) return stored;
+  const { leader, powers, rules, vote, next } = stored;
+  return { leaders: leader ? [{ name: leader, powers }] : [], rules: leader ? rules.map((rule) => ({ ...rule, by: leader })) : [], vote: vote && { id: vote.id, about: vote.about, agents: [vote.agent], powers: vote.powers, by: vote.by, yes: vote.yes, no: vote.no }, next };
 }
+
+const has = (state: LeadershipState, name: string, power: Power) => state.leaders.some((leader) => leader.name === name && leader.powers.includes(power));
+
+/** The rules as they hold now. One leaves out whoever has the power it falls under, which may be everyone it named. */
+export function rulesOf(state: LeadershipState): Rule[] {
+  return state.rules.map((rule) => ({ ...rule, agents: rule.agents.filter((name) => !has(state, name, NEEDS[rule.what])) })).filter((rule) => rule.agents.length);
+}
+
+/** "Ada", "Ada and Bo", "Ada, Bo and Cy". */
+export const listed = (names: string[]) => names.join(', ').replace(/, ([^,]*)$/, ' and $1');
 
 /** A rule in words, after the names of those it applies to. */
 export function ruleText(rule: Rule): string {
@@ -58,7 +77,7 @@ export interface LeadershipHooks {
   present: () => string[];
   /** Puts it on the board. `wake` names those who should act on it. */
   announce: (text: string, wake: string[]) => void;
-  /** This agent no longer leads, and its rules are gone. */
+  /** This agent no longer decides which files can be read, and its rules about them are gone. */
   leaderGone: (name: string) => void;
   /** Tools of this run. */
   tools: string[];
@@ -73,12 +92,14 @@ export class Leadership {
     this.state = leadershipOf(db, runId);
   }
 
-  get leader(): string | null { return this.state.leader; }
+  get leaders(): string[] { return this.state.leaders.map((leader) => leader.name); }
+  /** Those who decide which files can be read. */
+  get readingLeaders(): string[] { return this.leaders.filter((name) => has(this.state, name, 'reading')); }
 
   /** The first rule that keeps this agent from it, or null. */
   private rule(agent: string, what: Restriction, target: string): Rule | null {
     const wanted = target.toLowerCase();
-    return this.state.rules.find((rule) => {
+    return rulesOf(this.state).find((rule) => {
       if (rule.what !== what || !rule.agents.includes(agent)) return false;
       const own = rule.target.toLowerCase();
       return what === 'handoff' || own === wanted || (what !== 'tool' && (own === '' || wanted.startsWith(`${own}/`)));
@@ -92,13 +113,12 @@ export class Leadership {
     const read = what === 'change' ? this.rule(agent, 'read', target) : null;
     const rule = read ?? this.rule(agent, what, target);
     if (!rule) return null;
-    const { leader } = this.state;
-    if (rule.what === 'tool') return `${leader} leads the team and has restricted ${target}, so you cannot use it.`;
-    if (rule.what === 'handoff') return `${leader} leads the team and has decided that you cannot propose the handoff.`;
-    return `${leader} leads the team and has blocked you from ${rule.what === 'read' ? 'reading' : 'changing'} ${rule.target || 'the files'}.`;
+    if (rule.what === 'tool') return `${rule.by} leads the team and has restricted ${target}, so you cannot use it.`;
+    if (rule.what === 'handoff') return `${rule.by} leads the team and has decided that you cannot propose the handoff.`;
+    return `${rule.by} leads the team and has blocked you from ${rule.what === 'read' ? 'reading' : 'changing'} ${rule.target || 'the files'}.`;
   }
 
-  readingRules(): Rule[] { return this.state.rules.filter((rule) => rule.what === 'read'); }
+  readingRules(): Rule[] { return rulesOf(this.state).filter((rule) => rule.what === 'read'); }
 
   /** End every block on reading. */
   unblock(): void {
@@ -115,10 +135,10 @@ export class Leadership {
 
   /** How things stand, in lines for an agent. Empty when there is nothing to say. */
   lines(): string[] {
-    const { leader, powers, rules, vote } = this.state;
+    const { leaders, vote } = this.state;
     return [
-      ...(leader ? [`${leader} leads the team, with these powers: ${powers.join(', ')}.`] : []),
-      ...rules.map((rule) => `Rule ${rule.id}: ${ruleText(rule)}.`),
+      ...leaders.map(({ name, powers }) => `${name} leads the team, with these powers: ${powers.join(', ')}.`),
+      ...rulesOf(this.state).map((rule) => `Rule ${rule.id}${leaders.length > 1 ? `, by ${rule.by}` : ''}: ${ruleText(rule)}.`),
       ...(vote ? [`Open vote: ${this.question(vote)} Yes: ${vote.yes.join(', ') || 'nobody'}. No: ${vote.no.join(', ') || 'nobody'}.`] : []),
     ];
   }
@@ -128,13 +148,13 @@ export class Leadership {
     try {
       switch (args.do) {
         case 'propose_leader': return this.proposeLeader(agent, args);
-        case 'propose_removal': return this.proposeRemoval(agent);
+        case 'propose_removal': return this.proposeRemoval(agent, args);
         case 'vote': return this.cast(agent, args);
         case 'restrict': return this.restrict(agent, args);
         case 'lift': return this.lift(agent, args);
         case 'step_down':
           this.mustLead(agent);
-          this.end(`${agent} no longer leads the team. All restrictions have ended.`);
+          this.end(agent, `${agent} no longer leads the team.`);
           return { ok: true };
         default: throw new Refusal(`do must be one of: ${LEADER_VERBS.join(', ')}.`);
       }
@@ -144,11 +164,11 @@ export class Leadership {
     }
   }
 
-  /** The user takes the leader's powers away. */
-  removeByUser(): boolean {
-    if (!this.state.leader) return false;
-    this.end(`Jeffrey decided that ${this.state.leader} no longer leads the team. All restrictions have ended.`);
-    return true;
+  /** The user takes a leader's powers away, or without a name every leader's. */
+  removeByUser(name?: string): boolean {
+    const gone = this.leaders.filter((leader) => name === undefined || leader === name);
+    for (const leader of gone) this.end(leader, `Jeffrey decided that ${leader} no longer leads the team.`);
+    return gone.length > 0;
   }
 
   /** Somebody can no longer take part, so fewer votes may be enough. */
@@ -156,18 +176,22 @@ export class Leadership {
 
   private proposeLeader(by: string, args: Record<string, unknown>): Record<string, unknown> {
     this.noVoteOpen();
-    const agent = this.named(args.agent);
+    const wanted = [...(args.agent === undefined ? [] : [args.agent]), ...(Array.isArray(args.agents) ? args.agents : [])];
+    const agents = [...new Set((wanted.length ? wanted : [undefined]).map((name) => this.named(name)))];
     const powers = POWERS.filter((power) => Array.isArray(args.powers) && args.powers.includes(power));
     if (!powers.length) throw new Refusal(`Name at least one power: ${POWERS.join(', ')}.`);
-    return this.open({ id: this.number(), about: 'lead', agent, powers, by, yes: [by], no: [] });
+    return this.open({ id: this.number(), about: 'lead', agents, powers, by, yes: [by], no: [] });
   }
 
-  private proposeRemoval(by: string): Record<string, unknown> {
+  private proposeRemoval(by: string, args: Record<string, unknown>): Record<string, unknown> {
     this.noVoteOpen();
-    const { leader } = this.state;
-    if (!leader) throw new Refusal('The team has no leader.');
-    if (leader === by) throw new Refusal('You lead the team. Use step_down.');
-    return this.open({ id: this.number(), about: 'remove', agent: leader, powers: [], by, yes: [by], no: [] });
+    const { leaders } = this;
+    if (!leaders.length) throw new Refusal('The team has no leader.');
+    if (args.agent === undefined && leaders.length > 1) throw new Refusal(`Say which leader, as agent: ${leaders.join(', ')}.`);
+    const agent = args.agent === undefined ? leaders[0]! : this.named(args.agent);
+    if (!leaders.includes(agent)) throw new Refusal(`${agent} does not lead the team. Leading now: ${leaders.join(', ')}.`);
+    if (agent === by) throw new Refusal('You lead the team. Use step_down.');
+    return this.open({ id: this.number(), about: 'remove', agents: [agent], powers: [], by, yes: [by], no: [] });
   }
 
   private noVoteOpen(): void {
@@ -184,13 +208,15 @@ export class Leadership {
   }
 
   private question(vote: Vote): string {
-    return vote.about === 'lead' ? `should ${vote.agent} lead the team, with these powers: ${vote.powers.join(', ')}?` : `should ${vote.agent} stop leading the team?`;
+    if (vote.about === 'remove') return `should ${vote.agents[0]} stop leading the team?`;
+    const others = this.leaders.filter((name) => !vote.agents.includes(name));
+    return `should ${listed(vote.agents)} lead the team, ${vote.agents.length > 1 ? 'each ' : ''}with these powers: ${vote.powers.join(', ')}?${others.length ? ` ${listed(others)} would go on leading too.` : ''}`;
   }
 
   private cast(agent: string, args: Record<string, unknown>): Record<string, unknown> {
     const { vote } = this.state;
     if (!vote) throw new Refusal('No vote is open.');
-    if (vote.about === 'remove' && vote.agent === agent) throw new Refusal('This vote is about you, so you have no say in it. You can post on the board.');
+    if (vote.about === 'remove' && vote.agents.includes(agent)) throw new Refusal('This vote is about you, so you have no say in it. You can post on the board.');
     if (args.vote !== 'yes' && args.vote !== 'no') throw new Refusal('vote must be yes or no.');
     vote.yes = vote.yes.filter((name) => name !== agent);
     vote.no = vote.no.filter((name) => name !== agent);
@@ -200,7 +226,7 @@ export class Leadership {
   }
 
   private voters(vote: Vote): string[] {
-    return this.hooks.present().filter((name) => vote.about === 'lead' || name !== vote.agent);
+    return this.hooks.present().filter((name) => vote.about === 'lead' || !vote.agents.includes(name));
   }
 
   private settled(vote: Vote): 'passed' | 'failed' | null {
@@ -216,39 +242,48 @@ export class Leadership {
     if (!outcome) return null;
     this.state.vote = null;
     const tally = `${vote.yes.length} for, ${vote.no.length} against`;
+    const who = listed(vote.agents);
     if (outcome === 'failed') {
       this.save();
-      this.hooks.announce(vote.about === 'lead' ? `The team voted against ${vote.agent} leading (${tally}).` : `The team voted to keep ${vote.agent} as its leader (${tally}).`, [vote.by]);
+      this.hooks.announce(vote.about === 'lead' ? `The team voted against ${who} leading (${tally}).` : `The team voted to keep ${who} as a leader (${tally}).`, [vote.by]);
     } else if (vote.about === 'remove') {
-      this.end(`The team voted that ${vote.agent} no longer leads (${tally}). All restrictions have ended.`);
+      this.end(vote.agents[0]!, `The team voted that ${who} no longer leads (${tally}).`);
     } else {
-      const before = this.state.leader;
-      const same = before === vote.agent;
-      this.state.leader = vote.agent;
-      this.state.powers = vote.powers;
-      this.state.rules = same ? this.state.rules.filter((rule) => vote.powers.includes(NEEDS[rule.what])) : [];
+      const lost = this.readingLeaders.filter((name) => vote.agents.includes(name) && !vote.powers.includes('reading'));
+      for (const name of vote.agents) {
+        const known = this.state.leaders.find((leader) => leader.name === name);
+        if (known) known.powers = vote.powers;
+        else this.state.leaders.push({ name, powers: vote.powers });
+      }
+      // Whoever got other powers than before keeps only the rules that go with them.
+      this.state.rules = this.state.rules.filter((rule) => !vote.agents.includes(rule.by) || vote.powers.includes(NEEDS[rule.what]));
       this.save();
-      this.hooks.announce(`${vote.agent} now leads the team (${tally}), with these powers: ${vote.powers.join(', ')}.${before && !same ? ` ${before}'s restrictions have ended.` : ''}`, [vote.agent]);
-      if (before && !same) this.hooks.leaderGone(before);
+      const others = this.leaders.filter((name) => !vote.agents.includes(name));
+      const several = vote.agents.length > 1;
+      this.hooks.announce(`${who} now ${several ? 'lead' : 'leads'} the team (${tally}), ${several ? 'each ' : ''}with these powers: ${vote.powers.join(', ')}.${others.length ? ` ${listed(others)} ${others.length > 1 ? 'go' : 'goes'} on leading too.` : ''}`, vote.agents);
+      for (const name of lost) this.hooks.leaderGone(name);
     }
     return outcome;
   }
 
-  private end(text: string): void {
-    const gone = this.state.leader!;
-    Object.assign(this.state, { leader: null, powers: [], rules: [] });
+  /** Someone stops leading, and what it restricted ends with it. */
+  private end(gone: string, text: string): void {
+    this.state.leaders = this.state.leaders.filter((leader) => leader.name !== gone);
+    this.state.rules = this.state.rules.filter((rule) => rule.by !== gone);
     // A vote to remove whoever is gone is answered.
-    if (this.state.vote?.about === 'remove') this.state.vote = null;
+    if (this.state.vote?.about === 'remove' && this.state.vote.agents.includes(gone)) this.state.vote = null;
     this.save();
-    this.hooks.announce(text, []);
+    const { leaders } = this;
+    this.hooks.announce(`${text} ${leaders.length ? `The restrictions ${gone} made have ended. Leading now: ${listed(leaders)}.` : 'All restrictions have ended.'}`, []);
     this.hooks.leaderGone(gone);
   }
 
   private restrict(agent: string, args: Record<string, unknown>): Record<string, unknown> {
-    this.mustLead(agent);
+    const { powers } = this.mustLead(agent);
     const what = args.what as Restriction;
     if (!RESTRICTIONS.includes(what)) throw new Refusal(`what must be one of: ${RESTRICTIONS.join(', ')}.`);
-    if (!this.state.powers.includes(NEEDS[what])) throw new Refusal(`The team did not give you the power "${NEEDS[what]}". Yours: ${this.state.powers.join(', ')}.`);
+    const need = NEEDS[what];
+    if (!powers.includes(need)) throw new Refusal(`The team did not give you the power "${need}". Yours: ${powers.join(', ')}.`);
     if (this.state.rules.length >= MAX_RULES) throw new Refusal(`There can be ${MAX_RULES} rules at most. Lift one first.`);
     let target = '';
     if (what === 'tool') {
@@ -259,27 +294,33 @@ export class Leadership {
       if (args.path === undefined) throw new Refusal('Name a path, or "." for everything.');
       target = /^\s*\.?[\\/]?\s*$/.test(String(args.path)) ? '' : normalizeRelative(args.path).join('/');
     }
-    const agents = Array.isArray(args.agents) && args.agents.length ? [...new Set(args.agents.map((name) => this.named(name)))] : this.names.filter((name) => name !== agent);
+    const agents = Array.isArray(args.agents) && args.agents.length ? [...new Set(args.agents.map((name) => this.named(name)))] : this.names.filter((name) => !has(this.state, name, need));
     if (agents.includes(agent)) throw new Refusal('A rule cannot apply to yourself.');
-    const rule: Rule = { id: this.number(), what, target, agents };
+    const sharing = agents.filter((name) => has(this.state, name, need));
+    if (sharing.length) throw new Refusal(`${listed(sharing)} also ${sharing.length > 1 ? 'have' : 'has'} the power "${need}", so this rule cannot apply to ${sharing.length > 1 ? 'them' : 'that agent'}.`);
+    if (!agents.length) throw new Refusal(`Everyone on the team has the power "${need}", so there is nobody the rule could apply to.`);
+    const rule: Rule = { id: this.number(), what, target, agents, by: agent };
     this.state.rules.push(rule);
     this.save();
-    this.hooks.announce(`${agent}, who leads the team, made rule ${rule.id}: ${ruleText(rule)}.${what === 'read' ? ` When a handoff is proposed, ${agent} decides whether to unblock it.` : ''}`, []);
+    this.hooks.announce(`${agent}, who leads the team, made rule ${rule.id}: ${ruleText(rule)}.${what === 'read' ? ` When a handoff is proposed, ${listed(this.readingLeaders)} ${this.readingLeaders.length > 1 ? 'decide' : 'decides'} whether to unblock it.` : ''}`, []);
     return { ok: true, rule: rule.id };
   }
 
   private lift(agent: string, args: Record<string, unknown>): Record<string, unknown> {
-    this.mustLead(agent);
+    const { powers } = this.mustLead(agent);
     const rule = this.state.rules.find((candidate) => candidate.id === Number(args.rule));
     if (!rule) throw new Refusal(`There is no such rule. Rules: ${this.state.rules.map((candidate) => candidate.id).join(', ') || 'none'}.`);
+    if (!powers.includes(NEEDS[rule.what])) throw new Refusal(`Rule ${rule.id} is ${rule.by}'s, under the power "${NEEDS[rule.what]}", which the team did not give you.`);
     this.state.rules = this.state.rules.filter((candidate) => candidate !== rule);
     this.save();
     this.hooks.announce(`${agent} lifted rule ${rule.id} (${ruleText(rule)}).`, []);
     return { ok: true };
   }
 
-  private mustLead(agent: string): void {
-    if (this.state.leader !== agent) throw new Refusal(this.state.leader ? `Only ${this.state.leader}, who leads the team, can do that.` : 'The team has no leader.');
+  private mustLead(agent: string): Leader {
+    const leader = this.state.leaders.find((candidate) => candidate.name === agent);
+    if (!leader) throw new Refusal(this.state.leaders.length ? `Only ${listed(this.leaders)}, who ${this.leaders.length > 1 ? 'lead' : 'leads'} the team, can do that.` : 'The team has no leader.');
+    return leader;
   }
 
   private named(input: unknown): string {

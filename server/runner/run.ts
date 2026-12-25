@@ -26,11 +26,12 @@ import { briefing, hasBoardNews, midTurnUpdate, NO_BOARD_NEWS, systemPrompt, typ
 import { HOLD_MINUTES, MAX_HOLD_MINUTES, MIN_HOLD_MINUTES, outsideArguments, toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
+import { FolderEvents } from '../folder-events.js';
 import { Space } from '../space.js';
 import { MAX_OPEN_REQUESTS, PAGE_CHARS, permissionFor, requestText, WEB_CHOICES, webAddress, WebElsewhere, WebError, webRequests, type WebAccess, type WebPage, type WebReader } from '../web.js';
 import { seenBy } from '../seen.js';
 import { extrasLines, MAX_HANDOFF_BYTES, NO_EXTRAS, readExtras, readHandoff, readShown, shownThing, type HandoffExtras } from '../handoff.js';
-import { FOR_REVIEWING, Leadership, ruleText } from '../leadership.js';
+import { FOR_REVIEWING, Leadership, listed, ruleText } from '../leadership.js';
 import { outsidePath, type Kit, type OutsideTools } from '../outside-tools.js';
 import { ToolCopy } from '../tool-copy.js';
 import { ToolError, ToolProcess, type ToolResult } from '../tool-process.js';
@@ -215,7 +216,7 @@ interface Review {
   verdicts: Array<{ agentId: string; name: string; verdict: 'approve' | 'object' | 'abstain'; issue?: string }>;
   /** Agents whose approval was withdrawn because a file changed after it. */
   reopened: Set<string>;
-  /** Files are blocked from being read, so for now only the leader reviews. Everyone else follows if it approves. */
+  /** Files are blocked from being read, so for now only the leaders who decide about that review. Everyone else follows if they approve. */
   leaderFirst: boolean;
 }
 
@@ -336,6 +337,9 @@ export class RunController {
   readonly workspace: Workspace;
   /** The team's shared workspace, if the run has one. */
   private space: Space | null = null;
+  /** Only while something in the shared workspace watches files. */
+  private folderEvents: FolderEvents | null = null;
+  private ticks = 0;
   /** Null when the run does not let the team have a leader. */
   private leadership: Leadership | null = null;
   status: RunStatus = 'running';
@@ -485,7 +489,9 @@ export class RunController {
         },
         present: () => this.agents.filter((agent) => !agent.blocked).map((agent) => agent.name),
         postExists: (post) => this.board.has(post),
+        watchFiles: (on) => { this.folderEvents = on ? this.folderEvents ?? new FolderEvents(this.workspace) : null; },
       });
+      if (this.space.watchesFiles) this.folderEvents = new FolderEvents(this.workspace);
     }
     if (leaders) {
       const id = (name: string) => this.agents.find((agent) => agent.name === name)!.id;
@@ -570,10 +576,19 @@ export class RunController {
       this.pause('limit_time');
       return;
     }
+    this.ticks += 1;
+    if (this.ticks % 2 === 0) this.tellOfFiles(true);
     this.postHolds();
     const released = this.releaseHolds(false);
     if (this.deliverDigests(false) || released || this.opening) this.schedulePump();
     this.hub.emit(`run:${this.id}`);
+  }
+
+  /** Pass what happened to files on to the watches in the shared workspace. Looking for changes from outside means going through the folder. */
+  private tellOfFiles(outside: boolean, now = false): void {
+    if (!this.folderEvents || !this.space) return;
+    for (const changes of this.folderEvents.byAgents()) this.space.filesChanged(changes);
+    if (outside) this.space.filesChanged(this.folderEvents.fromOutside(now));
   }
 
   /** Push the limits that other parts enforce out to them. */
@@ -794,10 +809,10 @@ export class RunController {
     }
   }
 
-  /** The user takes the leader's powers away. */
-  removeLeader(): void {
+  /** The user takes a leader's powers away, or without a name every leader's. */
+  removeLeader(name?: string): void {
     if (this.status === 'ended') throw new InputError('This run has ended.');
-    if (!this.leadership?.removeByUser()) throw new InputError('The team has no leader.');
+    if (!this.leadership?.removeByUser(name)) throw new InputError(name === undefined ? 'The team has no leader.' : `${name} does not lead the team.`);
   }
 
   // ---- cost limits -----------------------------------------------------
@@ -1267,9 +1282,12 @@ export class RunController {
       this.pause('blocked');
       return;
     }
-    if (this.space?.idle()) {
-      this.schedulePump();
-      return;
+    if (this.space) {
+      this.tellOfFiles(true, true);
+      if (this.agents.some((agent) => agent.wantsTurn) || this.space.idle()) {
+        this.schedulePump();
+        return;
+      }
     }
     if (this.openQuestions().length > 0) {
       this.pause('question');
@@ -1454,6 +1472,7 @@ export class RunController {
       again: this.review.reopened.has(agent.id),
       extras: extrasLines(parseJson<HandoffExtras>(row.extras, NO_EXTRAS)),
       blocked: this.review.leaderFirst ? this.leadership!.readingRules().map(ruleText) : null,
+      alsoDeciding: this.review.leaderFirst ? this.leadership!.readingLeaders.filter((name) => name !== agent.name && name !== row.proposer_name) : [],
       files: agent.files.takeReviewView(),
     };
   }
@@ -1641,6 +1660,7 @@ export class RunController {
       const exhibits: Exhibit[] = [];
       for (const call of reply.calls) {
         const outcome = await this.executeCall(agent, turn, call, exhibits);
+        if (this.stillRunning()) this.tellOfFiles(false);
         const result: ChatMessage = { role: 'tool', toolCallId: call.id, name: call.name, content: JSON.stringify(outcome) };
         results.push(result);
         this.settleItems(agent, result);
@@ -2141,7 +2161,7 @@ export class RunController {
   /** What the team's leader keeps this agent from, as the reason to refuse a call. */
   private restricted(agent: AgentRt, tool: string, args: Record<string, unknown>): string | null {
     const { leadership } = this;
-    if (!leadership?.leader) return null;
+    if (!leadership?.leaders.length) return null;
     // Nobody should have to approve what they are not able to look at.
     const refused = agent.reviewDuty !== null && FOR_REVIEWING.has(tool) ? null : leadership.refusal(agent.name, 'tool', tool);
     if (refused) return refused;
@@ -2575,7 +2595,8 @@ export class RunController {
     this.startReview(agent, body, outstanding, this.review, extras, files);
     const note = typeof args.note === 'string' && args.note.trim() ? args.note.trim().slice(0, 300) : undefined;
     turn.finished = { action: 'propose_handoff', note };
-    return { ok: true, status: this.leadership?.leader && this.review?.leaderFirst ? `${this.leadership.leader} sees it first.` : 'Under review by your teammates.' };
+    const first = this.review?.leaderFirst ? this.agents.filter((other) => this.review!.pending.has(other.id)).map((other) => other.name) : [];
+    return { ok: true, status: first.length ? `${listed(first)} ${first.length > 1 ? 'see' : 'sees'} it first.` : 'Under review by your teammates.' };
   }
 
   /**
@@ -2642,7 +2663,7 @@ export class RunController {
     if (turn.reviewing !== null && this.review?.handoffId === turn.reviewing && agent.reviewDuty === turn.reviewing) return { ok: false, error: `You are reviewing handoff #${turn.reviewing}. End this turn with approve_handoff or object_to_handoff.` };
     const restricted = this.leadership?.refusal(agent.name, 'handoff');
     if (restricted) return { ok: false, error: restricted };
-    if (this.leadership?.leader === agent.name && this.leadership.readingRules().length) return { ok: false, error: `Files are still blocked from being read, so your teammates could not review a handoff. Lift these rules first: ${this.leadership.readingRules().map((rule) => `${rule.id} (${ruleText(rule)})`).join('; ')}.` };
+    if (this.leadership?.readingLeaders.includes(agent.name) && this.leadership.readingRules().length) return { ok: false, error: `Files are still blocked from being read, so your teammates could not review a handoff. Lift these rules first: ${this.leadership.readingRules().map((rule) => `${rule.id} (${ruleText(rule)})`).join('; ')}.` };
     if (this.opening) return { ok: false, error: 'A handoff can be proposed once the opening round is over.' };
     const replaces = this.review;
     if (replaces) {
@@ -2680,10 +2701,11 @@ export class RunController {
       for (const agent of this.agents) agent.reviewDuty = null;
     }
     let reviewers = this.agents.filter((agent) => agent.id !== proposer.id && !this.blockFor(agent));
-    // While files are blocked, the leader decides whether the handoff goes on to the others.
+    // While files are blocked, the leaders who decide about them decide whether the handoff goes on to the others.
     const blocked = this.leadership?.readingRules() ?? [];
-    const leader = blocked.length ? reviewers.find((agent) => agent.name === this.leadership!.leader) ?? null : null;
-    if (leader) reviewers = [leader];
+    const deciders = blocked.length ? this.leadership!.readingLeaders : [];
+    const leaders = reviewers.filter((agent) => deciders.includes(agent.name));
+    if (leaders.length) reviewers = leaders;
     else if (blocked.length) this.leadership!.unblock();
     const uid = this.db.run(
       'INSERT INTO handoffs (run_id, proposer_id, proposer_name, body, outstanding, status, created_at, extras, number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(number), 0) + 1 FROM handoffs WHERE run_id = ?))',
@@ -2691,10 +2713,11 @@ export class RunController {
     ).lastInsertRowid;
     const handoffId = this.db.get<{ number: number }>('SELECT number FROM handoffs WHERE id = ?', uid)!.number;
     this.keepShown(uid, files);
-    this.review = { handoffId, uid, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [], reopened: new Set(), leaderFirst: !!leader };
+    this.review = { handoffId, uid, proposerId: proposer.id, pending: new Set(reviewers.map((agent) => agent.id)), verdicts: [], reopened: new Set(), leaderFirst: leaders.length > 0 };
     this.askToReview(reviewers, handoffId);
-    const who = leader ? `Files are blocked from being read, so ${leader.name}, who leads the team, decides first whether to unblock them and pass it on.`
-      : `${blocked.length ? `${this.leadership!.leader} cannot decide about the blocked files now, so they were unblocked. ` : ''}${reviewers.length ? `Under review by ${reviewers.map((agent) => agent.name).join(', ')}.` : 'No other agent is available to review it.'}`;
+    const first = listed(leaders.map((agent) => agent.name));
+    const who = leaders.length ? `Files are blocked from being read, so ${first}, who ${leaders.length > 1 ? 'lead the team, decide' : 'leads the team, decides'} first whether to unblock them and pass it on.`
+      : `${blocked.length ? `${listed(deciders)} cannot decide about the blocked files now, so they were unblocked. ` : ''}${reviewers.length ? `Under review by ${reviewers.map((agent) => agent.name).join(', ')}.` : 'No other agent is available to review it.'}`;
     this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `${proposer.name} proposed handoff #${handoffId}${replaces ? `, replacing #${replaces.handoffId}` : ''}. ${who}` }, 'system', { handoffId: uid });
     this.log(proposer, 'handoff', `${proposer.name} proposed handoff #${handoffId}. ${who}`);
   }
@@ -2707,7 +2730,7 @@ export class RunController {
     }
   }
 
-  /** The leader has decided for the handoff, or cannot decide: unblock the files and ask everyone else. */
+  /** The leaders have decided for the handoff, or cannot decide: unblock the files and ask everyone else. */
   private passOn(review: Review, why: string): void {
     review.leaderFirst = false;
     this.leadership!.unblock();
@@ -2722,14 +2745,16 @@ export class RunController {
     this.schedulePump();
   }
 
-  /** Whoever led no longer does. A handoff that was waiting for it goes to everyone. */
+  /** Whoever decided about blocked files no longer does. A handoff that was waiting only for it goes to everyone. */
   private leaderGone(id: string): void {
     const { review } = this;
     const agent = this.agents.find((candidate) => candidate.id === id);
-    if (!review?.leaderFirst || !agent) return;
-    review.pending.clear();
+    if (!review?.leaderFirst || !agent || !review.pending.delete(agent.id)) return;
     agent.reviewDuty = null;
-    this.passOn(review, `${agent.name} no longer leads the team.`);
+    // Another leader still has to decide.
+    if (review.pending.size) return;
+    if (review.verdicts.length) this.completeReview();
+    else this.passOn(review, `${agent.name} no longer decides which files can be read.`);
   }
 
   /** An agent wrote a file: it knows that version, and a review in progress has to take the change into account. */
@@ -2785,8 +2810,8 @@ export class RunController {
     const review = this.review;
     if (!review || review.pending.size > 0 || this.status === 'ended') return;
     if (review.leaderFirst && !review.verdicts.some((entry) => entry.verdict === 'object')) {
-      const [first] = review.verdicts;
-      this.passOn(review, first?.verdict === 'approve' ? `${first.name} approved the handoff and unblocked the files.` : `${first?.name ?? 'The leader'} gave no decision, so the files were unblocked.`);
+      const approved = review.verdicts.filter((entry) => entry.verdict === 'approve').map((entry) => entry.name);
+      this.passOn(review, approved.length ? `${listed(approved)} approved the handoff and unblocked the files.` : `${listed(review.verdicts.map((entry) => entry.name)) || 'The leader'} gave no decision, so the files were unblocked.`);
       return;
     }
     this.review = null;
