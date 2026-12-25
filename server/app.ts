@@ -303,6 +303,11 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     runs.retryConnection(view.id);
     return view;
   }));
+  api.get('/free-presets', wrap(() => providers.freePresets()));
+  api.post('/connections/:id/allowances', wrap((req) => providers.saveAllowance(param(req, 'id'), req.body ?? {})));
+  api.patch('/allowances/:id', wrap((req) => providers.changeAllowance(param(req, 'id'), req.body ?? {})));
+  api.post('/allowances/:id/mark', wrap((req) => providers.markAllowance(param(req, 'id'), req.body?.model, req.body?.out === true)));
+  api.delete('/allowances/:id', wrap((req) => providers.removeAllowance(param(req, 'id'))));
   api.delete('/connections/:id', wrap((req) => providers.remove(param(req, 'id'))));
   api.post('/connections/:id/test', wrap(async (req) => {
     const result = await providers.test(param(req, 'id'));
@@ -345,8 +350,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   };
 
   // ---- agents ----
-  const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null }) =>
-    ({ id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions, look: row.look, picture: row.picture, capabilitiesByHand: storedCapabilities(row.capabilities) });
+  const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null; created_at: number; starred: number; archived_at: number | null }) =>
+    ({ createdAt: row.created_at, starred: row.starred === 1, archived: row.archived_at !== null, id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions, look: row.look, picture: row.picture, capabilitiesByHand: storedCapabilities(row.capabilities) });
   const agentInput = (body: Record<string, unknown>) => {
     const name = String(body.name ?? '').trim();
     if (!name) throw new InputError('Give the agent a name.');
@@ -410,9 +415,28 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     });
     hub.emit('agents');
   }));
+  const deleteAgent = (id: string) => {
+    db.run('UPDATE agents SET deleted_at = ? WHERE id = ?', Date.now(), id);
+    db.run('DELETE FROM agent_tags WHERE agent_id = ?', id);
+  };
   api.delete('/agents/:id', wrap((req) => {
-    db.run('UPDATE agents SET deleted_at = ? WHERE id = ?', Date.now(), param(req, 'id'));
-    db.run('DELETE FROM agent_tags WHERE agent_id = ?', param(req, 'id'));
+    deleteAgent(param(req, 'id'));
+    prunePictures(db);
+    hub.emit('agents');
+  }));
+  // Several at once, from the list.
+  api.post('/agents/several', wrap((req) => {
+    const ids = Array.isArray(req.body?.agentIds) ? [...new Set((req.body.agentIds as unknown[]).map(String))] : [];
+    if (!ids.length) throw new InputError('Choose at least one agent.');
+    const act = ({
+      star: (id) => db.run('UPDATE agents SET starred = 1 WHERE id = ?', id),
+      unstar: (id) => db.run('UPDATE agents SET starred = 0 WHERE id = ?', id),
+      archive: (id) => db.run('UPDATE agents SET archived_at = COALESCE(archived_at, ?) WHERE id = ?', Date.now(), id),
+      unarchive: (id) => db.run('UPDATE agents SET archived_at = NULL WHERE id = ?', id),
+      delete: deleteAgent,
+    } as Record<string, (id: string) => unknown>)[String(req.body?.do)];
+    if (!act) throw new InputError('Choose what to do with them.');
+    db.tx(() => { for (const id of ids) act(id); });
     prunePictures(db);
     hub.emit('agents');
   }));

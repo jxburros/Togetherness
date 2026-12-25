@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { matches } from './AgentPicker';
+import { FREE_FILTERS, GROUPS, NO_FILTERS, SORTS, USED_FILTERS, badgesIn, groupsOf, listed, matches, sorted, type Filters, type Group, type Listed, type Sort } from './agent-list';
 import { api, count, day, useAction, useLive } from './api';
-import { BadgeCounts, useBadges, type BadgeCount } from './Badges';
+import { BadgeCounts, useBadges, type Badge, type BadgeCount } from './Badges';
 import { AgentIcon, type Look } from './Blocks';
 import { CapabilityFields, type Capabilities } from './Capabilities';
+import { FreeChip } from './Free';
 import { Retiring, factsLine } from './ModelFacts';
 import { squarePicture } from './picture';
 import { EditTags, TagField, TagFilter, TagSelected, tagCounts } from './Tags';
@@ -21,6 +22,11 @@ export interface AgentView extends Look {
   tags: string[];
   /** The user's own record of what it did on runs. */
   badges: BadgeCount[];
+  createdAt: number;
+  /** Kept on top of lists. */
+  starred: boolean;
+  /** Out of the way: not offered on New run. */
+  archived: boolean;
   runs: number;
   lastRunAt: number | null;
   diaryEntries: number;
@@ -37,82 +43,126 @@ export function capabilitiesOf(agent: AgentView, connection: ConnectionView | un
   return { ...connection?.models.find((model) => model.model === agent.model)?.capabilities, ...agent.capabilitiesByHand };
 }
 
-type Sort = 'recent' | 'name' | 'runs';
-const SORTS: Array<[Sort, string]> = [['recent', 'Used last'], ['name', 'Name'], ['runs', 'Most runs']];
-const SORT_KEY = 'togetherness.agentSort';
-const GROUP_KEY = 'togetherness.agentGroups';
+type Show = 'rows' | 'table' | 'cards';
+const SHOWS: Array<[Show, string]> = [['rows', 'Rows'], ['table', 'Table'], ['cards', 'Cards']];
+interface ListLook { show: Show; sort: Sort; back: boolean; group: Group; more: boolean; filters: Filters }
+const FIRST: ListLook = { show: 'rows', sort: 'recent', back: false, group: '', more: false, filters: NO_FILTERS };
+const VIEW_KEY = 'togetherness.agentList';
 
-/** Every agent, one short row each. The rest is on the agent's own page. */
+/** How the list was last shown in this browser. What was typed into the search is not kept. */
+function remembered(): ListLook {
+  try {
+    const kept = JSON.parse(window.localStorage.getItem(VIEW_KEY) ?? 'null') as ListLook | null;
+    if (kept) return { ...FIRST, ...kept, filters: { ...NO_FILTERS, ...kept.filters, search: '' } };
+  } catch { /* As if there were none. */ }
+  // As the page remembered it up to 0.20.0.
+  return { ...FIRST, sort: SORTS.find(([key]) => key === window.localStorage.getItem('togetherness.agentSort'))?.[0] ?? 'recent', group: window.localStorage.getItem('togetherness.agentGroups') === '1' ? 'tag' : '' };
+}
+
+/** Every agent, as short rows, a table or cards. The rest is on the agent's own page. */
 export function Agents({ go }: { go: (route: string) => void }) {
   const agents = useLive<AgentView[]>('/agents', ['agents', 'runs', 'history']);
   const badges = useBadges();
-  const connections = useLive<ConnectionView[]>('/connections', ['providers']);
+  const connections = useLive<ConnectionView[]>('/connections', ['providers', 'usage']);
   const deleted = useLive<Array<Look & { id: string; name: string; model: string; runs: number }>>('/agents/deleted', ['agents', 'history']);
   const [adding, setAdding] = useState(false);
-  const [search, setSearch] = useState('');
-  const [sort, setSort] = useState<Sort>(() => SORTS.find(([key]) => key === window.localStorage.getItem(SORT_KEY))?.[0] ?? 'recent');
-  const [tags, setTags] = useState<string[]>([]);
-  const [grouped, setGrouped] = useState(() => window.localStorage.getItem(GROUP_KEY) === '1');
-  /** Agents ticked for tagging, or null when nothing is being ticked. */
+  const [archive, setArchive] = useState(false);
+  const [view, setView] = useState(remembered);
+  /** Agents ticked to do something with, or null when nothing is being ticked. */
   const [ticked, setTicked] = useState<string[] | null>(null);
-  const names = new Map((connections.data ?? []).map((connection) => [connection.id, connection.name]));
-  const connectionName = (agent: AgentView) => names.get(agent.connectionId) ?? 'missing connection';
-  const ready = connections.data?.some((connection) => connection.models.length);
-  const byName = (a: AgentView, b: AgentView) => a.name.localeCompare(b.name);
-  const orders: Record<Sort, (a: AgentView, b: AgentView) => number> = {
-    recent: (a, b) => (b.lastRunAt ?? 0) - (a.lastRunAt ?? 0) || byName(a, b),
-    name: byName,
-    runs: (a, b) => b.runs - a.runs || byName(a, b),
+  const action = useAction();
+  const change = (next: Partial<ListLook>) => {
+    const now = { ...view, ...next };
+    setView(now);
+    try { window.localStorage.setItem(VIEW_KEY, JSON.stringify(now)); } catch { /* It then lasts as long as the page. */ }
   };
-  const known = tagCounts(agents.data ?? []).map(([tag]) => tag);
-  const wanted = tags.filter((tag) => known.includes(tag));
-  const shown = (agents.data ?? []).filter((agent) => matches(agent, connectionName(agent), search) && wanted.every((tag) => agent.tags.includes(tag))).sort(orders[sort]);
-  const groups: Array<[title: string | null, agents: AgentView[]]> = grouped && known.length
-    ? [...known.map((tag): [string, AgentView[]] => [tag, shown.filter((agent) => agent.tags.includes(tag))]), ['No tag', shown.filter((agent) => !agent.tags.length)] as [string, AgentView[]]].filter(([, members]) => members.length)
-    : [[null, shown]];
+  const filter = (next: Partial<Filters>) => change({ filters: { ...view.filters, ...next } });
+  const ready = connections.data?.some((connection) => connection.models.length);
+  const everyone = agents.data ?? [];
+  const archived = everyone.filter((agent) => agent.archived);
+  const mine = archive && archived.length ? archived : everyone.filter((agent) => !agent.archived);
+  const known = tagCounts(everyone).map(([tag]) => tag);
+  const models = [...new Set(mine.map((agent) => agent.model))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const used = (connections.data ?? []).filter((connection) => mine.some((agent) => agent.connectionId === connection.id));
+  const had = badgesIn(mine, badges);
+  // What is no longer there narrows nothing.
+  const filters: Filters = {
+    ...view.filters, tags: view.filters.tags.filter((tag) => mine.some((agent) => agent.tags.includes(tag))), model: models.includes(view.filters.model) ? view.filters.model : '',
+    connection: used.some((connection) => connection.id === view.filters.connection) ? view.filters.connection : '', badge: had.some((badge) => badge.key === view.filters.badge) ? view.filters.badge : '',
+  };
+  const narrowed = [filters.connection, filters.model, filters.free, filters.used, filters.badge].filter(Boolean).length + filters.tags.length + Number(filters.starred);
+  const list = listed(mine, connections.data ?? []);
+  const shown = sorted(list.filter((one) => matches(one, filters)), view.sort, view.back);
+  const groups = groupsOf(shown, view.group);
+  const chosen = (ticked ?? []).filter((id) => shown.some((one) => one.agent.id === id));
+  const several = (what: string, ids: string[]) => action.run(() => api('POST', '/agents/several', { do: what, agentIds: ids }));
+  const tick = ticked === null ? null : { has: (id: string) => chosen.includes(id), set: (id: string, on: boolean) => setTicked(on ? [...ticked, id] : ticked.filter((other) => other !== id)) };
+  const star = (agent: AgentView) => void several(agent.starred ? 'unstar' : 'star', [agent.id]);
+  const select = (label: string, value: string, options: Array<[string, string]>, onChange: (value: any) => void) => (
+    <label className="inline">{label}<select value={value} onChange={(event) => onChange(event.target.value)}>{options.map(([key, title]) => <option key={key} value={key}>{title}</option>)}</select></label>
+  );
+  const props = { badges, tick, onStar: star };
 
   return (
     <section>
-      <div className="row between">
+      <div className="row between wrap">
         <h1>Agents</h1>
-        <button className="btn primary" disabled={!ready} onClick={() => setAdding(true)}>Add agent</button>
+        <div className="row wrap">
+          {mine.length > 1 ? <button className="btn" aria-pressed={ticked !== null} onClick={() => setTicked(ticked === null ? [] : null)}>{ticked === null ? 'Select several' : 'Done selecting'}</button> : null}
+          <button className="btn primary" disabled={!ready} onClick={() => setAdding(true)}>Add agent</button>
+        </div>
       </div>
       {connections.data && !ready ? <div className="empty">Add a provider connection with at least one model first.</div> : null}
-      {adding && connections.data ? <AgentForm agent={null} agents={agents.data ?? []} connections={connections.data} onDone={(id) => { setAdding(false); if (id) go(`/agents/${id}`); }} /> : null}
+      {adding && connections.data ? <AgentForm agent={null} agents={everyone} connections={connections.data} onDone={(id) => { setAdding(false); if (id) go(`/agents/${id}`); }} /> : null}
       {agents.data?.length === 0 && !adding ? <div className="empty">No agents yet. An agent is a name, a model and instructions.</div> : null}
-      {agents.data && agents.data.length > 1 ? (
-        <div className="row wrap list-tools">
-          <input type="search" className="grow" aria-label="Find an agent" placeholder="Find by name, tag, model, connection or instructions" value={search} onChange={(event) => setSearch(event.target.value)} />
-          <label className="inline">Sort by
-            <select value={sort} onChange={(event) => { setSort(event.target.value as Sort); window.localStorage.setItem(SORT_KEY, event.target.value); }}>
-              {SORTS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-            </select>
-          </label>
-          {known.length ? <label className="check"><input type="checkbox" checked={grouped} onChange={(event) => { setGrouped(event.target.checked); window.localStorage.setItem(GROUP_KEY, event.target.checked ? '1' : ''); }} /> Group by tag</label> : null}
-          {ticked === null ? <button className="btn" onClick={() => setTicked([])}>Tag several</button> : null}
+      {everyone.length > 1 ? (
+        <>
+          <div className="row wrap list-tools">
+            <input type="search" className="grow" aria-label="Find an agent" placeholder="Find by name, tag, model, connection or instructions" value={filters.search} onChange={(event) => filter({ search: event.target.value })} />
+            {select('Sort by', view.sort, SORTS, (sort: Sort) => change({ sort, back: false }))}
+            <button className="btn icon-btn" aria-label={view.back ? 'Usual order' : 'Reverse the order'} title={view.back ? 'Usual order' : 'Reverse the order'} aria-pressed={view.back} onClick={() => change({ back: !view.back })}>{view.back ? '↑' : '↓'}</button>
+            {select('Group by', view.group, GROUPS, (group: Group) => change({ group }))}
+            <div className="row segments" role="group" aria-label="Show as">{SHOWS.map(([key, title]) => <button key={key} className={`btn chipbtn ${view.show === key ? 'on' : ''}`} aria-pressed={view.show === key} onClick={() => change({ show: key })}>{title}</button>)}</div>
+          </div>
+          <div className="row wrap list-tools">
+            <button className={`btn chipbtn ${filters.starred ? 'on' : ''}`} aria-pressed={filters.starred} onClick={() => filter({ starred: !filters.starred })}>★ Starred</button>
+            <button className={`btn chipbtn ${filters.free === 'now' ? 'on' : ''}`} aria-pressed={filters.free === 'now'} onClick={() => filter({ free: filters.free === 'now' ? '' : 'now' })}>Free now</button>
+            <TagFilter agents={mine} chosen={filters.tags} onChange={(tags) => filter({ tags })} />
+            <button className="btn chipbtn" aria-expanded={view.more} onClick={() => change({ more: !view.more })}>{view.more ? 'Fewer filters' : 'More filters'}</button>
+            {archived.length ? <button className={`btn chipbtn ${archive ? 'on' : ''}`} aria-pressed={archive} onClick={() => { setArchive(!archive); setTicked(null); }}>Archived {archived.length}</button> : null}
+            <span className="small muted" role="status">{shown.length === mine.length ? count(mine.length, 'agent') : `${shown.length} of ${count(mine.length, 'agent')}`}</span>
+            {narrowed || filters.search ? <button className="btn link small" onClick={() => change({ filters: NO_FILTERS })}>Clear filters</button> : null}
+          </div>
+          {view.more ? (
+            <div className="row wrap list-tools">
+              {select('Connection', filters.connection, [['', 'Any'], ...used.map((connection): [string, string] => [connection.id, connection.name])], (connection) => filter({ connection }))}
+              {select('Model', filters.model, [['', 'Any'], ...models.map((model): [string, string] => [model, model])], (model) => filter({ model }))}
+              {select('Free usage', filters.free, FREE_FILTERS, (free) => filter({ free }))}
+              {select('Use', filters.used, USED_FILTERS, (use) => filter({ used: use }))}
+              {had.length ? select('Badge', filters.badge, [['', 'Any'], ...had.map((badge): [string, string] => [badge.key, `${badge.icon} ${badge.name}`])], (badge) => filter({ badge })) : null}
+            </div>
+          ) : null}
+        </>
+      ) : null}
+      {ticked !== null ? (
+        <div className="notice selection">
+          <strong>{count(chosen.length, 'agent')} selected</strong>
+          <button className="btn link small" onClick={() => setTicked(chosen.length === shown.length ? [] : shown.map((one) => one.agent.id))}>{chosen.length === shown.length ? 'Select none' : `Select all ${shown.length}`}</button>
+          <TagSelected ids={chosen} known={known} />
+          <button className="btn" disabled={!chosen.length || action.busy} onClick={() => several('star', chosen)}>Star</button>
+          <button className="btn" disabled={!chosen.length || action.busy} onClick={() => several('unstar', chosen)}>Unstar</button>
+          <button className="btn" disabled={!chosen.length || action.busy} onClick={() => several(archive ? 'unarchive' : 'archive', chosen)}>{archive ? 'Take out of the archive' : 'Archive'}</button>
+          <button className="btn danger" disabled={!chosen.length || action.busy} onClick={() => { if (window.confirm(`Delete ${count(chosen.length, 'agent')}? Their past runs, diaries, badges and your notes are kept.`)) void several('delete', chosen); }}>Delete</button>
         </div>
       ) : null}
-      {agents.data ? <TagFilter agents={agents.data} chosen={wanted} onChange={setTags} /> : null}
-      {ticked !== null ? <TagSelected ids={ticked.filter((id) => agents.data?.some((agent) => agent.id === id))} known={known} onDone={() => setTicked(null)} /> : null}
-      {shown.length ? groups.map(([title, members]) => (
-        <div key={title ?? ''}>
-        {title === null ? null : <h2 className="group-title">{title} <span className="muted small">{members.length}</span></h2>}
-        <ul className="list">
-          {members.map((agent) => (
-            <li key={agent.id} className="list-row agent-row">
-              {ticked === null ? <AgentIcon agent={agent} size={48} /> : (
-                <label className="tick"><input type="checkbox" aria-label={`Select ${agent.name}`} checked={ticked.includes(agent.id)} onChange={(event) => setTicked(event.target.checked ? [...ticked, agent.id] : ticked.filter((id) => id !== agent.id))} /><AgentIcon agent={agent} size={32} /></label>
-              )}
-              <div><a className="list-name" href={`#/agents/${agent.id}`}>{agent.name}</a><div className="small muted">{agent.model} · {connectionName(agent)}</div>{agent.tags.length ? <div className="small">{agent.tags.join(', ')}</div> : null}<BadgeCounts counts={agent.badges} badges={badges} small /></div>
-              <p className="two-lines small">{agent.instructions || <span className="muted">No instructions</span>}</p>
-              <div className="small">{agent.runs ? <>{count(agent.runs, 'run')}, last {day(agent.lastRunAt!)}</> : <span className="muted">Not used yet</span>}{agent.diaryEntries ? <div className="muted">{agent.diaryEntries === 1 ? '1 diary entry' : `${agent.diaryEntries} diary entries`}</div> : null}</div>
-            </li>
-          ))}
-        </ul>
-        </div>
-      )) : null}
-      {agents.data?.length && !shown.length ? <p className="muted">No agent matches{search ? ` “${search}”` : ' all of these tags'}.</p> : null}
-      <EditTags agents={agents.data ?? []} />
+      {action.error ? <p className="error">{action.error}</p> : null}
+      {archive && archived.length ? <p className="small muted">Archived agents are not offered on New run. Everything else about them stays.</p> : null}
+      {shown.length ? groups.map(([title, members]) => {
+        const body = view.show === 'table' ? <AgentTable list={members} sort={view.sort} back={view.back} onSort={(sort) => change({ sort, back: sort === view.sort ? !view.back : false })} {...props} /> : view.show === 'cards' ? <AgentCards list={members} {...props} /> : <AgentRows list={members} {...props} />;
+        return title === null ? <div key="">{body}</div> : <details key={`${view.group} ${title}`} open className="agent-group"><summary><h2>{title}</h2> <span className="muted small">{members.length}</span></summary>{body}</details>;
+      }) : null}
+      {everyone.length && !shown.length ? <p className="muted">No agent matches.</p> : null}
+      <EditTags agents={everyone} />
       {deleted.data?.length ? (
         <details className="page-foot">
           <summary className="muted">Deleted agents ({deleted.data.length})</summary>
@@ -120,6 +170,70 @@ export function Agents({ go }: { go: (route: string) => void }) {
         </details>
       ) : null}
     </section>
+  );
+}
+
+interface ListProps { list: Listed[]; badges: Badge[]; tick: { has: (id: string) => boolean; set: (id: string, on: boolean) => void } | null; onStar: (agent: AgentView) => void }
+
+const Star = ({ agent, onStar }: { agent: AgentView; onStar: (agent: AgentView) => void }) => <button className={`star ${agent.starred ? 'on' : ''}`} aria-pressed={agent.starred} aria-label={`Star ${agent.name}`} title={agent.starred ? 'Take the star off' : 'Star, to keep it on top'} onClick={() => onStar(agent)}>{agent.starred ? '★' : '☆'}</button>;
+const Tick = ({ agent, tick, size }: { agent: AgentView; tick: ListProps['tick']; size: number }) => (tick
+  ? <label className="tick"><input type="checkbox" aria-label={`Select ${agent.name}`} checked={tick.has(agent.id)} onChange={(event) => tick.set(agent.id, event.target.checked)} /><AgentIcon agent={agent} size={size - 8} /></label>
+  : <AgentIcon agent={agent} size={size} />);
+const lastUsed = (agent: AgentView) => (agent.runs ? <>{count(agent.runs, 'run')}, last {day(agent.lastRunAt!)}</> : <span className="muted">Not used yet</span>);
+
+function AgentRows({ list, badges, tick, onStar }: ListProps) {
+  return (
+    <ul className="list">
+      {list.map(({ agent, connection, free }) => (
+        <li key={agent.id} className="list-row agent-row">
+          <Tick agent={agent} tick={tick} size={40} />
+          <div><a className="list-name" href={`#/agents/${agent.id}`}>{agent.name}</a> <Star agent={agent} onStar={onStar} /><div className="small muted">{agent.model} · {connection?.name ?? 'missing connection'}</div></div>
+          <p className="two-lines small">{agent.instructions || <span className="muted">No instructions</span>}</p>
+          <div className="marks-cell"><FreeChip free={free} />{agent.tags.map((tag) => <span key={tag} className="chip">{tag}</span>)}<BadgeCounts counts={agent.badges} badges={badges} small /></div>
+          <div className="small">{lastUsed(agent)}</div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const COLUMNS: Array<[Sort, string]> = [['name', 'Name'], ['model', 'Model'], ['connection', 'Connection'], ['free', 'Free usage'], ['price', 'Price in / out'], ['runs', 'Runs'], ['recent', 'Used last'], ['added', 'Added'], ['badges', 'Badges']];
+
+/** The most agents on a screen, with every column to sort by. */
+function AgentTable({ list, badges, tick, onStar, sort, back, onSort }: ListProps & { sort: Sort; back: boolean; onSort: (sort: Sort) => void }) {
+  const rate = (value: number | null | undefined) => (value === null || value === undefined ? '-' : String(value));
+  // Dates, runs, badges and free usage begin with the most.
+  const down = (key: Sort) => ['recent', 'runs', 'added', 'badges', 'free'].includes(key) !== back;
+  return (
+    <div className="scroll"><table className="table dense agent-table">
+      <thead><tr>{COLUMNS.map(([key, title]) => <th key={key} scope="col" aria-sort={sort === key ? (down(key) ? 'descending' : 'ascending') : undefined}><button onClick={() => onSort(key)}>{title}{sort === key ? <span aria-hidden="true"> {down(key) ? '↓' : '↑'}</span> : null}</button></th>)}<th scope="col">Tags</th></tr></thead>
+      <tbody>{list.map(({ agent, connection, free }) => {
+        const model = connection?.models.find((candidate) => candidate.model === agent.model);
+        return (
+          <tr key={agent.id}>
+            <td><span className="row name-cell"><Tick agent={agent} tick={tick} size={24} /><a href={`#/agents/${agent.id}`}><strong>{agent.name}</strong></a><Star agent={agent} onStar={onStar} /></span></td>
+            <td>{agent.model}</td><td>{connection?.name ?? 'missing'}</td><td><FreeChip free={free} /></td><td className="nowrap">{rate(model?.inputRate)} / {rate(model?.outputRate)}</td>
+            <td>{agent.runs}</td><td className="nowrap">{agent.lastRunAt ? day(agent.lastRunAt) : <span className="muted">Never</span>}</td><td className="nowrap">{day(agent.createdAt)}</td>
+            <td><BadgeCounts counts={agent.badges} badges={badges} small /></td><td>{agent.tags.join(', ')}</td>
+          </tr>
+        );
+      })}</tbody>
+    </table></div>
+  );
+}
+
+function AgentCards({ list, badges, tick, onStar }: ListProps) {
+  return (
+    <ul className="agent-cards">
+      {list.map(({ agent, connection, free }) => (
+        <li key={agent.id}>
+          <div className="row"><Tick agent={agent} tick={tick} size={40} /><div className="grow-none"><a className="list-name" href={`#/agents/${agent.id}`}>{agent.name}</a><div className="small muted one-line">{agent.model}</div></div><Star agent={agent} onStar={onStar} /></div>
+          <p className="two-lines small">{agent.instructions || <span className="muted">No instructions</span>}</p>
+          <div className="marks-cell"><FreeChip free={free} />{agent.tags.map((tag) => <span key={tag} className="chip">{tag}</span>)}<BadgeCounts counts={agent.badges} badges={badges} small /></div>
+          <div className="small muted">{connection?.name ?? 'Missing connection'} · {lastUsed(agent)}</div>
+        </li>
+      ))}
+    </ul>
   );
 }
 

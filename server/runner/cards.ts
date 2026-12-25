@@ -2,6 +2,7 @@ import type { AIError, ChatMessage, ToolSchema, Usage } from '@jxburros/ai-nugge
 import { parseJson, type Db } from '../db.js';
 import type { EventHub } from '../events.js';
 import { meteredFetch } from '../meter.js';
+import type { Spending } from '../free.js';
 import { InputError, type Providers } from '../providers.js';
 import { cappedCost, estimateRequestTokens, type Ledger, type RequestRow } from '../usage.js';
 import { RETRY_BASE_MS, type ProviderGate } from './gate.js';
@@ -230,6 +231,10 @@ export class ReportCards {
     return this.ledger.spentOn(runId).some(({ cost }) => (costSoft > 0 && cost >= costSoft) || (costHard > 0 && cost >= costHard));
   }
 
+  private spending(runId: string): Spending {
+    return this.db.get<{ spending: Spending | null }>('SELECT spending FROM runs WHERE id = ?', runId)?.spending ?? 'as_set';
+  }
+
   /** Wait for a place on the connection. Returns why there will not be one, or null once it is taken. */
   private async place(runId: string, who: Conversation, round: object, waiting: Set<() => void>): Promise<string | null> {
     for (;;) {
@@ -238,6 +243,8 @@ export class ReportCards {
       if (!row) return 'Its provider connection no longer exists.';
       if (!this.ledger.ratesFor(who.connectionId, who.model)) return `${who.model} has no rate on ${row.name}.`;
       if (this.ledger.capState(who.connectionId).noMore) return `${row.name} is at its spending cap.`;
+      const verdict = this.ledger.free.next(who.connectionId, who.model, this.spending(runId), estimateRequestTokens(who.messages, who.toolMode === 'native' ? who.tools : null));
+      if ('blocked' in verdict) return verdict.blocked;
       if (this.atCostLimit(runId)) return 'The run is at its cost limit.';
       const down = this.gate.down(who.connectionId, who);
       if (down) return down;
@@ -270,7 +277,9 @@ export class ReportCards {
     const onClose = () => abort('The app closed before the answer came.');
     const timer = setTimeout(() => abort('It took too long to answer.'), timeoutMs());
     this.closing.signal.addEventListener('abort', onClose, { once: true });
+    const verdict = this.ledger.free.next(who.connectionId, who.model, this.spending(runId));
     const requestId = this.ledger.begin({
+      free: 'pay' in verdict && !verdict.pay ? verdict.allowance : null,
       connectionId: who.connectionId, runId, agentId: who.agentId, agentName: who.name, model: who.model, attempt, purpose: 'card',
       inputTokens: estimateRequestTokens(messages, native ? who.tools : null),
       forecast: this.providers.responsesApi(row) ? { maxOutput: model?.max_output_tokens ?? null } : undefined,

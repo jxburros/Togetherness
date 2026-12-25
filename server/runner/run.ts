@@ -26,6 +26,7 @@ import { briefing, hasBoardNews, midTurnUpdate, NO_BOARD_NEWS, systemPrompt, typ
 import { HOLD_MINUTES, MAX_HOLD_MINUTES, MIN_HOLD_MINUTES, outsideArguments, toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
+import type { Allowance, Spending } from '../free.js';
 import { FolderEvents } from '../folder-events.js';
 import { Space } from '../space.js';
 import { MAX_OPEN_REQUESTS, PAGE_CHARS, permissionFor, requestText, WEB_CHOICES, webAddress, WebElsewhere, WebError, webRequests, type WebAccess, type WebPage, type WebReader } from '../web.js';
@@ -69,8 +70,11 @@ export interface Earlier {
   handoffId: number | null;
 }
 
+/** The model an agent goes on with once its free usage is gone. */
+export interface Fallback { connectionId: string; model: string }
+
 /** `absent`: left out for the whole run. */
-type BlockKind = 'cap' | 'rate' | 'unavailable' | 'agent' | 'context' | 'absent';
+type BlockKind = 'cap' | 'rate' | 'free' | 'unavailable' | 'agent' | 'context' | 'absent';
 
 /** A post or a file version on its way into an agent's conversation, or in it. */
 interface ContextItem {
@@ -148,6 +152,8 @@ interface AgentRt extends AgentSeed {
   blocked: { kind: BlockKind; detail: string } | null;
   note: string | null;
   hardCompacted: boolean;
+  /** Size of its latest call, to tell whether the next one still fits in what is free. */
+  lastInput: number;
   /** Built on the first call and then fixed; see systemPrompt. */
   system: string | null;
   /** Transcript size, in characters, at which older tool results are next trimmed. */
@@ -337,6 +343,9 @@ export class RunController {
   readonly workspace: Workspace;
   /** The team's shared workspace, if the run has one. */
   private space: Space | null = null;
+  private spending: Spending;
+  private fallback: Fallback | null;
+  private paceTimer: NodeJS.Timeout | null = null;
   /** Only while something in the shared workspace watches files. */
   private folderEvents: FolderEvents | null = null;
   private ticks = 0;
@@ -409,7 +418,7 @@ export class RunController {
     sharedSpace = false,
     /** Null when the run does not let agents run code. */
     private code: CodeRunner | null = null,
-    options: { privateMessages?: boolean; leaders?: boolean; alerts?: boolean; web?: { access: WebAccess; reader: WebReader } | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> } } = {},
+    options: { privateMessages?: boolean; leaders?: boolean; alerts?: boolean; web?: { access: WebAccess; reader: WebReader } | null; spending?: Spending; fallback?: Fallback | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> } } = {},
   ) {
     // Neither means anything to an agent on its own.
     const privately = options.privateMessages === true && seeds.length > 1;
@@ -417,6 +426,8 @@ export class RunController {
     const languages = code && Object.fromEntries(code.languages().map((language) => [language, code.libraryNames(language)]));
     this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace, code: languages, privately, leaders, web: options.web?.access ?? null, alerts: options.alerts === true });
     this.alerts = options.alerts === true;
+    this.spending = options.spending ?? 'as_set';
+    this.fallback = options.fallback ?? null;
     this.web = options.web ?? null;
     this.outside = options.outside?.tools ?? null;
     this.workspace = new Workspace(db, id, folder);
@@ -447,6 +458,7 @@ export class RunController {
         blocked: seed.earlier?.absent ? { kind: 'absent', detail: seed.earlier.absent } : null,
         note: null,
         hardCompacted: false,
+        lastInput: 0,
         system: null,
         // Local models are often short on context and cost nothing to re-read, so theirs is trimmed every turn.
         compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
@@ -570,13 +582,15 @@ export class RunController {
 
   private tick(): void {
     this.noteAsks();
+    this.ticks += 1;
+    // Free usage starts again without anybody saying so.
+    if (this.ticks % 15 === 0 && this.status !== 'ended' && this.agents.some((agent) => agent.blocked?.kind === 'free')) this.freeAgain();
     if (this.status !== 'running') return;
     this.persistRun();
     if (this.activeMs() >= this.limits.maxMinutes * 60_000) {
       this.pause('limit_time');
       return;
     }
-    this.ticks += 1;
     if (this.ticks % 2 === 0) this.tellOfFiles(true);
     this.postHolds();
     const released = this.releaseHolds(false);
@@ -863,13 +877,60 @@ export class RunController {
       }
       this.revive();
     }
+    if (this.agents.some((agent) => agent.connectionId === connectionId && agent.blocked?.kind === 'free')) this.freeAgain();
     this.schedulePump();
+  }
+
+  /** Let agents go on whose free usage has started again, or that may now be paid for. */
+  private freeAgain(): void {
+    let any = false;
+    for (const agent of this.agents) {
+      if (agent.blocked?.kind !== 'free' || this.blockFor(agent)) continue;
+      agent.blocked = null;
+      agent.wantsTurn = true;
+      this.setState(agent, 'ready', null);
+      any = true;
+    }
+    if (!any) return;
+    this.revive();
+    this.schedulePump();
+  }
+
+  /**
+   * Put an agent whose free usage is gone on the model the user chose for that.
+   * It keeps its conversation, without the reasoning only its old provider can
+   * read, and stays there for the rest of the run.
+   */
+  private fallBack(agent: AgentRt): boolean {
+    const to = this.fallback;
+    if (!to || (agent.connectionId === to.connectionId && agent.model === to.model) || this.inflightFor(agent)) return false;
+    const row = this.providers.row(to.connectionId);
+    if (!row || !this.providers.models(row.id).some((model) => model.model === to.model && model.enabled) || 'blocked' in this.ledger.free.next(row.id, to.model, this.spending, agent.lastInput)) return false;
+    const before = `${agent.model} on ${agent.connectionName}`;
+    this.gate.unclaim(agent);
+    agent.connectionId = row.id;
+    agent.connectionName = row.name;
+    agent.model = to.model;
+    agent.toolMode = this.providers.toolModeOf(row);
+    agent.capabilities = this.providers.capabilitiesOf(row.id, to.model);
+    agent.facts = this.providers.factsFor(row.id, to.model);
+    agent.takes = Object.fromEntries(([['image', 'vision'], ['file', 'documents'], ['audio', 'audio'], ['video', 'video']] as const).filter(([kind, capability]) => agent.capabilities[capability] === false || this.providers.cannotSend(row, kind)).map(([kind]) => [kind, false]));
+    this.dropMedia(agent, () => '(removed: your model was changed; open it again if you need it)', () => true);
+    agent.compactAt = row.kind === 'local' ? 0 : COMPACT_AT_CHARS;
+    agent.askReasoning = true;
+    agent.system = null;
+    agent.blocked = null;
+    this.forgetSigned(agent, true);
+    this.db.run('UPDATE run_agents SET moved_to = ? WHERE run_id = ? AND agent_id = ?', JSON.stringify({ connection: row.name, model: to.model }), this.id, agent.id);
+    this.log(agent, 'provider', `${agent.name}'s free usage of ${before} is used up, so it goes on with ${to.model} on ${row.name}.`);
+    this.hub.emit(`run:${this.id}`);
+    return true;
   }
 
   // ---- providers coming and going ----------------------------------------
 
   private connectionIds(): Set<string> {
-    return new Set(this.agents.map((agent) => agent.connectionId));
+    return new Set([...this.agents.map((agent) => agent.connectionId), ...(this.fallback && this.providers.row(this.fallback.connectionId) ? [this.fallback.connectionId] : [])]);
   }
 
   /** Something changed for a connection, in this run or another one. */
@@ -983,6 +1044,8 @@ export class RunController {
     }
     const cap = this.ledger.capState(agent.connectionId);
     if (cap.noMore) return { kind: 'cap', detail: `${row.name} is at its soft cap (${cap.tally.toFixed(4)} of ${cap.capNoMore.toFixed(2)} ${row.currency}).` };
+    const verdict = this.ledger.free.next(agent.connectionId, agent.model, this.spending, agent.lastInput);
+    if ('blocked' in verdict) return { kind: 'free', detail: verdict.blocked };
     const down = this.gate.down(agent.connectionId, agent);
     return down ? { kind: 'unavailable', detail: down } : null;
   }
@@ -1182,11 +1245,18 @@ export class RunController {
     return agent.spaceMessages.splice(0).map((message) => message.text);
   }
 
+  /** Look again once the calls a minute that are free allow another one. */
+  private pumpIn(ms: number): void {
+    this.paceTimer ??= setTimeout(() => { this.paceTimer = null; this.schedulePump(); }, ms + 50);
+    this.paceTimer.unref?.();
+  }
+
   private pump(): void {
     if (this.status === 'ended') {
       for (const waiter of this.waiters.splice(0)) waiter.reject(new Halt('ended'));
       return;
     }
+    if (this.fallback) for (const agent of this.agents) if (agent.wantsTurn || agent.inTurn) if (this.blockFor(agent)?.kind === 'free') this.fallBack(agent);
     // Fenced and blocked waiters leave the queue even while paused, so in-flight work can settle.
     for (const waiter of [...this.waiters]) {
       const block = waiter.turn.fenced ? null : this.blockFor(waiter.agent);
@@ -1215,6 +1285,11 @@ export class RunController {
       const row = this.providers.row(waiter.agent.connectionId);
       if (!row) continue;
       if (this.gate.throttle(row.id)) this.showHeld(waiter.agent);
+      const pace = this.ledger.free.wait(row.id, waiter.agent.model);
+      if (pace > 0) {
+        this.pumpIn(pace);
+        continue;
+      }
       if (!this.gate.take(this, row.id, row.max_concurrent)) continue;
       this.waiters.splice(this.waiters.indexOf(waiter), 1);
       this.callsUsed += 1;
@@ -1741,6 +1816,9 @@ export class RunController {
       if (turn.briefed) this.deliverMidTurn(agent, turn);
       else this.brief(agent, turn);
       const sentAt = Date.now();
+      const slot = agent.connectionId;
+      let onFree: Allowance | null = null;
+      let outOfFree: string | null = null;
       let cutOff: Usage | null = null;
       let quotaExhausted = false;
       let explanation: string | null = null;
@@ -1759,14 +1837,23 @@ export class RunController {
         const history = agent.toolMode === 'promptJson' ? agent.messages.map(toPromptJsonMessage) : agent.messages;
         const messages: ChatMessage[] = [{ role: 'system', content: this.systemFor(agent) }, ...history];
         const model = this.providers.models(agent.connectionId).find((candidate) => candidate.model === agent.model);
+        agent.lastInput = estimateRequestTokens(messages, agent.toolMode === 'native' ? tools : null);
+        // Asked again now that its size is known.
+        const verdict = this.ledger.free.next(agent.connectionId, agent.model, this.spending, agent.lastInput);
+        if ('blocked' in verdict) {
+          outOfFree = verdict.blocked;
+          throw new Halt('blocked', { kind: 'free', detail: outOfFree });
+        }
+        onFree = verdict.pay ? null : verdict.allowance;
         requestId = this.ledger.begin({
+          free: onFree,
           connectionId: agent.connectionId,
           runId: this.id,
           agentId: agent.id,
           agentName: agent.name,
           model: agent.model,
           attempt,
-          inputTokens: estimateRequestTokens(messages, agent.toolMode === 'native' ? tools : null),
+          inputTokens: agent.lastInput,
           forecast: this.providers.responsesApi(row) ? { maxOutput: model?.max_output_tokens ?? null } : undefined,
         });
         this.openCall(agent, requestId);
@@ -1825,7 +1912,7 @@ export class RunController {
           }
         }
       } catch (error) {
-        if (error instanceof Halt) throw error;
+        if (error instanceof Halt && outOfFree === null) throw error;
         failure = (error as AIError) ?? null;
         if (!failure || typeof failure !== 'object') failure = { kind: 'network', message: String(error), retryable: false } as AIError;
       } finally {
@@ -1841,7 +1928,14 @@ export class RunController {
           const canceled = !!failure && (failure.kind === 'canceled' || turn.fenced);
           this.ledger.finish(requestId, failure ? (canceled ? 'canceled' : 'error') : 'done', failure ? String(explanation ?? failure.message ?? failure.kind).slice(0, ERROR_DETAIL_CHARS) : undefined, !!failure && isRefused(failure));
         }
-        this.releaseSlot(agent.connectionId);
+        this.releaseSlot(slot);
+      }
+      if (outOfFree !== null) {
+        // It cost no call after all.
+        this.callsUsed -= 1;
+        agent.calls -= 1;
+        if (this.fallBack(agent)) continue;
+        throw new Halt('blocked', { kind: 'free', detail: outOfFree });
       }
 
       // A reply that was cut off is never acted on, but what the agent had said and thought is kept.
@@ -1898,6 +1992,13 @@ export class RunController {
       }
       const throttled = isThrottled(failure);
       if (throttled && !quotaExhausted && this.holdConnection(agent, sentAt, failure.retryAfterMs)) continue;
+      // Waiting did not help, or would take too long: the provider's own count of what is free has run out before the app's.
+      if (throttled && !quotaExhausted && onFree) {
+        this.ledger.free.mark(onFree, agent.model, true);
+        this.log(agent, 'provider', `${agent.connectionName} says that the free usage "${onFree.name}" is used up. ${message.slice(0, 300)}`);
+        this.hub.emit('providers');
+        continue;
+      }
       // An attempt to see whether a provider is back is repeated later anyway.
       if (!throttled && failure.retryable && retries < this.limits.retries && this.gate.retryAt(agent.connectionId) === null) {
         retries += 1;

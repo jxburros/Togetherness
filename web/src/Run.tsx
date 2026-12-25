@@ -7,6 +7,7 @@ import { factsLine, type Facts } from './ModelFacts';
 import { CapabilityList, type Capabilities, type CapabilityView } from './Capabilities';
 import { Diff } from './Diff';
 import { DiaryPanel, GlobalPostsPanel, type DiaryEntry, type GlobalPost } from './Entries';
+import { FreeChip, SPENDINGS, freeOf, type Spending } from './Free';
 import { ExportPanel } from './Export';
 import { FileViewer } from './FileViewer';
 import { HandoffPage, HandoffText, StartButtons, type Extras } from './Handoff';
@@ -15,7 +16,7 @@ import { InternetPanel, type WebState } from './Internet';
 import { OpenFolder, RunFolder, type RunPlace } from './Folders';
 import { LimitFields, RUN_LIMIT_KEYS, filled, type LimitValues } from './Limits';
 import { Markdown, type FileRef } from './Markdown';
-import { CapBar, type CapView } from './Providers';
+import { CapBar, type CapView, type ConnectionView } from './Providers';
 import { RunStatus, duration, runName } from './Runs';
 import { useRunSetup } from './Setups';
 import { SpacePanel, type SpaceState } from './Space';
@@ -41,6 +42,7 @@ interface RunState {
     privateMessages: boolean;
     /** Whether agents open posts themselves or are handed every one. */
     postsAs: 'alerts' | 'full';
+    spending: Spending;
     /** The user's tools it was given; `agents` is null for everyone. */
     tools: Array<{ id: string; name: string; agents: string[] | null }>;
     globalBoard: { id: string; name: string } | null;
@@ -51,7 +53,7 @@ interface RunState {
     startedAt: number;
     endedAt: number | null;
   };
-  agents: Array<Look & { id: string; name: string; model: string; connectionName: string; instructions: string; secret: string | null; capabilities: Capabilities | null; facts: Facts; state: string; detail: string | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
+  agents: Array<Look & { id: string; name: string; model: string; connectionId: string; connectionName: string; instructions: string; secret: string | null; capabilities: Capabilities | null; facts: Facts; state: string; detail: string | null; /** What it went on with when its free usage was gone. */ movedTo: { connection: string; model: string } | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
   posts: Post[];
   codeRuns: Array<{ id: number; agent: string; path: string | null; language: string; failed: boolean; ms: number; at: number }>;
   outsideCalls: OutsideCall[];
@@ -543,10 +545,12 @@ function Team({ state, onView }: { state: RunState; onView: (ref: FileRef) => vo
   const live = state.run.status !== 'ended';
   const paths = state.files.map((file) => file.path).join('\n');
   const asked = state.cards.length > 0;
+  const connections = useLive<ConnectionView[]>(live ? '/connections' : null, ['providers', 'usage']).data;
   const badges = useBadges();
   const awards = useRunAwards(state.run.id);
   return (
     <>
+      {state.run.spending === 'as_set' ? null : <p className="small muted">Spending on this run: {SPENDINGS.find(([key]) => key === state.run.spending)![1].toLowerCase()}.</p>}
       <CardsIntro state={state} />
       <div className={asked ? 'team asked' : 'team'}>
         {state.agents.map((agent) => {
@@ -561,7 +565,8 @@ function Team({ state, onView }: { state: RunState; onView: (ref: FileRef) => vo
                   <div className={agent.state === 'blocked' ? 'error' : ''}>
                     {live || agent.state === 'blocked' ? `${activityOf(agent, live)}, ` : ''}{agent.reviewing && live ? 'reviewing, ' : ''}{agent.unread && live ? `${agent.unread} unread, ` : ''}{count(agent.calls, 'call')} in {count(agent.turns, 'turn')}, {spending(spentBy(state, agent.id))}
                   </div>
-                  <div className="small muted">{agent.connectionName} · {agent.model}</div>
+                  <div className="small muted">{agent.connectionName} · {agent.model} {live && !agent.movedTo ? <FreeChip free={freeOf(connections?.find((one) => one.id === agent.connectionId), agent.model)} /> : null}</div>
+                  {agent.movedTo ? <div className="small">Went on with <strong>{agent.movedTo.model}</strong> on {agent.movedTo.connection}, because its free usage was used up.</div> : null}
                   {agent.capabilities ? <div className="small muted">Can do: <CapabilityList capabilities={agent.capabilities} />{factsLine(agent.facts) ? ` · ${factsLine(agent.facts)}` : ''}{TOLD[state.run.capabilityView]}</div> : null}
                   {agent.detail ? <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>{agent.detail}</div> : null}
                   <AgentBadges runId={state.run.id} agent={agent} awards={awards} badges={badges} />

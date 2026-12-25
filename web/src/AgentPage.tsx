@@ -6,6 +6,7 @@ import { AgentIcon, type Look } from './Blocks';
 import { CapabilityList } from './Capabilities';
 import { Diff } from './Diff';
 import { DiaryCard, type DiaryEntry } from './Entries';
+import { FreeChip, freeOf } from './Free';
 import { ExportPanel } from './Export';
 import { Markdown } from './Markdown';
 import { NotesPanel, type Note } from './Notes';
@@ -58,15 +59,18 @@ export function AgentPage({ id, show, go }: { id: string; show: string; go: (rou
           <AgentIcon agent={data} size={88} />
           <div>
             <h1>{data.name}</h1>
-            <p>{data.connectionName ?? 'Missing connection'} · <code>{data.model}</code> · {count(history.length, 'run')}{cost}</p>
+            <p>{data.connectionName ?? 'Missing connection'} · <code>{data.model}</code> <FreeChip free={freeOf(connections.data?.find((connection) => connection.id === data.connectionId), data.model)} /> · {count(history.length, 'run')}{cost}</p>
             {data.tags.length ? <p className="small">Tags: {data.tags.join(', ')}</p> : null}
             <BadgeCounts counts={data.badges} badges={badges} />
+            {data.archived && !data.deletedAt ? <p className="muted">Archived, so it is not offered on New run.</p> : null}
             {data.deletedAt ? <p className="muted">Deleted {day(data.deletedAt)}. Its history is kept.</p> : null}
           </div>
         </div>
         <div className="row wrap">
           {history.length || data.notes.length || data.awards.length ? <button className="btn" aria-expanded={exporting} onClick={() => setExporting(!exporting)}>Export</button> : null}
           {data.deletedAt ? null : <>
+            <button className="btn" disabled={action.busy} onClick={() => action.run(() => api('POST', '/agents/several', { do: data.starred ? 'unstar' : 'star', agentIds: [id] }))}>{data.starred ? '★ Starred' : '☆ Star'}</button>
+            <button className="btn" disabled={action.busy} onClick={() => action.run(() => api('POST', '/agents/several', { do: data.archived ? 'unarchive' : 'archive', agentIds: [id] }))}>{data.archived ? 'Take out of the archive' : 'Archive'}</button>
             <button className="btn" aria-expanded={editing} onClick={() => setEditing(!editing)}>Edit</button>
             <button className="btn danger" disabled={action.busy} onClick={() => { if (window.confirm(`Delete ${data.name}? Its past runs, its diary, its badges and your notes are kept.`)) void action.run(async () => { await api('DELETE', `/agents/${id}`); go('/agents'); }); }}>Delete</button>
           </>}
@@ -88,8 +92,8 @@ export function AgentPage({ id, show, go }: { id: string; show: string; go: (rou
       ) : null}
       <div className="with-aside">
         <div>
-          <nav className="row wrap" aria-label={`Parts of ${data.name}'s history`}>
-            {VIEWS.map((key) => <a key={key} className={`btn chipbtn ${view === key ? 'on' : ''}`} aria-current={view === key ? 'true' : undefined} href={`#/agents/${id}${key ? `/${key}` : ''}`}>{labels[key]} {counts[key]}</a>)}
+          <nav className="subtabs" aria-label={`Parts of ${data.name}'s history`}>
+            {VIEWS.map((key) => <a key={key} className={view === key ? 'on' : ''} aria-current={view === key ? 'true' : undefined} href={`#/agents/${id}${key ? `/${key}` : ''}`}>{labels[key]} <span className="muted">{counts[key]}</span></a>)}
           </nav>
           {view === '' && history[0] && !data.deletedAt ? <Changed from={history[0]} to={{ ...data, connectionName: data.connectionName ?? '' }} since /> : null}
           {shown.map((stint) => {

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { CAPABILITY_VIEWS, type CapabilityView } from './Capabilities';
+import { SPENDINGS, type Spending } from './Free';
 import { STARTER_SITES, WEB_LEVELS, type WebLevel } from './Internet';
 
 /** What New run's form holds. The same as a saved setup; see server/setups.ts. */
@@ -19,6 +20,9 @@ export interface RunForm {
   privateMessages: boolean;
   leaders: boolean;
   postsAs: 'alerts' | 'full';
+  spending: Spending;
+  /** The connection and model to go on with, as JSON, or '' for none. */
+  fallback: string;
   webLevel: WebLevel;
   webSites: string;
   /** The user's tools by id: true for everyone, or the ids of the agents that get one. */
@@ -59,7 +63,7 @@ const sites = (): string => read(SITES_KEY) ?? STARTER_SITES.join('\n');
 function emptyForm(): RunForm {
   return {
     directive: '', agentIds: [], place: 'new', folder: '', ordering: 'random', capabilityView: 'hidden', reportCards: false, diary: false, sharedSpace: false, runCode: true,
-    privateMessages: false, leaders: false, postsAs: 'alerts', webLevel: 'off', webSites: sites(), tools: {}, board: '', limits: {},
+    privateMessages: false, leaders: false, postsAs: 'alerts', spending: 'as_set', fallback: '', webLevel: 'off', webSites: sites(), tools: {}, board: '', limits: {},
   };
 }
 
@@ -70,6 +74,7 @@ function asForm(stored: any): RunForm {
   for (const key of Object.keys(base) as Array<keyof RunForm>) if (typeof form[key] !== typeof base[key] || form[key] === null) (form as any)[key] = base[key];
   if (!CAPABILITY_VIEWS.some(([id]) => id === form.capabilityView)) form.capabilityView = 'hidden';
   if (!WEB_LEVELS.some(([level]) => level === form.webLevel)) form.webLevel = 'off';
+  if (!SPENDINGS.some(([key]) => key === form.spending)) form.spending = 'as_set';
   if (!Array.isArray(form.agentIds)) form.agentIds = [];
   // The old form kept more than belongs in one.
   return Object.fromEntries(Object.keys(base).map((key) => [key, form[key as keyof RunForm]])) as unknown as RunForm;

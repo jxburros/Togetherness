@@ -14,6 +14,7 @@ import { boardForRun, boardName, GlobalBoard, globalPostsOf, newestGlobalPost } 
 import { newId, parseJson, type Db } from '../db.js';
 import type { EventHub } from '../events.js';
 import { Folders } from '../folders.js';
+import { SPENDINGS, type Spending } from '../free.js';
 import { isInside } from '../paths.js';
 import type { Grant, OutsideTools } from '../outside-tools.js';
 import { InputError, presets, reachesInternet, type Providers } from '../providers.js';
@@ -25,7 +26,7 @@ import { ReportCards } from './cards.js';
 import { ProviderGate } from './gate.js';
 import { prunePictures } from '../pictures.js';
 import { FACTORY_DEFAULTS, limitsFromDefaults, mergeDefaults, mergeLimits, readLimit, type Limits, type RunDefaults, type RunOptions } from './limits.js';
-import { RunController, type AgentSeed } from './run.js';
+import { RunController, type AgentSeed, type Fallback } from './run.js';
 
 const MAX_TITLE_CHARS = 80;
 
@@ -65,6 +66,9 @@ interface RunRow {
   /** 'alerts', or null when agents are handed every post. */
   posts_as: string | null;
   posting_order: string | null;
+  /** Null for 'as_set'. */
+  spending: Spending | null;
+  fallback: string | null;
   global_board_id: string | null;
   global_seen: number;
   number: number;
@@ -97,6 +101,8 @@ interface RunAgentRow {
   facts: string | null;
   state: string;
   state_detail: string | null;
+  /** What it went on with when its free usage was gone. */
+  moved_to: string | null;
   turns: number;
   calls: number;
 }
@@ -231,7 +237,7 @@ export class RunManager {
     return run;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; web?: unknown; postsAs?: unknown; tools?: unknown; globalBoardId?: unknown; secrets?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; web?: unknown; postsAs?: unknown; tools?: unknown; spending?: unknown; fallback?: unknown; globalBoardId?: unknown; secrets?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
@@ -247,7 +253,11 @@ export class RunManager {
     const runCode = input.runCode === true;
     const web = readWebAccess(input.web);
     const grants = this.outside?.grants(input.tools, ids) ?? [];
-    const teamwork = { privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web), alerts: input.postsAs === 'alerts', ...this.outsideFor(grants) };
+    const spending = (input.spending ?? 'as_set') as Spending;
+    if (!SPENDINGS.includes(spending)) throw new InputError('Choose what the run may spend: as_set, free_only or free_first.');
+    const fallback = this.readFallback(input.fallback, spending);
+    const teamwork = {
+      spending, fallback, privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web), alerts: input.postsAs === 'alerts', ...this.outsideFor(grants) };
     if (!['alerts', 'full', undefined, null].includes(input.postsAs as string)) throw new InputError('Choose how agents get posts: alerts or full.');
     const globalBoardId = boardForRun(this.db, input.globalBoardId);
     const globalSeen = newestGlobalPost(this.db);
@@ -259,7 +269,7 @@ export class RunManager {
         'SELECT * FROM agents WHERE id = ? AND deleted_at IS NULL', id,
       );
       if (!agent) throw new InputError('One of the selected agents no longer exists.');
-      const problem = this.problemWith(agent.name, agent.connection_id, agent.model);
+      const problem = this.problemWith(agent.name, agent.connection_id, agent.model) ?? this.notFree(agent.name, agent.connection_id, agent.model, spending);
       if (problem) throw new InputError(problem);
       const conn = this.providers.row(agent.connection_id)!;
       seeds.push({ id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, secret: secrets.get(agent.id) ?? null, look: agent.look, picture: agent.picture, capabilities: { ...this.providers.capabilitiesOf(conn.id, agent.model), ...storedCapabilities(agent.capabilities) }, facts: this.providers.factsFor(conn.id, agent.model) });
@@ -286,8 +296,8 @@ export class RunManager {
     // The run keeps its own copy of the directive, roster and instructions; later edits to agents do not change it.
     this.db.tx(() => {
       this.db.run(
-        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, shared_space, run_code, global_board_id, global_seen, started_at, number, own_folder, private_messages, leaders, web, posts_as, posting_order, outside) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, sharedSpace ? 1 : 0, runCode ? 1 : 0, globalBoardId, globalSeen, Date.now(), number, ownFolder ? 1 : 0, teamwork.privateMessages ? 1 : 0, teamwork.leaders ? 1 : 0, web && JSON.stringify(web), teamwork.alerts ? 'alerts' : null, postingOrder && JSON.stringify(postingOrder), grants.length ? JSON.stringify(grants) : null,
+        `INSERT INTO runs (id, directive, folder, status, max_calls, max_minutes, turn_steps, options, capability_view, report_cards, diary, shared_space, run_code, global_board_id, global_seen, started_at, number, own_folder, private_messages, leaders, web, posts_as, posting_order, outside, spending, fallback) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, directive, folder, maxCalls, maxMinutes, turnSteps, JSON.stringify(options), capabilityView, input.reportCards === true ? 1 : 0, diary ? 1 : 0, sharedSpace ? 1 : 0, runCode ? 1 : 0, globalBoardId, globalSeen, Date.now(), number, ownFolder ? 1 : 0, teamwork.privateMessages ? 1 : 0, teamwork.leaders ? 1 : 0, web && JSON.stringify(web), teamwork.alerts ? 'alerts' : null, postingOrder && JSON.stringify(postingOrder), grants.length ? JSON.stringify(grants) : null, spending === 'as_set' ? null : spending, fallback && JSON.stringify(fallback),
       );
       for (const seed of seeds) {
         this.db.run(
@@ -333,6 +343,25 @@ export class RunManager {
     if (this.activeRuns().some((run) => isInside(run.folder, folder) || (!onlyAround && isInside(folder, run.folder)))) {
       throw new InputError('Another run is working in that folder, or in one inside or around it. Choose a different folder, or stop that run first.');
     }
+  }
+
+  /** What agents go on with when their free usage is gone: only something that is free itself, so that it cannot cost anything unawares. */
+  private readFallback(input: unknown, spending: Spending): Fallback | null {
+    if (input === undefined || input === null) return null;
+    const { connectionId, model } = input as Partial<Record<keyof Fallback, unknown>>;
+    const conn = this.providers.row(String(connectionId ?? ''));
+    if (!conn) throw new InputError('Choose a model to go on with that is still there.');
+    const problem = this.problemWith('The model to go on with', conn.id, String(model ?? '')) ?? this.notFree('The model to go on with', conn.id, String(model), 'free_only');
+    if (problem) throw new InputError(problem);
+    if (spending === 'free_first') throw new InputError('A run that pays once its free usage is gone does not go on with another model. Choose one or the other.');
+    return { connectionId: conn.id, model: String(model) };
+  }
+
+  /** On a run that may only use what is free, an agent with a model that never is could do nothing. */
+  private notFree(name: string, connectionId: string, model: string, spending: Spending): string | null {
+    if (spending !== 'free_only' || this.ledger.free.of(connectionId, model)) return null;
+    const verdict = this.ledger.free.next(connectionId, model, spending);
+    return 'blocked' in verdict ? `${name} cannot take part: ${verdict.blocked}` : null;
   }
 
   /** Why an agent cannot take part in a run, if it cannot. */
@@ -395,10 +424,11 @@ export class RunManager {
     this.db.run('UPDATE notifications SET delivered_at = ? WHERE run_id = ? AND delivered_at IS NULL', Date.now(), id);
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
       { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.number ?? null },
-      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)), alerts: row.posts_as === 'alerts', ...this.outsideFor(parseJson<Grant[]>(row.outside, [])) });
+      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)), alerts: row.posts_as === 'alerts', spending: row.spending ?? 'as_set', fallback: parseJson<Fallback | null>(row.fallback, null), ...this.outsideFor(parseJson<Grant[]>(row.outside, [])) });
     const { maxCalls: _calls, maxMinutes: _minutes, turnSteps: _steps, ...options } = limits;
     // A message the board refuses leaves the run as it was.
     try { controller.userPost({ body: input.body, mentions: asked }); } catch (error) { giveUp(error); }
+    this.db.run('UPDATE run_agents SET moved_to = NULL WHERE run_id = ?', id);
     this.db.run("UPDATE runs SET status = 'running', outcome = NULL, reason = NULL, pause_reason = NULL, ended_at = NULL, archived_at = NULL, folder = ?, cleared_at = NULL, max_calls = ?, max_minutes = ?, options = ? WHERE id = ?", folder, limits.maxCalls, limits.maxMinutes, JSON.stringify(options), id);
     for (const seed of seeds) this.db.run('UPDATE run_agents SET state = ?, state_detail = ? WHERE run_id = ? AND agent_id = ?', seed.earlier!.absent ? 'blocked' : 'ready', seed.earlier!.absent, id, seed.id);
     this.active.set(id, controller);
@@ -596,6 +626,8 @@ export class RunManager {
         privateMessages: row.private_messages === 1,
         leaders: row.leaders === 1,
         postsAs: row.posts_as === 'alerts' ? 'alerts' : 'full',
+        spending: row.spending ?? 'as_set',
+        fallback: parseJson<Fallback | null>(row.fallback, null),
         /** The user's tools it was given; `agents` is null for everyone. */
         tools: parseJson<Grant[]>(row.outside, []).map(({ id: tool, name, agents }) => ({ id: tool, name, agents: agents && agentRows.filter((agent) => agents.includes(agent.agent_id)).map((agent) => agent.name) })),
         globalBoard: row.global_board_id ? { id: row.global_board_id, name: boardName(this.db, row.global_board_id) } : null,
@@ -621,6 +653,7 @@ export class RunManager {
         facts: storedFacts(agent.facts),
         state: agent.state,
         detail: agent.state_detail,
+        movedTo: parseJson<{ connection: string; model: string } | null>(agent.moved_to, null),
         turns: liveAgents.get(agent.agent_id)?.turns ?? agent.turns,
         calls: liveAgents.get(agent.agent_id)?.calls ?? agent.calls,
         inFlight: liveAgents.get(agent.agent_id)?.inFlight ?? false,

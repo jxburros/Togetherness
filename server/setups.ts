@@ -2,6 +2,7 @@ import { isCapabilityView } from './capabilities.js';
 import { newId, parseJson, type Db } from './db.js';
 import type { Folders } from './folders.js';
 import type { Grant } from './outside-tools.js';
+import { SPENDINGS, type Spending } from './free.js';
 import { InputError } from './providers.js';
 import { FACTORY_DEFAULTS } from './runner/limits.js';
 import { storedWebAccess } from './web.js';
@@ -33,6 +34,9 @@ export interface RunForm {
   postsAs: 'alerts' | 'full';
   webLevel: 'off' | 'ask' | 'sites';
   webSites: string;
+  spending: Spending;
+  /** The connection and model to go on with, as JSON, or '' for none. */
+  fallback: string;
   /** The user's tools by id: true for everyone, or the ids of the agents that get one. */
   tools: Record<string, true | string[]>;
   /** A global board's id, or '' for none. */
@@ -65,6 +69,8 @@ export function cleanForm(input: unknown): RunForm {
     privateMessages: from.privateMessages === true,
     leaders: from.leaders === true,
     postsAs: from.postsAs === 'full' ? 'full' : 'alerts',
+    spending: SPENDINGS.find((one) => one === from.spending) ?? 'as_set',
+    fallback: text('fallback', 1000),
     webLevel: from.webLevel === 'ask' || from.webLevel === 'sites' ? from.webLevel : 'off',
     webSites: text('webSites', 20_000),
     tools: Object.fromEntries(Object.entries(tools).filter(([, who]) => who === true || Array.isArray(who)).map(([id, who]) => [id, who === true ? true : (who as unknown[]).map(String)])),
@@ -154,7 +160,7 @@ export class Setups {
   ofRun(runId: string): { form: RunForm; notes: string[] } {
     const run = this.db.get<{
       directive: string; folder: string; max_calls: number; max_minutes: number; turn_steps: number; options: string | null; capability_view: string | null; report_cards: number; diary: number; shared_space: number;
-      run_code: number; private_messages: number; leaders: number; web: string | null; global_board_id: string | null; own_folder: number; cleared_at: number | null; posts_as: string | null; posting_order: string | null; outside: string | null;
+      run_code: number; private_messages: number; leaders: number; web: string | null; global_board_id: string | null; own_folder: number; cleared_at: number | null; posts_as: string | null; posting_order: string | null; outside: string | null; spending: string | null; fallback: string | null;
     }>('SELECT * FROM runs WHERE id = ? AND deleted_at IS NULL', runId);
     if (!run) throw new InputError('Unknown run.');
     const team = this.db.all<{ agent_id: string; name: string; connection_id: string; model: string; instructions: string }>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', runId);
@@ -169,6 +175,7 @@ export class Setups {
       ordering: Array.isArray(order) ? 'chosen' : 'random',
       capabilityView: run.capability_view, reportCards: run.report_cards === 1, diary: run.diary === 1, sharedSpace: run.shared_space === 1, runCode: run.run_code === 1, privateMessages: run.private_messages === 1, leaders: run.leaders === 1,
       postsAs: run.posts_as === 'alerts' ? 'alerts' : 'full',
+      spending: run.spending ?? 'as_set', fallback: run.fallback ?? '',
       webLevel: web?.level ?? 'off', webSites: web?.sites.join('\n') ?? '',
       tools: Object.fromEntries(parseJson<Grant[]>(run.outside, []).map(({ id, agents }) => [id, agents ?? true])),
       board: run.global_board_id ?? '',

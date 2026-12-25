@@ -2,6 +2,7 @@ import { priceOf } from './media.js';
 import type { Usage } from '@jxburros/ai-nugget';
 import { newId, type Db } from './db.js';
 import type { EventHub } from './events.js';
+import { FreeUsage, type Allowance } from './free.js';
 
 export interface RateSnapshot {
   input: number;
@@ -32,6 +33,9 @@ export interface RequestRow {
   rate_cached: number | null;
   rate_cache_write: number | null;
   currency: string;
+  /** The allowance it was made on, and the part of it that covered, from 0 to 1. */
+  free: string | null;
+  free_share: number;
 }
 
 interface LiveRequest {
@@ -54,13 +58,22 @@ const FIRST_PACE = 60;
 const PACE_SAMPLE = 20;
 const FORECAST_TICK_MS = 1000;
 
-/** Cost of the app's own count for a request, at the rates snapshotted when it was dispatched. */
-export function appCost(row: Pick<RequestRow, 'app_input' | 'app_output' | 'app_cached' | 'rate_input' | 'rate_output' | 'rate_cached'>): number {
+/** Cost of the app's own count for a request, at the rates snapshotted when it was dispatched. What was free costs nothing. */
+export function appCost(row: RequestRow): number {
+  return (1 - row.free_share) * appWorth(row);
+}
+
+function appWorth(row: RequestRow): number {
   return ((row.app_input - row.app_cached) * row.rate_input + row.app_cached * (row.rate_cached ?? row.rate_input) + row.app_output * row.rate_output) / PER_MILLION;
 }
 
 /** Cost of the provider-reported usage for a request, or null when the provider has not reported it. */
 export function providerCost(row: RequestRow): number | null {
+  const worth = providerWorth(row);
+  return worth === null ? null : (1 - row.free_share) * worth;
+}
+
+function providerWorth(row: RequestRow): number | null {
   if (row.prov_input === null && row.prov_output === null) return null;
   const input = row.prov_input ?? 0;
   const cached = Math.min(row.prov_cached ?? 0, input);
@@ -83,6 +96,10 @@ export function cappedCost(row: RequestRow): number {
   return providerCost(row) ?? appCost(row);
 }
 
+/** Tokens and list price, as an allowance counts them. */
+const tokensOf = (row: RequestRow) => (row.prov_input === null && row.prov_output === null ? row.app_input + row.app_output : (row.prov_input ?? 0) + (row.prov_output ?? 0));
+const worthOf = (row: RequestRow) => providerWorth(row) ?? appWorth(row);
+
 export interface CycleUsage {
   cycleId: string;
   startedAt: number;
@@ -90,6 +107,8 @@ export interface CycleUsage {
   requests: number;
   inFlight: number;
   capTally: number;
+  /** Calls made on free usage, and what they would have cost. */
+  free: { requests: number; worth: number };
   app: { input: number; output: number; cost: number; estimated: boolean };
   provider: { input: number; output: number; cached: number; cacheWrite: number; cost: number; requestsReported: number; requestsPending: number };
 }
@@ -123,10 +142,12 @@ export class Ledger {
   /** The same for runs, worked out again after a request of theirs has changed. */
   private settledRuns = new Map<string, Spent[]>();
   private listeners = new Set<(connectionId: string) => void>();
+  readonly free: FreeUsage;
   private flushTimer: NodeJS.Timeout | undefined;
   private forecastTimer: NodeJS.Timeout | undefined;
 
   constructor(private db: Db, private hub: EventHub) {
+    this.free = new FreeUsage(db, () => [...this.live.values()].map(({ row, startedAt }) => ({ free: row.free, model: row.model, tokens: tokensOf(row), cost: worthOf(row), started: startedAt })));
     // A request still marked in flight at startup belonged to a process that
     // is gone. Keep its latest tally; it can still be reconciled later.
     this.db.run("UPDATE requests SET status = 'interrupted', finished_at = COALESCE(finished_at, ?) WHERE status = 'in_flight'", Date.now());
@@ -159,15 +180,20 @@ export class Ledger {
     // A local connection may run at a zero API rate. A managed model has to
     // have a rate before it can be measured against a dollar cap.
     if (conn.kind === 'local') return { input: row?.input_rate ?? 0, output: row?.output_rate ?? 0, cached: null, cacheWrite: null, currency: conn.currency };
+    // One that never goes beyond what is free needs no price.
+    const allowance = this.free.of(connectionId, model);
+    if (allowance?.overflow === 'stop' && allowance.value === null) return { input: 0, output: 0, cached: null, cacheWrite: null, currency: conn.currency };
     return null;
   }
 
   /**
+   * `free` is the allowance the call is made on, from `free.next()`; null when it is paid for.
+   *
    * `forecast` is for providers that reason without streaming it. The app count
    * then follows a forecast learned from what the provider reported for earlier
    * requests, instead of only what could be seen, until this one is reported.
    */
-  begin(info: { connectionId: string; runId?: string; agentId?: string; agentName?: string; model: string; attempt?: number; purpose?: 'card'; inputTokens: number; forecast?: { maxOutput: number | null } }): string {
+  begin(info: { connectionId: string; runId?: string; agentId?: string; agentName?: string; model: string; attempt?: number; purpose?: 'card'; inputTokens: number; free?: Allowance | null; forecast?: { maxOutput: number | null } }): string {
     const conn = this.db.get<{ cycle_id: string }>('SELECT cycle_id FROM connections WHERE id = ?', info.connectionId);
     if (!conn) throw new Error('Unknown connection');
     const rates = this.ratesFor(info.connectionId, info.model);
@@ -195,14 +221,17 @@ export class Ledger {
       rate_cached: rates.cached,
       rate_cache_write: rates.cacheWrite,
       currency: rates.currency,
+      free: info.free?.id ?? null,
+      free_share: info.free ? 1 : 0,
     };
     this.db.run(
       `INSERT INTO requests (id, connection_id, cycle_id, run_id, agent_id, agent_name, model, attempt, status, started_at, app_input, app_cached, app_output, app_estimated,
-        rate_input, rate_output, rate_cached, rate_cache_write, currency, purpose)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?)`,
+        rate_input, rate_output, rate_cached, rate_cache_write, currency, purpose, free, free_share)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, row.connection_id, row.cycle_id, row.run_id, info.agentId ?? null, info.agentName ?? null, info.model, info.attempt ?? 1, now, row.app_input, row.app_cached,
-      rates.input, rates.output, rates.cached, rates.cacheWrite, rates.currency, info.purpose ?? null,
+      rates.input, rates.output, rates.cached, rates.cacheWrite, rates.currency, info.purpose ?? null, row.free, row.free_share,
     );
+    this.free.sent(info.connectionId, info.model, now);
     this.live.set(id, { id, connectionId: row.connection_id, cycleId: row.cycle_id, outputChars: 0, startedAt: now, accepted: false, row, dirty: false,
       forecast: info.forecast ? { pace: this.pace(info.connectionId, info.model), max: info.forecast.maxOutput ?? Infinity } : null });
     this.changed(row.connection_id);
@@ -267,9 +296,20 @@ export class Ledger {
     const tokens = Math.max(seen, expected, live.row.app_output);
     if (tokens === live.row.app_output) return false;
     live.row.app_output = tokens;
+    this.share(live.row);
     live.dirty = true;
     this.scheduleFlush();
     return true;
+  }
+
+  /** How much of a request its allowance covers. A call that runs past the end of it is paid for in part. */
+  private share(row: RequestRow): void {
+    const allowance = row.free ? this.free.on(row.connection_id).find((candidate) => candidate.id === row.free) : undefined;
+    if (!allowance) return;
+    const used = this.free.used(allowance, row.model);
+    const live = this.live.has(row.id);
+    const covered = (limit: number | null, all: number, own: number) => (limit === null || own <= 0 ? 1 : Math.min(1, Math.max(0, (limit - (live ? all - own : all)) / own)));
+    row.free_share = Math.min(covered(allowance.tokens, used.tokens, tokensOf(row)), covered(allowance.value, used.value, worthOf(row)));
   }
 
   /** Streamed output (answer text, reasoning, tool-call arguments) as it arrives. */
@@ -320,10 +360,12 @@ export class Ledger {
     row.prov_output = usage.outputTokens ?? 0;
     row.prov_cached = usage.cachedInputTokens ?? 0;
     row.prov_cache_write = usage.cacheWriteTokens ?? 0;
+    if (live) this.share(row);
     this.db.run(
       'UPDATE requests SET prov_input = ?, prov_output = ?, prov_cached = ?, prov_cache_write = ?, prov_reported_at = ?, provider_request_id = COALESCE(?, provider_request_id) WHERE id = ?',
       row.prov_input, row.prov_output, row.prov_cached, row.prov_cache_write, Date.now(), providerRequestId ?? null, id,
     );
+    this.free.changed();
     if (!live && row.run_id) this.settledRuns.delete(row.run_id);
     if (!live && this.settled.has(row.cycle_id)) {
       this.settled.set(row.cycle_id, (this.settled.get(row.cycle_id) ?? 0) + cappedCost(row) - before);
@@ -338,8 +380,12 @@ export class Ledger {
     if (!live) return;
     this.countOutput(live);
     if (refused && live.outputChars === 0) Object.assign(live.row, { app_input: 0, app_cached: 0, app_output: 0 });
+    // One that was turned away took nothing of the free usage either.
+    if (refused && live.outputChars === 0) Object.assign(live.row, { free: null, free_share: 0 });
+    else this.share(live.row);
     this.live.delete(id);
-    this.db.run('UPDATE requests SET status = ?, finished_at = ?, app_input = ?, app_cached = ?, app_output = ?, error = ? WHERE id = ?', status, Date.now(), live.row.app_input, live.row.app_cached, live.row.app_output, error ?? null, id);
+    this.db.run('UPDATE requests SET status = ?, finished_at = ?, app_input = ?, app_cached = ?, app_output = ?, error = ?, free = ?, free_share = ? WHERE id = ?', status, Date.now(), live.row.app_input, live.row.app_cached, live.row.app_output, error ?? null, live.row.free, live.row.free_share, id);
+    this.free.changed();
     if (live.row.run_id) this.settledRuns.delete(live.row.run_id);
     if (this.settled.has(live.cycleId)) this.settled.set(live.cycleId, (this.settled.get(live.cycleId) ?? 0) + cappedCost(live.row));
     this.changed(live.connectionId);
@@ -395,6 +441,7 @@ export class Ledger {
       requests: rows.length,
       inFlight: 0,
       capTally: 0,
+      free: { requests: 0, worth: 0 },
       app: { input: 0, output: 0, cost: 0, estimated: false },
       provider: { input: 0, output: 0, cached: 0, cacheWrite: 0, cost: 0, requestsReported: 0, requestsPending: 0 },
     };
@@ -402,6 +449,10 @@ export class Ledger {
       const row = this.live.get(stored.id)?.row ?? stored;
       if (row.status === 'in_flight') usage.inFlight += 1;
       usage.capTally += cappedCost(row);
+      if (row.free) {
+        usage.free.requests += 1;
+        usage.free.worth += row.free_share * worthOf(row);
+      }
       usage.app.input += row.app_input;
       usage.app.output += row.app_output;
       usage.app.cost += appCost(row);
