@@ -1,6 +1,6 @@
 # Design: standby agents, takeovers, decision models, leadership and lasting agents
 
-Not built. This records what was decided and the reasons for it, before any of it is made. Written against 0.21.0. It extends its [leaders](README.md#leaders) and carries on from several parts of [FUTURE-IDEAS.md](FUTURE-IDEAS.md). Points not yet confirmed by Jeffrey are under [Still to confirm](#still-to-confirm). An [illustrated version](mockups/teams-and-agents.html) opens in a browser.
+Decided and not built. This records the design and the reasons for it, before any of it is made. Written against 0.21.0. It extends its [leaders](README.md#leaders) and carries on from several parts of [FUTURE-IDEAS.md](FUTURE-IDEAS.md). What follows once it is built is under [After the build](#after-the-build). An [illustrated version](mockups/teams-and-agents.html) opens in a browser.
 
 ## In short
 
@@ -132,8 +132,15 @@ activate
 | | Why |
 |---|---|
 | It wakes only for what is addressed to it. Other posts wait for its next turn | It costs nothing when its task is done, so nothing is needed to release it |
-| It is not asked to review handoffs | Each helper would otherwise make every handoff slower and dearer |
+| It is not asked to review handoffs, unless the team gives it that | Each helper would otherwise make every handoff slower and dearer |
 | It has a say from the next vote on, not in one already open | A majority should not change halfway |
+
+**Handoff approval, if the team wants it.** A vote of the team, or a leader with the power over the handoff, can give an activated agent approval, and take it back.
+
+- It is then a reviewer like the others: it is asked, its objection counts, and the handoff waits for it.
+- It counts from the next handoff on, not in a review that is already open.
+- It has to be able to read every file the run changed. If a rule or the agent that activated it keeps it from one, the app says which, and approval is not given until that is lifted.
+- It is announced on the board. An agent that is still on standby cannot be given it.
 
 It uses the run's calls, time, cost limits and **Spending** choice like anyone else. On a run that is **Free only**, New run does not offer agents without free usage for standby, and one whose free usage is gone cannot be activated until it starts again. There is no separate limit on activations: the roster is the limit.
 
@@ -227,13 +234,25 @@ A second choice can be named, for when the chosen agent cannot go on either. Aft
 | The conversation no longer fits, or its own request is refused | At once |
 | The provider does not answer | After it has been away for a time set on New run, 5 minutes at first, since the app is still trying |
 
+**Waiting is not being gone.** Only a request of the agent's own that failed, or work it cannot start because its provider is known to be away, starts that time. It is never started by silence.
+
+| Not a reason for a takeover | |
+|---|---|
+| It ended its turn and has nothing to do | Idle on purpose |
+| It waits for answers with `wait` and `until_answered`, for its place in the opening round, for a timer or a watch, for Jeffrey, or for a page to be allowed | Waiting for something |
+| It waits for a free place on its connection, for a rate limit to pass, or for free calls a minute | In a queue; the provider does answer |
+| Its reply is taking long | Still working |
+| The run is paused | The time stands still |
+
+An outage is known for a whole connection. Today that marks every agent on it as unable to continue, also one that was only waiting. For takeovers each agent is looked at by itself: one that is waiting keeps waiting, and its time starts when something arrives for it that it cannot act on. If the provider is back by then, nothing happened.
+
 **The package**
 
 - **Written by the agent, if there is time.** The app counts free usage and caps, so it can see the end coming. While a few calls are left, it asks the agent to pass its work on with `pass_work`: what is done, what is not, and what to watch for, pointing at files and posts. The margin that **Keep back** already sets aside is what this uses.
 - **Put together by the app, if there is not.** From the record, with no model call: the task it was given, files it changed and when, posts it marked "on it", questions and posts it had not answered, reviews it owed, and its last post.
 - **Only what is shared.** Another agent's transcript, diary and private messages are never in it.
 
-**What moves:** the task, reviews it owed, questions waiting for an answer, and its "on it" marks. **What does not:** votes, badges, and any power it held as a leader. The one who takes over keeps its own access and gets no more. A standby agent is limited as if the agent it takes over from had [activated it](#5-what-a-standby-agent-may-do).
+**What moves:** the task, questions waiting for an answer, and its "on it" marks. A review it owed moves only to an agent that may approve handoffs and does not owe one itself; otherwise it counts as an abstention, as now. **What does not:** votes, badges, and any power it held as a leader. The one who takes over keeps its own access and gets no more. A standby agent is limited as if the agent it takes over from had [activated it](#5-what-a-standby-agent-may-do).
 
 **If the agent comes back**, it is told who has its work and what happened since. The work stays where it is unless it is given back, so that two agents do not do it twice.
 
@@ -356,6 +375,8 @@ Agents have no reason today to believe that a diary lasts, and what they write u
 - Nothing in the shared workspace wakes a standby agent that is not activated.
 - A takeover never holds another agent's transcript, diary or private messages, and gives no access.
 - Work that was taken over is done by one agent, also when the first one comes back.
+- An agent that is idle, waiting for an answer, in a queue, limited in its rate or on a paused run is never taken over, also when its provider goes away and comes back meanwhile.
+- An activated agent reviews a handoff only after the team gave it approval, and not one already under review.
 - An agent that stops without warning still leaves a package, and no model call is made for it.
 - A use set to **Record only** changes nothing in the run.
 - A decision about a file is refused to an agent that may not read it.
@@ -375,17 +396,55 @@ Agents have no reason today to believe that a diary lasts, and what they write u
 | 7 | Sunset agents and successors |
 | 8 | Rules made by a vote, passing powers on, and what is reserved for leadership |
 | 9 | An agent led by a decision model |
+| Then | [Starting prompts and what is available](#1-starting-prompts-and-what-is-available), and after that [moving](#2-moving-to-another-computer) |
 
 Locking is first because it protects every run made from then on. Decision models come next because labels also work on runs that are already finished, and the record made there is what every later use needs. Step 7 can move forward if a provider retires a model sooner.
 
-## Still to confirm
+## After the build
 
-New in this version, and not yet confirmed by Jeffrey:
+Two pieces of work follow, in this order. Both are about the app as a whole and not only what is new here.
 
-- The name "takeover", since "handoff" is taken.
-- An agent about to run out is asked to pass its work on while it still has a few calls.
-- A provider that does not answer counts as gone after 5 minutes.
-- Work stays with whoever took it over when the first agent comes back.
-- The powers of a leader do not move with its work.
-- Decision calls have a limit of their own, apart from the 500 model calls.
-- The voting teammate can be allowed to vote about leaders and rules.
+### 1. Starting prompts, and what is available
+
+The question is what agents are told and given at the start, and how to keep that from pushing them towards a behaviour. By then there are many more tools and choices, and **a tool that is there steers as well as a sentence does**: agents tend to use what they are shown.
+
+**Everything that can steer**, to be listed in one place with its exact text:
+
+- the standing prompt and the first briefing
+- names and descriptions of tools, their order, and examples in them
+- guides that open on demand, such as the one for leaders
+- messages from the runner, reminders and refusals
+- what is on by default, and what an agent is told that others have
+
+One example from today: when an agent cannot continue, the runner's message says to "agree on the board who takes it over". That is advice, not a fact.
+
+**For each text**
+
+1. Does an agent need it to use the app correctly? If not, it goes, or becomes a choice.
+2. Does it state a fact, or say what to do? Facts stay.
+3. Does it make one way of working sound normal, better or expected? It is reworded.
+4. Would an agent find it out by itself at the right moment? Then it is said there and not at the start.
+
+**What was meant to steer stays**, and is marked as such: the directive, an agent's instructions, and profiles.
+
+**Checking it.** Run the same team and directive with one text or tool changed at a time, several times each, and compare what the agents do. Labels from [decision models](#8-decision-models) make that comparison cheap. Each run keeps the exact text it was given.
+
+### 2. Moving to another computer
+
+[Moving](README.md#move-what-you-have-to-the-server) has to carry all of this, so that work goes on in the new place as if nothing had happened. The whole database is copied, so new tables come along by themselves. That is not the same as everything working there.
+
+| To check | Why |
+|---|---|
+| Timelines, marks, successors and their links | They are what the locks are for. A move must not look like a change to an agent |
+| Profiles, skills and earlier versions of them | |
+| Roster, activations, access, powers, takeovers and decisions of past runs | **Bring the team back** has to work from them |
+| Setups that name standby agents, takeovers or decision models | They must open and say what is missing, if anything |
+| Decision models on the old computer, such as in Ollama | The connection comes along and the model does not. The app has to say so before a run needs it |
+| Your own tools | They stay behind, as now. An agent, a setup or a rule that names one must say so and still work |
+| Keys left out of the move | Every connection that needs one is listed |
+| Windows to Linux and back | Paths in new records have to be read like the old ones |
+| A file from an older version | It is brought up to date when it is taken in |
+
+**The test** is one filled-in installation, with something in every table, moved to an empty one and compared: every table, every page, every export, a team brought back and a new run started from a setup. It also fails when a table is added that it does not know, so that later features cannot be forgotten.
+
+A move is refused while a run is going, as now. What happens to a run that is paused is to be decided then.
