@@ -124,7 +124,12 @@ export function outsidePath(value: unknown, folder: string): string | null {
   if (typeof value !== 'string') return null;
   const text = value.trim();
   if (!text || text.length > 1000 || /[\n\r]/.test(text)) return null;
-  if (/^file:/i.test(text) || /^[A-Za-z]:[\\/]/.test(text) || /^\\\\/.test(text) || /^~[\\/]/.test(text)) return text;
+  const leaves = (target: string) => {
+    const from = path.relative(folder, target);
+    return from === '..' || from.startsWith(`..${path.sep}`) || path.isAbsolute(from);
+  };
+  if (/^file:/i.test(text) || /^\\\\/.test(text) || /^~[\\/]/.test(text)) return text;
+  if (/^[A-Za-z]:[\\/]/.test(text)) return process.platform !== 'win32' || leaves(path.resolve(text)) ? text : null;
   const slashed = text.replaceAll('\\', '/');
   if (slashed.startsWith('/')) {
     // A lone "/x" is as likely a web address or a pointer into data. It counts once there is such a place.
@@ -133,11 +138,7 @@ export function outsidePath(value: unknown, folder: string): string | null {
     const parent = path.posix.dirname(path.posix.normalize(slashed));
     return slashed !== '/' && (fs.existsSync(slashed) || (parent !== '/' && fs.existsSync(parent))) ? text : null;
   }
-  if (slashed.split('/').includes('..') && !/\s/.test(slashed)) {
-    const from = path.relative(folder, path.resolve(folder, slashed));
-    if (from === '..' || from.startsWith(`..${path.sep}`) || path.isAbsolute(from)) return text;
-  }
-  return null;
+  return slashed.split('/').includes('..') && !/\s/.test(slashed) && leaves(path.resolve(folder, slashed)) ? text : null;
 }
 
 export class OutsideTools {
