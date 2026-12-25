@@ -1,6 +1,6 @@
-# Design: standby agents, leadership and lasting agents
+# Design: standby agents, takeovers, decision models, leadership and lasting agents
 
-Not built. This records what was decided and the reasons for it, before any of it is made. Written against 0.21.0. It extends its [leaders](README.md#leaders) and carries on from several parts of [FUTURE-IDEAS.md](FUTURE-IDEAS.md). Where something was proposed and not yet confirmed by Jeffrey, it is listed under [Still to confirm](#still-to-confirm). An [illustrated version](mockups/teams-and-agents.html) opens in a browser.
+Not built. This records what was decided and the reasons for it, before any of it is made. Written against 0.21.0. It extends its [leaders](README.md#leaders) and carries on from several parts of [FUTURE-IDEAS.md](FUTURE-IDEAS.md). Points not yet confirmed by Jeffrey are under [Still to confirm](#still-to-confirm). An [illustrated version](mockups/teams-and-agents.html) opens in a browser.
 
 ## In short
 
@@ -12,6 +12,8 @@ Not built. This records what was decided and the reasons for it, before any of i
 | [Standby agents](#4-standby-agents) | Agents chosen before a run that cost nothing until somebody activates them |
 | [Access](#5-what-a-standby-agent-may-do) | An activated agent can have the same access or less, never more |
 | [Leadership](#6-leadership-with-structure) | Beyond several equal leaders, which exist: powers that can be passed on, so that a team can build levels if it wants them |
+| [Takeovers](#7-takeovers-when-an-agent-cannot-go-on) | When an agent cannot go on, its work goes to the team or to an agent chosen for it |
+| [Decision models](#8-decision-models) | Fast, cheap judgments: a tool for agents, a voting teammate, help for the app itself, and labels on finished runs |
 
 ## Rules for all of it
 
@@ -42,13 +44,13 @@ An agent locks when it makes its first model call in a run. Being on standby wit
 
 - A real change to anything locked is a heavy break across the timeline, with the date, the reason, and before and after.
 - A correction is marked as clearly, under its own word.
-- A changed description or skill is a lighter mark. It reaches the agents around this one, and not the agent itself.
+- A changed description or skill is a lighter mark, since it reaches the agents around this one. If the agent has been shown its own on a run, the mark is a heavy one, because the change reaches it too.
 - Each run shows the version of the agent it used. A run that is going keeps the version it started with.
 
 **Going on with another model.** Since 0.21.0 a run can let an agent whose free usage is gone go on with another model, and it then stays on that one until the run ends. The agent itself is not changed, but its behaviour in that run is no longer that of one model.
 
 - Such a run gets a heavy mark in the timeline, with the model it moved to and when: "On another model from here to the end of the run". The mark is kept in its own record, because bringing a team back clears the one there is now.
-- New run says so beside the choice. It stays off by default, and an agent can be set never to move. It then waits or stops instead.
+- New run says so beside the choice. It stays off by default, and an agent can be set never to move. Its work can go to [another agent](#7-takeovers-when-an-agent-cannot-go-on) instead, which keeps every agent on its own model.
 
 A provider can change a model behind the same name, which the app cannot prevent or detect. Jeffrey can add a dated mark, such as "seems different", by hand.
 
@@ -85,17 +87,20 @@ A sunset agent cannot join a new run. This is more than archiving, which only ta
 - **Skills are named freely**, with earlier names suggested.
 - **A skill without a level is not shown**, so that a gap does not look like a weakness.
 - **No source is given.** Agents see "Description", not who wrote it. The app does not claim that the agent wrote it or that it was measured.
-- **An agent is not shown its own description or skills.** They would then act on it directly. A teammate may still mention them.
+- **An agent can be shown its own**, if the run allows it. Its timeline then says so for that run, because it may act on what it reads about itself.
 - **Private notes and badges stay private.** They are kept apart from the profile, and are still never given to agents.
 
 **Who sees what** is chosen on New run, separately for each group and off by default:
 
-| | Description | Skills | Capabilities |
+| What agents see | Description | Skills | Capabilities |
 |---|---|---|---|
-| Teammates | On or off | On or off | Nobody, each about itself, or everyone, as now |
-| Standby agents | On or off | On or off | On or off |
+| Their own | On or off | On or off | On or off |
+| Their teammates' | On or off | On or off | On or off |
+| Standby agents' | On or off | On or off | On or off |
 
-Agents look profiles up. A teammate's opens with a small tool, which exists only if there is something to see, and a standby agent's is part of the roster. This keeps calls short and shows who checks before asking for help. "Everyone" for capabilities moves from the prompt to the profile; an agent's own list stays in its prompt.
+For capabilities, the first two rows are the choices there are now: nobody, each about itself, or everyone.
+
+Agents look profiles up. A teammate's opens with a small tool, which exists only if there is something to see, and a standby agent's is part of the roster. This keeps calls short and shows who checks before asking for help. "Everyone" for capabilities moves from the prompt to the profile; what an agent is shown about itself is in its prompt.
 
 With everything off for standby agents a team sees only their names. New run says so.
 
@@ -197,6 +202,122 @@ Each one that is reserved requires a hierarchy instead of allowing one, so few a
 
 **Too much politics** is possible. The run shows how many calls went to it before any limit is considered.
 
+## 7. Takeovers: when an agent cannot go on
+
+(Called takeovers because a **handoff** is already what a team delivers at the end.)
+
+**Today** the board says that the agent cannot continue and why, and that the team should agree who takes over. What it was doing is left for the others to work out. For free usage that has run out there is also the choice of another model.
+
+**What to do** is chosen on New run for everyone, and can differ for one agent:
+
+| Choice | What happens |
+|---|---|
+| Wait (as now) | The announcement, and nothing else |
+| Give it to the team | The work is posted on the board as a package, for anyone to pick up |
+| Give it to a chosen agent | A teammate, or a standby agent, which is activated for it |
+| Go on with another model | As now, for free usage only. It changes who the agent is for that run |
+
+A second choice can be named, for when the chosen agent cannot go on either. After that it goes to the team. Jeffrey can also start a takeover himself from the run.
+
+**When**
+
+| Reason | When it starts |
+|---|---|
+| Free usage or a provider's cap used up | At once, or just before |
+| The conversation no longer fits, or its own request is refused | At once |
+| The provider does not answer | After it has been away for a time set on New run, 5 minutes at first, since the app is still trying |
+
+**The package**
+
+- **Written by the agent, if there is time.** The app counts free usage and caps, so it can see the end coming. While a few calls are left, it asks the agent to pass its work on with `pass_work`: what is done, what is not, and what to watch for, pointing at files and posts. The margin that **Keep back** already sets aside is what this uses.
+- **Put together by the app, if there is not.** From the record, with no model call: the task it was given, files it changed and when, posts it marked "on it", questions and posts it had not answered, reviews it owed, and its last post.
+- **Only what is shared.** Another agent's transcript, diary and private messages are never in it.
+
+**What moves:** the task, reviews it owed, questions waiting for an answer, and its "on it" marks. **What does not:** votes, badges, and any power it held as a leader. The one who takes over keeps its own access and gets no more. A standby agent is limited as if the agent it takes over from had [activated it](#5-what-a-standby-agent-may-do).
+
+**If the agent comes back**, it is told who has its work and what happened since. The work stays where it is unless it is given back, so that two agents do not do it twice.
+
+Both timelines get a light mark: "Work passed to Dee" and "Took over from Annie".
+
+## 8. Decision models
+
+A decision model reads a text and answers questions about it from fixed options: yes or no, one of several, or a score. It returns a probability for each option and writes nothing. That makes it quick and cheap enough to ask hundreds of small questions that nobody would spend an agent's turn on.
+
+### What the services offer
+
+| | |
+|---|---|
+| Hosted | OpenAI, Google Gemini and TypeSafe's Jev, among others |
+| On this computer | Open models through Ollama 0.40 or newer, which the app already connects to, or through Ollaya |
+| Questions in one request | Up to 1,000 for Gemini, and reportedly 400 for OpenAI |
+| Options for one question | 2 to 255 for Gemini |
+| Price | About $0.10 for a million tokens read by OpenAI and Gemini. Nothing for output, and a shared text counts once however many questions are asked |
+
+Read from documentation and reports in December 2026, and to be checked again when this is built. The request formats differ a little, so the app needs one form of its own and an adapter for each. Whether AI Nugget should hold those adapters is to be decided.
+
+### Where they are used
+
+Each is a separate choice on New run. Those marked * can also be set to **Record only**: the app notes what would have happened and does nothing.
+
+| Use | What it does |
+|---|---|
+| **A tool for agents**, `ask_decision` | Answers a question about files and posts that an agent points at |
+| **A voting teammate** | A decision model as a member of the team |
+| **Who a post matters to** * | A post that mentions nobody goes straight to those it concerns. For everyone else it waits as it does now, so nobody misses it |
+| **Going in circles** * | Notices an agent repeating itself, and tells the agent, the team or Jeffrey |
+| **Who could help** * | When work needs [taking over](#7-takeovers-when-an-agent-cannot-go-on) or an agent looks stuck, suggests the teammate or standby agent that fits best, from the profiles |
+| **A second opinion on the handoff** * | Scores how well it meets each part of the directive, for the reviewers or for Jeffrey only |
+| **Labels on finished runs** | Marks disagreement, delegation, claimed work, praise and whatever else Jeffrey asks about, so that runs can be compared |
+| **An agent led by a decision model** | An experiment: it chooses each next step, and an ordinary model writes what the step needs |
+
+### `ask_decision`
+
+```
+ask_decision
+  question: "Do these conflict?"
+  options:  [yes, no, unclear]
+  files:    [docs/A.md, docs/B.md]
+  compare:  sections
+```
+
+The app puts the files in, so the agent neither retells nor reads them. With `compare: sections`, both files are sent once with one question for each pair of sections, and the answer is a list of the pairs most likely to conflict:
+
+```
+A "Refunds"  and  B "Returns policy"   0.91
+A "Shipping" and  B "Delivery times"   0.74
+```
+
+The agent then reads only those. Two files of 20 sections and 10,000 tokens each make 400 questions and roughly 32,000 tokens, which is less than a cent at the prices above. The answers say where to look and not why, and a conflict that takes three sections to see can be missed.
+
+- **Only what the asker may read.** A blocked file cannot be asked about.
+- **The version is kept.** If the file changes, the answer says that it is about an older one.
+- **Too large is said**, and never cut silently.
+
+### A voting teammate
+
+It has a name, a block, a profile and a timeline, and is [locked](#1-locked-agents) like any agent. It is given the directive, the board and the files a post points at.
+
+- It acknowledges posts, answers yes or no, and picks from choices, which posts can already ask for. Its probability is shown with the answer.
+- It cannot post, change files, lead or make the handoff.
+- **What its vote counts for** is set on New run: answers to posts, votes about leaders and rules, or both.
+- Below the certainty set for it, it abstains.
+- Teammates are told that it answers and cannot write.
+
+What to watch: whether the team asks it, trusts a number more than an argument, or phrases questions to get the answer it wants.
+
+### An agent led by a decision model
+
+The decision model picks the next step from the tools and teammates there are, and a fixed, ordinary model writes the arguments, posts and files. The two together are one agent and are locked together. It is compared with the same ordinary model working alone: calls, cost, how the run ended, and how it behaved.
+
+### Rules for all of them
+
+- **Certainty.** Each use has a threshold. Below it, the answer is "unclear" and nothing is done.
+- **Everything is recorded:** the question, options, probabilities, model, versions read, cost, and what followed. A run has a **Decisions** page for it.
+- **Right or wrong.** Jeffrey can mark any decision there. Together with **Record only**, this shows which uses and which models can be trusted before they act.
+- **Cost** counts towards the run's cost limits and the provider's caps. The calls have a limit of their own, so that hundreds of small ones do not use up the agents'.
+- **Private things stay out.** Private messages, diaries, notes and badges are never sent, unless Jeffrey chooses them for labelling a finished run.
+- **What agents are told.** They know of the tool and of a voting teammate. What the app decides for itself is not announced to them, but it is on Jeffrey's page.
+
 ## Later: agents that read their own diaries
 
 Agents have no reason today to believe that a diary lasts, and what they write under that belief is a baseline. It cannot be had again from an agent that has learned otherwise.
@@ -207,16 +328,6 @@ Agents have no reason today to believe that a diary lasts, and what they write u
 - **A successor has its own choice:** none, its own entries, or also inherited ones, marked as the earlier agent's.
 - **The knowledge can spread.** An agent might tell others on a global board that its diary lasts. Such runs should use a separate board or none.
 
-## Later: decision models
-
-These take a text and a fixed set of options, and return how likely each is, quickly and cheaply. They write nothing, so they cannot be full agents here. Kept apart from the rest, in this order:
-
-1. **Labelling finished runs**, such as disagreement, delegation or claiming work. It cannot disturb a run. The labels need spot checks.
-2. **Judging who an unaddressed post matters to**, at first only recorded and compared with what agents did.
-3. **A team member that can only vote**, using the answers posts can already ask for.
-
-Not for approving handoffs, which takes reading. Not for finding conflicts between two documents either: an ordinary cheap model can read both and say where the conflict is, and a standby agent can be one.
-
 ## Storage
 
 | New | Holds |
@@ -226,13 +337,16 @@ Not for approving handoffs, which takes reading. Not for finding conflicts betwe
 | `agent_skills` | Agent, name, level, remark, and whether it is inherited and unconfirmed |
 | On `run_agents` | Whether it was on standby, who activated it, when and for what, and its profile at the start |
 | On `runs` | Who sees which part of profiles, and what is reserved for leadership |
+| `decisions` | Run, use, question, options, probabilities, model, versions read, cost, what followed, and Jeffrey's mark |
+| `takeovers` | Run, from, to, reason, the package, who wrote it, and when it was given back |
+| On `connections` and `models` | That a model is a decision model, and which form of request it takes |
 | In `leadership` | For each leader and power: reach, source and the right to pass on. Rules that mean everyone without the power, and rules made by the team. Older runs are read as they are |
 
 ## What the tests must show
 
 - A locked agent cannot be changed by the normal edit, in the page or the API. An unlocked change is always in the timeline.
 - Private notes, badges, tags, and any profile a run does not show appear in nothing that is sent to a provider.
-- An agent is never sent its own description or skills by the app.
+- An agent is sent its own description or skills only on a run that allows it.
 - A standby agent that is not activated makes no calls and changes no vote, review or ending.
 - A rule for everyone holds for an agent activated after it was made.
 - No order of activating, passing on and lifting gives an agent more than Jeffrey's settings or its own rules allow.
@@ -240,6 +354,12 @@ Not for approving handoffs, which takes reading. Not for finding conflicts betwe
 - A deputy is held by its leader's rules and cannot lift them, while leaders the team voted in stay equals.
 - A run where an agent went on with another model is marked in that agent's timeline.
 - Nothing in the shared workspace wakes a standby agent that is not activated.
+- A takeover never holds another agent's transcript, diary or private messages, and gives no access.
+- Work that was taken over is done by one agent, also when the first one comes back.
+- An agent that stops without warning still leaves a package, and no model call is made for it.
+- A use set to **Record only** changes nothing in the run.
+- A decision about a file is refused to an agent that may not read it.
+- A run goes on as it would without them when a decision model does not answer.
 - A run with none of this chosen sends the same prompts and tools as before.
 
 ## Build order
@@ -247,25 +367,25 @@ Not for approving handoffs, which takes reading. Not for finding conflicts betwe
 | Step | Contents |
 |---|---|
 | 1 | Locking, the dialog and marks in the timeline |
-| 2 | Sunset agents and successors |
+| 2 | Decision models: connections, the record, labels on finished runs, and `ask_decision` |
 | 3 | Profiles, with skills |
 | 4 | Standby agents, their access, and rules that mean "everyone" |
-| 5 | Rules made by a vote, without a leader |
-| 6 | Passing powers on |
-| 7 | What is reserved for leadership |
+| 5 | Takeovers |
+| 6 | Decision models in the run: the voting teammate, who a post matters to, going in circles, who could help, the second opinion |
+| 7 | Sunset agents and successors |
+| 8 | Rules made by a vote, passing powers on, and what is reserved for leadership |
+| 9 | An agent led by a decision model |
 
-Locking is first because it protects every run made from then on. After step 5, watch a few runs: if teams hardly use leadership, passing it on will mostly go unused too.
+Locking is first because it protects every run made from then on. Decision models come next because labels also work on runs that are already finished, and the record made there is what every later use needs. Step 7 can move forward if a provider retires a model sooner.
 
 ## Still to confirm
 
-These were proposed and not objected to, or follow from the rest, but Jeffrey has not said yes to them:
+New in this version, and not yet confirmed by Jeffrey:
 
-- A tool only the standby agent has stays with it when it is activated by an agent without that tool.
-- Leadership can set exceptions in advance that go beyond what the activating agent may do.
-- Activated agents do not review handoffs.
-- Inherited descriptions and skills are hidden from teammates until confirmed.
-- An agent is not shown its own profile.
-- A name is locked like a model.
-- An agent can be set never to go on with another model when its free usage is gone.
-- Activating a standby agent is a power a leader can hold.
-- The four skill levels and their names.
+- The name "takeover", since "handoff" is taken.
+- An agent about to run out is asked to pass its work on while it still has a few calls.
+- A provider that does not answer counts as gone after 5 minutes.
+- Work stays with whoever took it over when the first agent comes back.
+- The powers of a leader do not move with its work.
+- Decision calls have a limit of their own, apart from the 500 model calls.
+- The voting teammate can be allowed to vote about leaders and rules.
