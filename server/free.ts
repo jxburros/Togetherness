@@ -38,6 +38,9 @@ export interface Allowance {
 interface AllowanceRow { id: string; connection_id: string; name: string; models: string; shared: number; requests: number | null; tokens: number | null; value: number | null; per_minute: number | null; period: Period; zone: string; reserve: number; overflow: 'stop' | 'pay'; spent: string }
 
 export interface Used { requests: number; tokens: number; value: number }
+
+/** How much of a limit may be used when a part of it is kept back. */
+export const keptOf = (limit: number, reserve: number): number => Math.round(limit * (1 - reserve) * 1e6) / 1e6;
 const NOTHING: Used = { requests: 0, tokens: 0, value: 0 };
 
 /** Tokens a reply is assumed to take before a model has given any, so that a call is not begun that will not fit. */
@@ -178,22 +181,23 @@ export class FreeUsage {
     this.db.run('UPDATE allowances SET spent = ? WHERE id = ?', JSON.stringify(spent), allowance.id);
   }
 
-  /** `input` is the size of the call that is about to be made, where that is known. */
-  state(allowance: Allowance, model: string, input = 0): FreeState {
+  /** `input` is the size of the call that is about to be made, where that is known. `whole` counts in what is kept back. */
+  state(allowance: Allowance, model: string, input = 0, whole = false): FreeState {
     const now = Date.now();
     const used = this.used(allowance, model, now);
     const { until } = stretch(allowance.period, allowance.zone, now);
     const spent = this.spentUntil(allowance, model);
     const told = spent !== null && spent > now;
-    const keep = 1 - allowance.reserve;
+    // What may be used of a limit: all of it, or all but what is kept back. Rounded, so that 20% of 10 is 2 and not a hair less.
+    const kept = (limit: number) => keptOf(limit, whole ? 0 : allowance.reserve);
     const parts = ([[allowance.requests, used.requests], [allowance.tokens, used.tokens], [allowance.value, used.value]] as const)
-      .flatMap(([limit, taken]) => (limit === null ? [] : [limit > 0 ? Math.max(0, 1 - taken / (limit * keep)) : 0]));
-    let out = told || parts.some((left) => left <= 0) || (allowance.requests !== null && used.requests + 1 > allowance.requests * keep);
+      .flatMap(([limit, taken]) => (limit === null ? [] : [limit > 0 ? Math.max(0, 1 - taken / kept(limit)) : 0]));
+    let out = told || parts.some((left) => left <= 0) || (allowance.requests !== null && used.requests + 1 > kept(allowance.requests));
     // A call that will not fit would be billed, so it is not begun.
-    if (!out && allowance.tokens !== null) out = used.tokens + input + this.reply(allowance.connectionId, model) > allowance.tokens * keep;
+    if (!out && allowance.tokens !== null) out = used.tokens + input + this.reply(allowance.connectionId, model) > kept(allowance.tokens);
     if (!out && allowance.value !== null) {
       const rate = this.db.get<{ input: number | null; output: number | null }>('SELECT input_rate AS input, output_rate AS output FROM models WHERE connection_id = ? AND model = ?', allowance.connectionId, model);
-      out = used.value + (input * (rate?.input ?? 0) + this.reply(allowance.connectionId, model) * (rate?.output ?? 0)) / 1_000_000 > allowance.value * keep;
+      out = used.value + (input * (rate?.input ?? 0) + this.reply(allowance.connectionId, model) * (rate?.output ?? 0)) / 1_000_000 > kept(allowance.value);
     }
     return { allowance, used, left: told ? 0 : parts.length ? Math.min(...parts) : null, out, told, resetsAt: until };
   }
@@ -204,14 +208,14 @@ export class FreeUsage {
     return Math.ceil(seen?.tokens ?? FIRST_REPLY);
   }
 
-  /** Whether the next call to a model may be made, and on what. */
-  next(connectionId: string, model: string, spending: Spending, input = 0): Verdict {
+  /** Whether the next call to a model may be made, and on what. `intoReserve` lets it use what is kept back, for an agent's last turn. */
+  next(connectionId: string, model: string, spending: Spending, input = 0, intoReserve = false): Verdict {
     const conn = this.db.get<{ kind: string; name: string }>('SELECT kind, name FROM connections WHERE id = ?', connectionId);
     const rate = this.db.get<{ input: number | null; output: number | null }>('SELECT input_rate AS input, output_rate AS output FROM models WHERE connection_id = ? AND model = ?', connectionId, model);
     const priced = !!rate && rate.input !== null && rate.output !== null;
     const allowance = this.of(connectionId, model);
     if (allowance) {
-      const state = this.state(allowance, model, input);
+      const state = this.state(allowance, model, input, intoReserve);
       if (!state.out) return { pay: false, allowance };
       const mayPay = spending === 'free_first' || (spending === 'as_set' && allowance.overflow === 'pay');
       if (mayPay && priced) return { pay: true };

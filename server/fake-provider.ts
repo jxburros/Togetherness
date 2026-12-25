@@ -40,12 +40,30 @@ export interface FakeReply {
 
 export type Brain = (request: FakeRequest) => FakeReply | Promise<FakeReply>;
 
+/** A request to a decision model, whichever of the three forms it came in. */
+export interface FakeDecisionRequest {
+  form: 'openai' | 'gemini' | 'systemone';
+  model: string;
+  /** The text all the questions are about. */
+  text: string;
+  questions: Array<{ text: string; options: string[] }>;
+}
+
+/** For each question the probability of each option, or null to decline it; or a status to fail with, after a wait if wanted. */
+export type DecisionBrain = (request: FakeDecisionRequest) => Array<Record<string, number> | null> | { status: number; delayMs?: number } | Promise<Array<Record<string, number> | null> | { status: number; delayMs?: number }>;
+
+/** Left to itself the stand-in is quite sure of the first option. */
+const firstOption: DecisionBrain = (request) => request.questions.map((question) => Object.fromEntries(question.options.map((option, index) => [option, index === 0 ? 0.9 : 0.1 / (question.options.length - 1)])));
+
 export interface FakeProvider {
   port: number;
   baseUrl: string;
   requests: FakeRequest[];
   /** Request bodies exactly as they arrived, for checking what the app puts on the wire. */
   rawBodies: string[];
+  /** What was put to decision models, and exactly how. */
+  decisions: FakeDecisionRequest[];
+  decisionBodies: string[];
   close(): Promise<void>;
 }
 
@@ -57,10 +75,13 @@ function chunks(text: string, size: number): string[] {
   return parts;
 }
 
-export async function startFakeProvider(options: { port?: number; brain?: Brain; chunkDelayMs?: number } = {}): Promise<FakeProvider> {
+export async function startFakeProvider(options: { port?: number; brain?: Brain; chunkDelayMs?: number; decide?: DecisionBrain } = {}): Promise<FakeProvider> {
   const brain = options.brain ?? teamBrain;
+  const decide = options.decide ?? firstOption;
   const requests: FakeRequest[] = [];
   const rawBodies: string[] = [];
+  const decisions: FakeDecisionRequest[] = [];
+  const decisionBodies: string[] = [];
   let counter = 0;
 
   const server = http.createServer(async (req, res) => {
@@ -68,6 +89,15 @@ export async function startFakeProvider(options: { port?: number; brain?: Brain;
     if (req.method === 'GET' && url.endsWith('/models')) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ object: 'list', data: [{ id: 'fake-team', object: 'model' }] }));
+      return;
+    }
+    if (req.method === 'POST' && (url.endsWith('/decisions') || url.endsWith('/systemone'))) {
+      let raw = '';
+      for await (const piece of req) raw += piece;
+      decisionBodies.push(raw);
+      const reply = await answerDecision(raw, decide, decisions);
+      res.writeHead(reply.status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(reply.body));
       return;
     }
     if (req.method !== 'POST' || !url.endsWith('/chat/completions')) {
@@ -151,11 +181,53 @@ export async function startFakeProvider(options: { port?: number; brain?: Brain;
     baseUrl: `http://127.0.0.1:${port}/v1`,
     requests,
     rawBodies,
+    decisions,
+    decisionBodies,
     async close() {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
+}
+
+/**
+ * Answer a request to a decision model in the form it was asked in: OpenAI's
+ * (a list of questions), Gemini's (questions by id, with `input`) or System
+ * One's (questions by id, with `state`).
+ */
+async function answerDecision(raw: string, decide: DecisionBrain, seen: FakeDecisionRequest[]): Promise<{ status: number; body: unknown }> {
+  let body: any;
+  try { body = JSON.parse(raw); } catch { return { status: 400, body: { error: { message: 'bad json' } } }; }
+  const form: FakeDecisionRequest['form'] = Array.isArray(body.questions) ? 'openai' : 'state' in body ? 'systemone' : 'gemini';
+  const entries: Array<[string, any]> = form === 'openai' ? body.questions.map((question: any, index: number) => [String(index), question]) : Object.entries(body.questions ?? {});
+  const optionsOf = (question: any): string[] => (question.type === 'predicate' || question.type === 'noul' ? ['yes', 'no']
+    : form === 'openai' ? (question.choices ?? question.levels).map((entry: any) => String(entry.value ?? entry.label)) : Array.isArray(question.criteria) ? question.criteria : Object.keys(question.criteria));
+  const request: FakeDecisionRequest = { form, model: String(body.model), text: String(body.input ?? body.state ?? ''), questions: entries.map(([, question]) => ({ text: String(question.instructions), options: optionsOf(question) })) };
+  seen.push(request);
+  const decided = await decide(request);
+  if (!Array.isArray(decided)) {
+    if (decided.delayMs) await wait(decided.delayMs);
+    return { status: decided.status, body: { error: { message: `fake provider error ${decided.status}` } } };
+  }
+  const usage = { input: Math.ceil(raw.length / 4), output: 0 };
+  const top = (probabilities: Record<string, number>) => Object.entries(probabilities).reduce((best, entry) => (entry[1] > best[1] ? entry : best));
+  const answers = entries.map(([id, question], index) => {
+    const probabilities = decided[index];
+    const { type } = question;
+    if (!probabilities) return [id, form === 'openai' ? { type: 'refusal', name: question.name ?? null } : undefined];
+    const options = request.questions[index]!.options;
+    const [choice, confidence] = top(probabilities);
+    if (type === 'predicate') return [id, { type, name: question.name ?? null, probability: probabilities.yes ?? 0 }];
+    if (type === 'noul') return [id, { type, noul: probabilities.yes ?? 0, confidence }];
+    if (form === 'openai' && type === 'choice') return [id, { type, name: question.name ?? null, choice, confidence, probabilities: options.map((value) => ({ value, probability: probabilities[value] ?? 0 })) }];
+    if (form === 'openai') return [id, { type, name: question.name ?? null, score: options.indexOf(choice), confidence, probabilities: options.map((label, value) => ({ label, value, probability: probabilities[label] ?? 0 })) }];
+    if (type === 'choice') return [id, { type, choice, confidence, probabilities }];
+    return [id, { type, score: options.indexOf(choice), confidence, legend: Object.fromEntries(options.map((label, level) => [String(level), label])), probabilities: Object.fromEntries(options.map((label, level) => [String(level), probabilities[label] ?? 0])) }];
+  });
+  if (form === 'openai') return { status: 200, body: { model: body.model, answers: answers.map(([, answer]) => answer), usage: { input_tokens: usage.input, output_tokens: 0, total_tokens: usage.input, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } } };
+  const keyed = Object.fromEntries(answers.filter(([, answer]) => answer !== undefined));
+  if (form === 'gemini') return { status: 200, body: { answers: keyed, usage: { total_input_tokens: usage.input, total_output_tokens: 0, total_tokens: usage.input } } };
+  return { status: 200, body: { model: body.model, answers: keyed, usage: { input_tokens: usage.input, output_tokens: 0 } } };
 }
 
 /** Turn a prompt-JSON conversation (directives as text, results as user messages) back into tool-call form. */

@@ -8,6 +8,7 @@ import type { EventHub } from './events.js';
 import { FREE_PRESETS, validZone, type Allowance, type FreeState } from './free.js';
 import { seedRate } from './rates.js';
 import type { Ledger } from './usage.js';
+import { DECISION_FORMS, looksLikeDecision, type DecisionForm } from './decisions.js';
 
 export class InputError extends Error {
   readonly status = 400;
@@ -85,7 +86,12 @@ export interface ConnectionRow {
   last_test_at: number | null;
   created_at: number;
   deleted_at: number | null;
+  /** The form of request its decision models take. Null as its provider has it. */
+  decision_form: string | null;
 }
+
+/** The form a provider's own endpoint takes for decision models. Any other connection has to be told. */
+const DECISION_FORM_OF: Record<string, DecisionForm> = { openai: 'openai', google: 'gemini', ollama: 'systemone' };
 
 export interface ModelRow {
   connection_id: string;
@@ -102,6 +108,8 @@ export interface ModelRow {
   /** What the provider reported when its models were last listed, as JSON. */
   capabilities: string | null;
   facts: string | null;
+  /** 1 for a decision model: it answers from fixed options and writes nothing. */
+  decision: number;
 }
 
 export interface ConnectionInput {
@@ -114,6 +122,8 @@ export interface ConnectionInput {
   capNoMore?: unknown;
   capStop?: unknown;
   apiKey?: unknown;
+  /** 'openai', 'gemini' or 'systemone'; empty for what the provider has. */
+  decisionForm?: unknown;
 }
 
 const DEFAULT_MANAGED_OUTPUT_TOKENS = 50000;
@@ -183,15 +193,9 @@ export class Providers {
       resolve: async (ref) => {
         if (ref.kind === 'none') return { ok: true, apiKey: null };
         if (ref.kind !== 'stored') return { ok: false, reason: 'denied' };
-        const row = this.db.get<{ api_key: string }>('SELECT api_key FROM secrets WHERE connection_id = ?', ref.ref);
-        if (!row) return { ok: false, reason: 'missing' };
-        // "$NAME" or "${NAME}" stores a reference to an environment variable instead of the key itself.
-        const env = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(row.api_key);
-        if (env) {
-          const value = process.env[env[1]!]?.trim();
-          return value ? { ok: true, apiKey: value } : { ok: false, reason: 'missing' };
-        }
-        return { ok: true, apiKey: row.api_key };
+        if (!this.hasKey(ref.ref)) return { ok: false, reason: 'missing' };
+        const apiKey = this.apiKey(ref.ref);
+        return apiKey ? { ok: true, apiKey } : { ok: false, reason: 'missing' };
       },
     };
     // Retries are the runner's job: each one is a model call that has to pass
@@ -209,6 +213,20 @@ export class Providers {
 
   hasKey(id: string): boolean {
     return !!this.db.get('SELECT 1 AS present FROM secrets WHERE connection_id = ?', id);
+  }
+
+  /** The key itself, for requests the app sends without the model library. It never leaves the server. Null when there is none. */
+  apiKey(id: string): string | null {
+    const row = this.db.get<{ api_key: string }>('SELECT api_key FROM secrets WHERE connection_id = ?', id);
+    if (!row) return null;
+    // "$NAME" or "${NAME}" stores a reference to an environment variable instead of the key itself.
+    const env = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(row.api_key);
+    return env ? process.env[env[1]!]?.trim() || null : row.api_key;
+  }
+
+  /** Whether a model answers from fixed options instead of writing. */
+  isDecision(connectionId: string, model: string): boolean {
+    return !!this.db.get('SELECT 1 FROM models WHERE connection_id = ? AND model = ? AND decision = 1', connectionId, model);
   }
 
   /** Everything the Providers screen shows. Never includes a credential. */
@@ -232,6 +250,9 @@ export class Providers {
       capStop: row.cap_stop,
       currency: row.currency,
       hasKey: this.hasKey(row.id),
+      /** The form of request its decision models take: as set, else as its provider has it, else null. */
+      decisionForm: DECISION_FORMS.find((form) => form === row.decision_form) ?? DECISION_FORM_OF[row.provider] ?? null,
+      decisionFormSet: row.decision_form,
       lastTest: row.last_test_at ? { ok: !!row.last_test_ok, message: row.last_test_message, at: row.last_test_at } : null,
       cap: this.ledger.capState(row.id),
       usage: this.ledger.connectionUsage(row.id),
@@ -243,6 +264,7 @@ export class Providers {
       models: this.models(row.id).map((model) => ({
         model: model.model,
         enabled: !!model.enabled,
+        decision: model.decision === 1,
         inputRate: model.input_rate,
         outputRate: model.output_rate,
         cachedInputRate: model.cached_input_rate,
@@ -370,7 +392,9 @@ export class Providers {
     if (!Number.isFinite(capNoMore) || capNoMore <= 0) throw new InputError('The soft cap must be a positive amount.');
     if (!Number.isFinite(capStop) || capStop <= 0) throw new InputError('The hard cap must be a positive amount.');
     if (capStop < capNoMore) throw new InputError('The hard cap may not be lower than the soft cap.');
-    return { name, provider, baseUrl, kind, toolMode: toolModeInput as ConnectionRow['tool_mode'], maxConcurrent, capNoMore, capStop };
+    const formInput = input.decisionForm === undefined ? existing?.decision_form ?? null : String(input.decisionForm ?? '').trim() || null;
+    if (formInput !== null && !DECISION_FORMS.some((form) => form === formInput)) throw new InputError(`The form of request for decision models is one of: ${DECISION_FORMS.join(', ')}.`);
+    return { name, provider, baseUrl, kind, toolMode: toolModeInput as ConnectionRow['tool_mode'], maxConcurrent, capNoMore, capStop, decisionForm: formInput };
   }
 
   private storeKey(id: string, apiKey: unknown): void {
@@ -387,9 +411,9 @@ export class Providers {
     const now = Date.now();
     this.db.tx(() => {
       this.db.run(
-        `INSERT INTO connections (id, name, provider, base_url, kind, tool_mode, max_concurrent, cap_no_more, cap_stop, cycle_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id, fields.name, fields.provider, fields.baseUrl, fields.kind, fields.toolMode, fields.maxConcurrent, fields.capNoMore, fields.capStop, cycleId, now,
+        `INSERT INTO connections (id, name, provider, base_url, kind, tool_mode, max_concurrent, cap_no_more, cap_stop, cycle_id, created_at, decision_form)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, fields.name, fields.provider, fields.baseUrl, fields.kind, fields.toolMode, fields.maxConcurrent, fields.capNoMore, fields.capStop, cycleId, now, fields.decisionForm,
       );
       this.db.run('INSERT INTO cycles (id, connection_id, started_at) VALUES (?, ?, ?)', cycleId, id, now);
       this.storeKey(id, input.apiKey);
@@ -404,8 +428,8 @@ export class Providers {
     const fields = this.validate({ ...input, provider: existing.provider }, existing);
     this.db.tx(() => {
       this.db.run(
-        'UPDATE connections SET name = ?, base_url = ?, kind = ?, tool_mode = ?, max_concurrent = ?, cap_no_more = ?, cap_stop = ? WHERE id = ?',
-        fields.name, fields.baseUrl, fields.kind, fields.toolMode, fields.maxConcurrent, fields.capNoMore, fields.capStop, id,
+        'UPDATE connections SET name = ?, base_url = ?, kind = ?, tool_mode = ?, max_concurrent = ?, cap_no_more = ?, cap_stop = ?, decision_form = ? WHERE id = ?',
+        fields.name, fields.baseUrl, fields.kind, fields.toolMode, fields.maxConcurrent, fields.capNoMore, fields.capStop, fields.decisionForm, id,
       );
       this.storeKey(id, input.apiKey);
     });
@@ -555,7 +579,7 @@ export class Providers {
   }
 
   /** Add a model to a connection (seeding its rates from the bundled catalog) or edit its rates. */
-  saveModel(id: string, model: string, input: { enabled?: unknown; inputRate?: unknown; outputRate?: unknown; cachedInputRate?: unknown; cacheWriteRate?: unknown; maxOutputTokens?: unknown }) {
+  saveModel(id: string, model: string, input: { enabled?: unknown; inputRate?: unknown; outputRate?: unknown; cachedInputRate?: unknown; cacheWriteRate?: unknown; maxOutputTokens?: unknown; decision?: unknown }) {
     const row = this.row(id);
     if (!row) throw new InputError('Unknown connection.');
     const name = model.trim();
@@ -568,8 +592,8 @@ export class Providers {
       const reported = this.reported.get(id)?.get(name);
       const local = row.kind === 'local';
       this.db.run(
-        `INSERT INTO models (connection_id, model, enabled, input_rate, output_rate, cached_input_rate, cache_write_rate, max_output_tokens, effective_date, rate_source, catalog_version, capabilities, facts)
-         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO models (connection_id, model, enabled, input_rate, output_rate, cached_input_rate, cache_write_rate, max_output_tokens, effective_date, rate_source, catalog_version, capabilities, facts, decision)
+         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id, name,
         seeded?.entry.input ?? (local ? 0 : null),
         seeded?.entry.output ?? (local ? 0 : null),
@@ -581,7 +605,15 @@ export class Providers {
         seeded?.version ?? null,
         reported ? JSON.stringify(reported.capabilities) : null,
         reported ? JSON.stringify(reported.facts) : null,
+        // A guess from its name. The user can say otherwise.
+        looksLikeDecision(name) ? 1 : 0,
       );
+    }
+    if ('decision' in input) {
+      const decision = input.decision === true;
+      const user = decision ? null : this.db.get<{ name: string }>('SELECT name FROM agents WHERE lead_connection_id = ? AND lead_model = ? AND deleted_at IS NULL LIMIT 1', id, name);
+      if (user) throw new InputError(`${user.name} is led by this model, which only a decision model can do.`);
+      this.db.run('UPDATE models SET decision = ? WHERE connection_id = ? AND model = ?', decision ? 1 : 0, id, name);
     }
     const touchesRates = ['inputRate', 'outputRate', 'cachedInputRate', 'cacheWriteRate'].some((key) => key in input);
     if (touchesRates) {
@@ -609,7 +641,7 @@ export class Providers {
   }
 
   removeModel(id: string, model: string): void {
-    const inUse = this.db.get<{ name: string }>('SELECT name FROM agents WHERE connection_id = ? AND model = ? AND deleted_at IS NULL LIMIT 1', id, model);
+    const inUse = this.db.get<{ name: string }>('SELECT name FROM agents WHERE ((connection_id = ? AND model = ?) OR (lead_connection_id = ? AND lead_model = ?)) AND deleted_at IS NULL LIMIT 1', id, model, id, model);
     if (inUse) throw new InputError(`Agent "${inUse.name}" uses this model.`);
     this.db.run('DELETE FROM models WHERE connection_id = ? AND model = ?', id, model);
     const allowance = this.ledger.free.of(id, model);

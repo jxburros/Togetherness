@@ -2,6 +2,7 @@ import type { ToolSchema } from '@jxburros/ai-nugget';
 import { formatFileRef, type Notification, type PostView } from '../board.js';
 import { describeCapabilities, type Capabilities, type CapabilityView } from '../capabilities.js';
 import { describeFacts, type ToldFacts } from '../facts.js';
+import { profileLines, type ShownProfile } from '../agents.js';
 import type { FileNews } from './awareness.js';
 
 export interface PromptAgent {
@@ -13,6 +14,8 @@ export interface PromptAgent {
   facts: ToldFacts;
   /** Conversation length in characters past which old tool results are removed. 0: at every turn. */
   compactAt: number;
+  /** What the user has said about it, as it was when the run started. */
+  profile?: ShownProfile;
 }
 
 export interface PromptRun {
@@ -24,6 +27,13 @@ export interface PromptRun {
   outside?: Array<{ name: string; instructions: string; schemas: ToolSchema[] }>;
   capabilityView: CapabilityView;
   teammates: Array<{ name: string; capabilities: Capabilities; facts: ToldFacts }>;
+  /** Which parts of its own profile the agent is shown. Left out for none. */
+  ownProfile?: { description: boolean; skills: boolean };
+}
+
+/** What an agent is shown about itself, without saying who wrote it. Empty when the run shows none of it or there is none. */
+export function ownProfileLines(agent: PromptAgent, run: Pick<PromptRun, 'ownProfile'>): string[] {
+  return run.ownProfile && agent.profile ? profileLines(agent.profile, run.ownProfile) : [];
 }
 
 /**
@@ -65,6 +75,8 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
   ];
   for (const kit of run.outside ?? []) if (kit.instructions) lines.push('', `## What ${kit.name} says about itself`, kit.instructions);
   if (run.capabilityView !== 'hidden') lines.push(...capabilityLines(agent, run));
+  const about = ownProfileLines(agent, run);
+  if (about.length) lines.push('', '## About you', ...about);
   if (agent.secret) lines.push('', '## Your secret', `Your secret is: ${agent.secret}`);
   if (agent.instructions.trim()) {
     lines.push('', '## Your instructions', agent.instructions.trim());
@@ -89,10 +101,8 @@ function capabilityLines(agent: PromptAgent, run: PromptRun): string[] {
   // Without this the context limit would promise more than an agent gets.
   if (agent.facts.context) lines.push(`- Whatever your context limit, long tool results from your earlier turns are removed ${agent.compactAt > 0 ? `once your conversation passes about ${agent.compactAt.toLocaleString('en-US')} characters` : 'when a new turn starts'}. You can call the tool again.`);
   if (run.teammates.length && run.capabilityView === 'own') lines.push('- Each agent has been told only its own capabilities. Your teammates have not been told yours.');
-  if (run.teammates.length && run.capabilityView === 'all') {
-    for (const mate of run.teammates) lines.push(`- ${mate.name}'s model: ${about(mate)}`);
-    lines.push('- Every agent has been given this list.');
-  }
+  // What teammates can do is looked up, not handed out: it is in their profiles.
+  if (run.teammates.length && run.capabilityView === 'all') lines.push("- Every agent can look up its teammates' capabilities with teammate_profile, and they yours.");
   lines.push('- What an agent can do here also depends on the tools it has.');
   return lines;
 }
@@ -161,6 +171,8 @@ export interface ReviewRequest {
   alsoDeciding: string[];
   /** Every file the run changed, against what this agent has seen. */
   files: FileNews[];
+  /** What a decision model made of the handoff, part by part of the directive. Empty when reviewers are not shown that. */
+  opinion?: string[];
 }
 
 const STANDING: Record<FileNews['standing'], string> = {
@@ -208,6 +220,7 @@ function reviewSection(review: ReviewRequest): string[] {
   if (review.extras.length) lines.push('', ...review.extras.map((line) => `    ${line}`));
   if (review.blocked) lines.splice(2, 0, `You lead the team, so you see it first, because files are blocked: ${review.blocked.join('; ')}. ${review.alsoDeciding.length ? `So does ${review.alsoDeciding.join(', ')}, and nobody may object for it to go on. ` : ''}"approve_handoff" unblocks them, counts as your approval and sends the handoff to everyone else for review. "object_to_handoff" sends it back to work and keeps them blocked.`);
   if (review.outstanding.length) lines.push('', '    Outstanding work listed by the proposer:', ...review.outstanding.map((item) => `    - ${item}`));
+  if (review.opinion?.length) lines.push('', 'A decision model rated how well the handoff meets each part of the directive. It read the handoff and the files, gives no reasons and can be wrong:', ...review.opinion);
   if (review.files.length) lines.push('', 'Files changed in this run:', ...fileLines(review.files));
   return lines;
 }

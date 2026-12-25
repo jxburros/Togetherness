@@ -83,7 +83,9 @@ describe('an agent\'s history', () => {
     const [ada, bo] = [await h.addAgent('Ada', connection, 'Be plain.'), await h.addAgent('Bo', connection)];
     const first = await run([ada, bo], { reportCards: true });
     await h.waitFor(async () => (await h!.api('GET', `/runs/${first.run.id}`)).cards.filter((card: any) => card.status === 'answered').length === 2, 'cards');
-    await h.api('PATCH', `/agents/${ada}`, { name: 'Adele', connectionId: connection, model: 'fake-team', instructions: 'Be brief.' });
+    // It has been on a run, so what makes it who it is only changes with a deliberate step, which its timeline keeps.
+    await expect(h.api('PATCH', `/agents/${ada}`, { name: 'Adele', connectionId: connection, model: 'fake-team', instructions: 'Be brief.' })).rejects.toThrow(/Ada is locked: it has been on 1 run/);
+    await h.api('PATCH', `/agents/${ada}`, { name: 'Adele', connectionId: connection, model: 'fake-team', instructions: 'Be brief.', unlock: { kind: 'change', reason: 'Shorter answers.' } });
     const second = await run([ada]);
 
     const profile = await h.api('GET', `/agents/${ada}`);

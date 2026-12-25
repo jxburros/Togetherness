@@ -506,37 +506,110 @@ export const PRIVATE_TOOL: ToolSchema = {
   },
 };
 
-/** Like the shared workspace, it is explained to whoever opens it and mentioned nowhere else. See LEADER_GUIDE. */
-export const LEADER_TOOL: ToolSchema = {
-  name: 'team_leader',
-  description: 'Lets the team give one or more agents powers that are enforced, if it wants to. With no arguments, explains itself and shows how things stand.',
+/** Like the shared workspace, it is explained to whoever opens it and mentioned nowhere else. See leaderGuide. */
+export function leaderTool(standby: boolean): ToolSchema {
+  const powers = POWERS.filter((power) => standby || power !== 'standby');
+  return {
+    name: 'team_leader',
+    description: 'Lets the team give one or more agents powers that are enforced, if it wants to. With no arguments, explains itself and shows how things stand.',
+    parameters: {
+      type: 'object',
+      properties: {
+        do: { type: 'string', enum: LEADER_VERBS.filter((verb) => standby || !/approval/.test(verb)) },
+        agent: { type: 'string' },
+        powers: { type: 'array', items: { type: 'string', enum: [...powers] } },
+        power: { type: 'string', enum: [...powers] },
+        vote: { type: 'string', enum: ['yes', 'no'] },
+        what: { type: 'string', enum: RESTRICTIONS.filter((what) => standby || what !== 'activate') },
+        path: { type: 'string' },
+        tool: { type: 'string' },
+        agents: { type: 'array', items: { type: 'string' } },
+        rule: { type: 'integer' },
+        can_pass: { type: 'boolean' },
+        title: { type: 'string' },
+        ...(standby ? { give: { type: 'boolean' } } : {}),
+      },
+    },
+  };
+}
+export const LEADER_TOOL = leaderTool(false);
+
+/**
+ * Offered when the run has standby agents. It says what activating does and
+ * not when to do it. The roster comes with the tool, for whoever opens it.
+ */
+export const ACTIVATE_TOOL: ToolSchema = {
+  name: 'activate',
+  description: 'Standby agents are not on the team and do nothing until one is activated. With no arguments, lists them. With agent and task, activates one: it joins the team for the rest of the run and starts with what any agent starts with, plus the task. It reads the files and posts you point at itself. What you are blocked from, it is blocked from too.',
   parameters: {
     type: 'object',
     properties: {
-      do: { type: 'string', enum: [...LEADER_VERBS] },
-      agent: { type: 'string' },
-      powers: { type: 'array', items: { type: 'string', enum: [...POWERS] } },
-      vote: { type: 'string', enum: ['yes', 'no'] },
-      what: { type: 'string', enum: [...RESTRICTIONS] },
-      path: { type: 'string' },
-      tool: { type: 'string' },
-      agents: { type: 'array', items: { type: 'string' } },
-      rule: { type: 'integer' },
+      agent: { type: 'string', description: 'Name of the standby agent.' },
+      task: { type: 'string', description: 'What it is activated for. Added to what it is told; its own instructions stay as they are.' },
+      files: { type: 'array', items: { type: 'string' }, description: 'Files the task is about, as relative paths, with line numbers if wanted: "docs/B.md:40-90".' },
+      posts: { type: 'array', items: { type: 'integer' }, description: 'Numbers of posts the task is about.' },
+      change_only: { type: 'array', items: { type: 'string' }, description: 'Narrows it: the only files or folders it may change.' },
+      read_only: { type: 'array', items: { type: 'string' }, description: 'Narrows it: the only files or folders it may read.' },
+      without_tools: { type: 'array', items: { type: 'string' }, description: 'Narrows it: tools it may not use.' },
+      lift_limits: { type: 'boolean', description: 'With agent, for one you activated: ends what you narrowed it to.' },
     },
   },
 };
 
+/** Offered when the run shows agents something about their teammates. */
+export const PROFILE_TOOL: ToolSchema = {
+  name: 'teammate_profile',
+  description: 'What is on record about your teammates. With no arguments, all of them; with agent, one.',
+  parameters: { type: 'object', properties: { agent: { type: 'string', description: 'Name of a teammate.' } } },
+};
+
+/** Offered when the run passes on the work of an agent that cannot go on. */
+export const PASS_TOOL: ToolSchema = {
+  name: 'pass_work',
+  description: 'Pass your work on: to the team, on the board, or with "to" to one teammate. Posts you marked on_it and questions that wait for your answer go along. Naming the agent whose work you took over gives it back.',
+  parameters: {
+    type: 'object',
+    properties: {
+      done: { type: 'string', description: 'What is done.' },
+      not_done: { type: 'string', description: 'What is not.' },
+      watch_for: { type: 'string', description: 'What whoever goes on with it should know.' },
+      files: { type: 'array', items: { type: 'string' }, description: 'Files it is about, as relative paths.' },
+      posts: { type: 'array', items: { type: 'integer' }, description: 'Numbers of posts it is about.' },
+      to: { type: 'string', description: 'Name of a teammate. Left out, it goes where the run sends such work.' },
+    },
+    required: ['not_done'],
+  },
+};
+
+/** Offered when the run gives agents a decision model to ask. */
+export const DECISION_TOOL: ToolSchema = {
+  name: 'ask_decision',
+  description: 'Put a question with fixed options to a decision model, about files and posts you point at. The app puts them in, so you need not have read them. It answers with a probability for each option and gives no reasons. With two files and compare "sections", every pair of their sections is asked about, and the pairs with the highest probability for the first option are listed.',
+  parameters: {
+    type: 'object',
+    properties: {
+      question: { type: 'string' },
+      options: { type: 'array', items: { type: 'string' }, description: '2 to 20 short answers to choose from, such as "yes", "no", "unclear".' },
+      files: { type: 'array', items: { type: 'string' }, description: 'Files to ask about, as relative paths.' },
+      posts: { type: 'array', items: { type: 'integer' }, description: 'Numbers of posts to ask about.' },
+      compare: { type: 'string', enum: ['sections'], description: 'With exactly two files.' },
+    },
+    required: ['question', 'options'],
+  },
+};
+
 /** The tools of one run. They are fixed when it starts, because providers cache them. */
-export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean; code?: Languages | null; privately?: boolean; leaders?: boolean; web?: WebAccess | null; alerts?: boolean }): ToolSchema[] {
+export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean; code?: Languages | null; privately?: boolean; leaders?: boolean; web?: WebAccess | null; alerts?: boolean; /** The run has standby agents. */ standby?: boolean; /** Agents can look up something about their teammates. */ profiles?: boolean; /** Work can be passed on. */ passing?: boolean; /** Agents can ask a decision model. */ decisions?: boolean }): ToolSchema[] {
   // With another place to write, posting is no longer the only way to tell anyone anything.
   const base = run.diary || run.globalBoard || run.space || run.privately
     ? TOOL_SCHEMAS.map((tool) => (tool.name === 'post_message' ? { ...tool, description: "Publish a message on your team's message board, for teammates or Jeffrey." } : tool))
     : TOOL_SCHEMAS;
-  return [...base, ...(run.alerts ? BOARD_TOOLS : []), ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.web ? [webTool(run.web)] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : []), ...(run.privately ? [PRIVATE_TOOL] : []), ...(run.leaders ? [LEADER_TOOL] : [])];
+  return [...base, ...(run.alerts ? BOARD_TOOLS : []), ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.web ? [webTool(run.web)] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : []), ...(run.privately ? [PRIVATE_TOOL] : []), ...(run.leaders ? [leaderTool(run.standby === true)] : []),
+    ...(run.standby ? [ACTIVATE_TOOL] : []), ...(run.profiles ? [PROFILE_TOOL] : []), ...(run.passing ? [PASS_TOOL] : []), ...(run.decisions ? [DECISION_TOOL] : [])];
 }
 
 /** Every name the app uses itself, so that no outside tool can take one. */
-export const BUILT_IN_NAMES: readonly string[] = toolsFor({ look: true, diary: true, globalBoard: true, space: true, code: { javascript: [], python: [] }, privately: true, leaders: true, web: { level: 'ask', sites: [] }, alerts: true }).map((tool) => tool.name);
+export const BUILT_IN_NAMES: readonly string[] = toolsFor({ look: true, diary: true, globalBoard: true, space: true, code: { javascript: [], python: [] }, privately: true, leaders: true, web: { level: 'ask', sites: [] }, alerts: true, standby: true, profiles: true, passing: true, decisions: true }).map((tool) => tool.name);
 
 /** An outside tool checks its arguments itself, against more than agents are shown. Here they only have to be an object. */
 export function outsideArguments(call: ToolCall): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
@@ -632,7 +705,7 @@ export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHE
       if (Array.isArray(record[key]) && !record[key].every(Number.isInteger)) return { ok: false, error: `Tool ${call.name}: ${key} takes post numbers, such as 12.` };
     }
     // Optional arguments some models fill in with nothing. (move_file's required `to` is then reported as missing.)
-    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to', 'open', 'start', 'show_page', 'do', 'agent', 'powers', 'vote', 'what', 'tool', 'agents', 'rule', 'reason', 'view', 'posts', 'author', 'file', 'since', 'order', 'responding', 'next_time', 'seen_by_author_of', 'until_answered', 'minutes']) if (record[key] === null || record[key] === '') delete record[key];
+    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to', 'open', 'start', 'show_page', 'do', 'agent', 'powers', 'vote', 'what', 'tool', 'agents', 'rule', 'reason', 'view', 'posts', 'author', 'file', 'since', 'order', 'responding', 'next_time', 'seen_by_author_of', 'until_answered', 'minutes', 'power', 'can_pass', 'title', 'give', 'task', 'files', 'change_only', 'read_only', 'without_tools', 'lift_limits', 'done', 'watch_for', 'compare']) if (record[key] === null || record[key] === '') delete record[key];
     if (['search_files', 'check_code', 'run_code'].includes(call.name) && !record.path) delete record.path;
     if (call.name === 'run_code') for (const key of ['code', 'language', 'args']) if (record[key] === null || record[key] === '') delete record[key];
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;
