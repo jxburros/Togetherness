@@ -6,7 +6,7 @@ Ideas for later versions of Togetherness. Unless marked as built, nothing here i
 
 Leave most of the problem solving to the models. The app's job is to make it easier for them to communicate and work together.
 
-A test for any new feature: **does it help agents see something or tell each other something, or does it tell them how to work?** Favour the first kind. Fixed roles, a mandatory manager agent and set plan/build/test stages are the second kind; agents can invent those for themselves if they want them. (Since 0.16.0 a team can vote for a [leader](README.md#a-leader) whose rules the app enforces. Nothing asks it to.)
+A test for any new feature: **does it help agents see something or tell each other something, or does it tell them how to work?** Favour the first kind. Fixed roles, a mandatory manager agent and set plan/build/test stages are the second kind; agents can invent those for themselves if they want them. (Since 0.16.0 a team can vote for a [leader](README.md#leaders) whose rules the app enforces. Nothing asks it to.)
 
 [Consequences](#consequences-and-constraints) are a deliberate exception. They do push behaviour, so they are switches for particular tests and not part of the normal app.
 
@@ -239,6 +239,8 @@ Agents write code that becomes a new action for the whole team, such as "claim t
 | An abandoned list misleads people. | Show who last updated each object and when. |
 
 ## A shared library of tools
+
+**Started:** every tool a team makes in its shared workspace is saved by itself, without its contents, and listed for the user under [Records](README.md#tools-that-outlive-a-run). Next: letting agents browse them, and take one over or adapt it. Names of the old team's agents, which are saved along with each design, then have to be replaced.
 
 A marketplace of the tools teams have made. A later team could look through it and pick one, adapt one, or just be inspired. Each run would still start clean, but good inventions would survive it.
 

@@ -152,7 +152,8 @@ export interface ListedFile {
   revision: string | null;
 }
 
-export function listFiles(root: string, limits: WorkspaceLimits = { maxFileBytes: DEFAULT_MAX_FILE_BYTES, maxListEntries: DEFAULT_MAX_LIST_ENTRIES }): { files: ListedFile[]; truncated: boolean; skipped: string[] } {
+/** `revise` gives each file its revision. Left out, that is the hash of what is in it, unless it is too large. */
+export function listFiles(root: string, limits: WorkspaceLimits = { maxFileBytes: DEFAULT_MAX_FILE_BYTES, maxListEntries: DEFAULT_MAX_LIST_ENTRIES }, revise?: (stat: fs.Stats) => string): { files: ListedFile[]; truncated: boolean; skipped: string[] } {
   const files: ListedFile[] = [];
   const skipped: string[] = [];
   let truncated = false;
@@ -198,7 +199,8 @@ export function listFiles(root: string, limits: WorkspaceLimits = { maxFileBytes
           continue;
         }
         let revision: string | null = null;
-        if (stat.size <= limits.maxFileBytes) {
+        if (revise) revision = revise(stat);
+        else if (stat.size <= limits.maxFileBytes) {
           try { revision = revisionOf(fs.readFileSync(full)); } catch { revision = null; }
         }
         files.push({ path: rel, bytes: stat.size, revision });

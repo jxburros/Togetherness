@@ -5,6 +5,7 @@ import { RESPONSES_SOUND, sendingSound, soundAsFiles } from './responses-sound.j
 import { modelFacts, reportedFacts, toldFacts, type ModelFacts, type ToldFacts } from './facts.js';
 import { newId, type Db } from './db.js';
 import type { EventHub } from './events.js';
+import { FREE_PRESETS, validZone, type Allowance, type FreeState } from './free.js';
 import { seedRate } from './rates.js';
 import type { Ledger } from './usage.js';
 
@@ -32,22 +33,36 @@ const PRESET_LABELS: Array<[string, string]> = [
   ['mistral', 'Mistral'],
   ['deepseek', 'DeepSeek'],
   ['together', 'Together'],
+  ['cloudflare', 'Cloudflare Workers AI'],
+  ['cohere', 'Cohere'],
+  ['nvidia', 'NVIDIA'],
   ['ollama', 'Ollama (local)'],
   ['lmstudio', 'LM Studio (local)'],
   ['llamacpp', 'llama.cpp (local)'],
   ['vllm', 'vLLM (local)'],
 ];
 
+/** Providers the model library does not know by name. They speak OpenAI's format. */
+const HOSTED: Record<string, string> = { nvidia: 'https://integrate.api.nvidia.com/v1' };
+const libraryName = (provider: string) => (provider === 'custom' || HOSTED[provider] ? 'openai-compat' : provider);
+const baseUrlOf = (row: { provider: string; base_url: string | null }) => row.base_url ?? HOSTED[row.provider] ?? profileFor(libraryName(row.provider)).defaultBaseUrl ?? null;
+
+/** What a model's free usage looks like to the user. */
+export type FreeView = { kind: 'local' } | { kind: 'always' } | { kind: 'left' | 'out'; id: string; name: string; left: number | null; told: boolean; resetsAt: number | null; overflow: 'stop' | 'pay' };
+const allowanceView = ({ allowance, used, left, out, told, resetsAt }: FreeState) => ({ used, left, out, told, resetsAt, overflow: allowance.overflow });
+
 export function presets(): Preset[] {
   const known = PRESET_LABELS.map(([provider, label]) => {
-    const profile = profileFor(provider);
+    const profile = profileFor(libraryName(provider));
+    const defaultBaseUrl = HOSTED[provider] ?? profile.defaultBaseUrl ?? null;
+    const local = !HOSTED[provider] && profile.capabilities.local;
     return {
       provider,
       label,
-      local: profile.capabilities.local,
-      defaultBaseUrl: profile.defaultBaseUrl ?? null,
-      needsBaseUrl: !profile.defaultBaseUrl,
-      needsKey: !profile.capabilities.local,
+      local,
+      defaultBaseUrl,
+      needsBaseUrl: !defaultBaseUrl,
+      needsKey: !local,
     };
   });
   return [...known, { provider: 'custom', label: 'Other OpenAI-compatible endpoint', local: false, defaultBaseUrl: null, needsBaseUrl: true, needsKey: false }];
@@ -203,13 +218,12 @@ export class Providers {
   }
 
   view(row: ConnectionRow) {
-    const profile = profileFor(row.provider === 'custom' ? 'openai-compat' : row.provider, row.base_url ?? undefined);
     return {
       id: row.id,
       name: row.name,
       provider: row.provider,
       baseUrl: row.base_url,
-      effectiveBaseUrl: row.base_url ?? profile.defaultBaseUrl ?? null,
+      effectiveBaseUrl: baseUrlOf(row),
       kind: row.kind,
       toolMode: row.tool_mode,
       resolvedToolMode: this.toolModeOf(row),
@@ -221,6 +235,11 @@ export class Providers {
       lastTest: row.last_test_at ? { ok: !!row.last_test_ok, message: row.last_test_message, at: row.last_test_at } : null,
       cap: this.ledger.capState(row.id),
       usage: this.ledger.connectionUsage(row.id),
+      allowances: this.ledger.free.on(row.id).map((allowance) => ({
+        ...allowance,
+        // One count for all of them, or one for each.
+        counts: (allowance.shared ? [''] : allowance.models).map((model) => ({ model, ...allowanceView(this.ledger.free.state(allowance, model || (allowance.models[0] ?? ''))) })),
+      })),
       models: this.models(row.id).map((model) => ({
         model: model.model,
         enabled: !!model.enabled,
@@ -235,10 +254,94 @@ export class Providers {
         capabilities: detectedCapabilities(row.provider, model.model, model.capabilities),
         facts: modelFacts(row.provider, model.model, model.facts),
         speed: this.ledger.speed(row.id, model.model),
-        runnable: row.kind === 'local' || (model.input_rate !== null && model.output_rate !== null),
+        runnable: this.ledger.ratesFor(row.id, model.model) !== null,
+        free: this.freeView(row, model),
       })),
     };
   }
+
+  /** Null for a model that is only ever paid for. */
+  private freeView(row: ConnectionRow, model: ModelRow): FreeView | null {
+    const allowance = this.ledger.free.of(row.id, model.model);
+    if (allowance) {
+      const { left, out, told, resetsAt } = this.ledger.free.state(allowance, model.model);
+      return { kind: out ? 'out' : 'left', id: allowance.id, name: allowance.name, left, told, resetsAt, overflow: allowance.overflow };
+    }
+    if (row.kind === 'local') return { kind: 'local' };
+    return model.input_rate === 0 && model.output_rate === 0 ? { kind: 'always' } : null;
+  }
+
+  /** Add an allowance to a connection, or change one. A model can be on one at most. */
+  saveAllowance(connectionId: string, input: Partial<Record<keyof Allowance, unknown>>, id?: string): { id: string } {
+    if (!this.row(connectionId)) throw new InputError('Unknown connection.');
+    const others = this.ledger.free.on(connectionId).filter((allowance) => allowance.id !== id);
+    if (id && others.length === this.ledger.free.on(connectionId).length) throw new InputError('That free usage is no longer there.');
+    const name = String(input.name ?? '').replace(/\s+/g, ' ').trim();
+    if (!name || name.length > 60) throw new InputError('Give the free usage a name of up to 60 characters.');
+    const known = this.models(connectionId).map((model) => model.model);
+    const models = [...new Set(Array.isArray(input.models) ? input.models.map(String) : [])];
+    if (!models.length) throw new InputError('Choose the models it is for.');
+    const strange = models.find((model) => !known.includes(model));
+    if (strange) throw new InputError(`${strange} is not on this connection.`);
+    for (const other of others) {
+      const twice = models.find((model) => other.models.includes(model));
+      if (twice) throw new InputError(`${twice} already has the free usage "${other.name}".`);
+    }
+    const amount = (key: 'requests' | 'tokens' | 'value' | 'perMinute', label: string, whole: boolean) => {
+      const value = input[key];
+      if (value === null || value === undefined || value === '') return null;
+      const number = Number(value);
+      if (!Number.isFinite(number) || number <= 0 || (whole && !Number.isInteger(number))) throw new InputError(`${label} must be ${whole ? 'a whole number' : 'an amount'} above zero, or empty.`);
+      return number;
+    };
+    const period = input.period === 'month' || input.period === 'once' ? input.period : 'day';
+    const zone = String(input.zone || 'UTC');
+    if (!validZone(zone)) throw new InputError(`"${zone}" is not a time zone, such as UTC or America/Los_Angeles.`);
+    const reserve = Number(input.reserve ?? 0);
+    if (!Number.isFinite(reserve) || reserve < 0 || reserve > 0.9) throw new InputError('What is kept back goes from 0 to 90 percent.');
+    const value = amount('value', 'The worth', false);
+    if (value !== null) {
+      const unpriced = this.models(connectionId).find((model) => models.includes(model.model) && (model.input_rate === null || model.output_rate === null));
+      if (unpriced) throw new InputError(`An amount in money needs a price for every model, and ${unpriced.model} has none.`);
+    }
+    const saved = this.ledger.free.save({ ...(id ? { id } : {}), connectionId, name, models, shared: input.shared !== false, requests: amount('requests', 'Calls', true), tokens: amount('tokens', 'Tokens', true), value, perMinute: amount('perMinute', 'Calls a minute', true), period, zone, reserve, overflow: input.overflow === 'pay' ? 'pay' : 'stop' });
+    this.freeChanged(connectionId);
+    return { id: saved };
+  }
+
+  private allowance(id: string): Allowance {
+    const row = this.db.get<{ connection_id: string }>('SELECT connection_id FROM allowances WHERE id = ?', id);
+    const found = row && this.ledger.free.on(row.connection_id).find((allowance) => allowance.id === id);
+    if (!found) throw new InputError('That free usage is no longer there.');
+    return found;
+  }
+
+  changeAllowance(id: string, input: Partial<Record<keyof Allowance, unknown>>): void {
+    const now = this.allowance(id);
+    this.saveAllowance(now.connectionId, { ...now, ...input }, id);
+  }
+
+  /** Say that it is used up although the app counted less, for example because the account is used elsewhere too; or take that back. */
+  markAllowance(id: string, model: unknown, out: boolean): void {
+    const allowance = this.allowance(id);
+    this.ledger.free.mark(allowance, String(model ?? ''), out);
+    this.freeChanged(allowance.connectionId);
+  }
+
+  removeAllowance(id: string): void {
+    const allowance = this.allowance(id);
+    this.ledger.free.remove(id);
+    this.freeChanged(allowance.connectionId);
+  }
+
+  private freeChanged(connectionId: string): void {
+    // Agents that waited for free usage may go on, or have to stop.
+    this.ledger.notify(connectionId);
+    this.hub.emit('providers');
+  }
+
+  /** The starting points that fit a connection. */
+  freePresets() { return FREE_PRESETS; }
 
   private validate(input: ConnectionInput, existing?: ConnectionRow) {
     const name = String(input.name ?? existing?.name ?? '').trim();
@@ -324,13 +427,14 @@ export class Providers {
 
   toolModeOf(row: ConnectionRow): 'native' | 'promptJson' {
     if (row.tool_mode !== 'auto') return row.tool_mode;
-    const profile = profileFor(row.provider === 'custom' ? 'openai-compat' : row.provider, row.base_url ?? undefined);
+    if (HOSTED[row.provider]) return 'native';
+    const profile = profileFor(libraryName(row.provider), row.base_url ?? undefined);
     return profile.capabilities.nativeTools ? 'native' : 'promptJson';
   }
 
   /** Whether this connection speaks the Responses API, where reasoning happens out of sight. */
   responsesApi(row: ConnectionRow): boolean {
-    return usesResponsesApi(row.base_url ?? profileFor(row.provider === 'custom' ? 'openai-compat' : row.provider).defaultBaseUrl);
+    return usesResponsesApi(baseUrlOf(row));
   }
 
   /** Whether this connection's API has no way to send such a file, whatever the model takes. */
@@ -373,8 +477,8 @@ export class Providers {
       // Without a transport it is only asked for its models or tested, which sends no sound.
       ...(transport ? { fetch: this.responsesApi(row) ? sendingSound(transport) : transport } : {}),
       id: row.id,
-      provider: row.provider === 'custom' ? 'openai-compat' : row.provider,
-      baseUrl: row.base_url ?? undefined,
+      provider: libraryName(row.provider),
+      baseUrl: row.base_url ?? HOSTED[row.provider],
       ...(this.responsesApi(row) ? { protocol: 'responses' as const } : {}),
       keyRef: this.hasKey(row.id) ? { kind: 'stored', ref: row.id } : { kind: 'none' },
       // A reply at the default output limit can take well over ten minutes.
@@ -508,6 +612,9 @@ export class Providers {
     const inUse = this.db.get<{ name: string }>('SELECT name FROM agents WHERE connection_id = ? AND model = ? AND deleted_at IS NULL LIMIT 1', id, model);
     if (inUse) throw new InputError(`Agent "${inUse.name}" uses this model.`);
     this.db.run('DELETE FROM models WHERE connection_id = ? AND model = ?', id, model);
+    const allowance = this.ledger.free.of(id, model);
+    if (allowance?.models.length === 1) this.ledger.free.remove(allowance.id);
+    else if (allowance) this.ledger.free.save({ ...allowance, models: allowance.models.filter((other) => other !== model) });
     this.hub.emit('providers');
   }
 }

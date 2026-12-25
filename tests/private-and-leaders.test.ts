@@ -101,13 +101,13 @@ describe('choosing a leader', () => {
     const { lead, gone } = team('Ada', 'Bo', 'Cy', 'Di');
     expect(lead.call('Ada', { do: 'propose_leader', agent: 'Bo', powers: all })).toMatchObject({ vote: 'open' });
     expect(lead.call('Bo', { do: 'vote', vote: 'yes' })).toMatchObject({ vote: 'open' });
-    expect(lead.leader).toBeNull();
+    expect(lead.leaders).toEqual([]);
     expect(lead.call('Cy', { do: 'vote', vote: 'yes' })).toMatchObject({ vote: 'passed' });
-    expect(lead.leader).toBe('Bo');
+    expect(lead.leaders).toEqual(['Bo']);
     expect(lead.call('Ada', { do: 'propose_removal' })).toMatchObject({ vote: 'open' });
     expect(lead.call('Bo', { do: 'vote', vote: 'no' })).toMatchObject({ ok: false });
     expect(lead.call('Di', { do: 'vote', vote: 'yes' })).toMatchObject({ vote: 'passed' });
-    expect(lead.leader).toBeNull();
+    expect(lead.leaders).toEqual([]);
     expect(gone).toEqual(['Bo']);
   });
 
@@ -119,7 +119,7 @@ describe('choosing a leader', () => {
     lead.call('Ada', { do: 'propose_leader', agent: 'Ada', powers: ['files'] });
     present.splice(1, 2);
     lead.someoneLeft();
-    expect(lead.leader).toBe('Ada');
+    expect(lead.leaders).toEqual(['Ada']);
   });
 
   it('gives only the powers that were voted for, and never over talking', () => {
@@ -146,8 +146,60 @@ describe('choosing a leader', () => {
     lead.moved('plan.md', 'old/plan.md');
     expect(lead.refusal('Bo', 'change', 'old/plan.md')).toMatch(/changing old\/plan.md/);
     const again = new Leadership(db, new EventHub(), 'run', ['Ada', 'Bo'], { present: () => ['Ada', 'Bo'], announce: () => undefined, leaderGone: () => undefined, tools: [] });
-    expect(again.leader).toBe('Ada');
+    expect(again.leaders).toEqual(['Ada']);
     expect(again.canRead('Bo', 'src/a.js')).toBe(false);
+  });
+
+  const elect = (lead: Leadership, voters: string[], args: Record<string, unknown>) => {
+    const [first, ...others] = voters;
+    let result = lead.call(first!, { do: 'propose_leader', ...args });
+    for (const name of others) if (result.vote === 'open') result = lead.call(name, { do: 'vote', vote: 'yes' });
+    expect(result).toMatchObject({ ok: true, vote: 'passed' });
+  };
+
+  it('can have several leaders, elected together or one after another, each with its own powers', () => {
+    const { lead, said, gone } = team('Ada', 'Bo', 'Cy', 'Di');
+    const everyone = ['Ada', 'Bo', 'Cy', 'Di'];
+    elect(lead, everyone, { agents: ['Ada', 'Bo'], powers: ['files'] });
+    elect(lead, everyone, { agent: 'Cy', powers: ['tools'] });
+    expect(lead.leaders).toEqual(['Ada', 'Bo', 'Cy']);
+    expect(said.at(-1)).toMatch(/Cy now leads the team \(3 for, 0 against\), with these powers: tools\. Ada and Bo go on leading too\./);
+    expect(gone).not.toContain('Ada');
+    // A power held by two is shared; another leader's power is not theirs.
+    expect(lead.call('Ada', { do: 'restrict', what: 'change', path: 'a.md', agents: ['Bo'] }).error).toMatch(/Bo also has the power "files"/);
+    expect(lead.call('Ada', { do: 'restrict', what: 'change', path: 'a.md' })).toMatchObject({ ok: true });
+    expect(['Ada', 'Bo', 'Cy', 'Di'].map((name) => lead.refusal(name, 'change', 'a.md') !== null)).toEqual([false, false, true, true]);
+    lead.call('Cy', { do: 'restrict', what: 'tool', tool: 'write_file' });
+    expect(lead.refusal('Ada', 'tool', 'write_file')).toMatch(/Cy leads the team and has restricted write_file/);
+    const [files, tools] = lead.lines().filter((line) => line.startsWith('Rule')).map((line) => Number(/\d+/.exec(line)![0]));
+    expect(lead.call('Cy', { do: 'lift', rule: files }).error).toMatch(/power "files", which the team did not give you/);
+    // What one leader made ends with it, and nothing else does.
+    expect(lead.call('Di', { do: 'propose_removal' }).error).toMatch(/Say which leader/);
+    lead.call('Cy', { do: 'step_down' });
+    expect(said.at(-1)).toMatch(/The restrictions Cy made have ended\. Leading now: Ada and Bo\./);
+    expect(lead.call('Bo', { do: 'lift', rule: tools }).ok).toBe(false);
+    expect(lead.call('Bo', { do: 'lift', rule: files })).toMatchObject({ ok: true });
+    expect(lead.removeByUser('Ada')).toBe(true);
+    expect(lead.leaders).toEqual(['Bo']);
+  });
+
+  it('exempts whoever is given a power from the rules under it, for as long as it has it', () => {
+    const { lead } = team('Ada', 'Bo', 'Cy');
+    elect(lead, ['Ada', 'Bo', 'Cy'], { agent: 'Ada', powers: ['files'] });
+    lead.call('Ada', { do: 'restrict', what: 'change', path: '.' });
+    elect(lead, ['Ada', 'Bo', 'Cy'], { agent: 'Bo', powers: ['files'] });
+    expect(lead.refusal('Bo', 'change', 'a.md')).toBeNull();
+    lead.call('Bo', { do: 'step_down' });
+    expect(lead.refusal('Bo', 'change', 'a.md')).toMatch(/Ada leads/);
+  });
+
+  it('reads what a run from before there could be several left', () => {
+    const { db } = team('Ada', 'Bo');
+    db.run('INSERT INTO leadership (run_id, state) VALUES (?, ?)', 'old', JSON.stringify({ leader: 'Ada', powers: ['files'], rules: [{ id: 2, what: 'change', target: 'a.md', agents: ['Bo'] }], vote: { id: 3, about: 'remove', agent: 'Ada', powers: [], by: 'Bo', yes: ['Bo'], no: [] }, next: 4 }));
+    const lead = new Leadership(db, new EventHub(), 'old', ['Ada', 'Bo'], { present: () => ['Ada', 'Bo'], announce: () => undefined, leaderGone: () => undefined, tools: [] });
+    expect(lead.leaders).toEqual(['Ada']);
+    expect(lead.refusal('Bo', 'change', 'a.md')).toMatch(/Ada leads/);
+    expect(lead.lines().join()).toMatch(/should Ada stop leading/);
   });
 });
 
@@ -186,8 +238,22 @@ describe('a leader in a run', () => {
     expect(cy.some((result) => /restricted delete_file/.test(result.error ?? ''))).toBe(true);
     expect(cy.some((result) => /fox/.test(result.content ?? ''))).toBe(true);
     expect(sentTo('Cy').filter((request) => /HANDOFF REVIEW/.test(textOf(request))).length).toBeGreaterThan(0);
-    expect(state.leadership).toMatchObject({ leader: 'Ada', rules: [{ text: 'Cy cannot use delete_file' }] });
+    expect(state.leadership).toMatchObject({ leaders: [{ name: 'Ada' }], rules: [{ text: 'Cy cannot use delete_file' }] });
   });
+
+  it('waits for every leader who decides about blocked files, and then goes to the rest', async () => {
+    const id = await run(['Ada', 'Bo', 'Cy', 'Di'], {
+      Ada: [does(call('team_leader', { do: 'propose_leader', agents: ['Ada', 'Bo'], powers }), finish('wait')), waitFor(/now lead the team/, block)],
+      Bo: [yes], Di: [yes],
+      Cy: [yes, waitFor(/Go\./, propose)],
+    }, { leaders: true });
+    const state = await runEnded(h!, id);
+    const board = state.posts.map((post: any) => post.body).join('\n');
+    expect(board).toMatch(/Ada and Bo, who lead the team, decide first/);
+    expect(board).toMatch(/(Ada and Bo|Bo and Ada) approved the handoff and unblocked the files\./);
+    expect(state.run.outcome).toBe('handoff');
+    expect(state.handoffs[0].reviews.map((review: any) => review.name).at(-1)).toBe('Di');
+  }, 60_000);
 
   it('has to unblock the files before it proposes a handoff itself', async () => {
     const id = await run(['Ada', 'Bo'], {
@@ -210,7 +276,7 @@ describe('a leader in a run', () => {
     const state = await runEnded(h!, id);
     expect(state.run.outcome).toBe('handoff');
     expect(state.handoffs[0].reviews.map((review: any) => review.name).sort()).toEqual(['Ada', 'Cy']);
-    expect(state.leadership).toMatchObject({ leader: null, rules: [] });
+    expect(state.leadership).toMatchObject({ leaders: [], rules: [] });
     expect(state.posts.map((post: any) => post.body).join()).toMatch(/Jeffrey decided that Ada no longer leads/);
     await expect(h!.api('POST', `/runs/${id}/leader/remove`)).rejects.toThrow(/not active/);
   });

@@ -482,6 +482,8 @@ export const SPACE_TOOL: ToolSchema = {
             steps: { type: 'array', items: { type: 'object', properties: { do: words('actionVerbs'), object: { type: 'string' }, entry: { type: 'string' }, values: PAIRS, if: CONDITIONS, field: { type: 'string' }, amount: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' } }, required: ['do'] } },
             wake: { type: 'array', items: { type: 'string' } },
             when: { type: 'string', enum: ['any', 'all'] },
+            file: { type: 'string' },
+            on: { type: 'string', enum: [...SPACE_WORDS.fileEvents] },
             after_turns: { type: 'integer' },
             sort_by: { type: 'string' },
             descending: { type: 'boolean' },
@@ -507,7 +509,7 @@ export const PRIVATE_TOOL: ToolSchema = {
 /** Like the shared workspace, it is explained to whoever opens it and mentioned nowhere else. See LEADER_GUIDE. */
 export const LEADER_TOOL: ToolSchema = {
   name: 'team_leader',
-  description: 'Lets the team give one agent powers that are enforced, if it wants to. With no arguments, explains itself and shows how things stand.',
+  description: 'Lets the team give one or more agents powers that are enforced, if it wants to. With no arguments, explains itself and shows how things stand.',
   parameters: {
     type: 'object',
     properties: {

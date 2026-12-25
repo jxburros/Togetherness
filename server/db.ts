@@ -58,6 +58,25 @@ CREATE TABLE IF NOT EXISTS models (
   PRIMARY KEY (connection_id, model)
 );
 
+-- What a provider gives away for free; see free.ts.
+CREATE TABLE IF NOT EXISTS allowances (
+  id TEXT PRIMARY KEY,
+  connection_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  models TEXT NOT NULL,
+  shared INTEGER NOT NULL,
+  requests REAL,
+  tokens REAL,
+  value REAL,
+  per_minute INTEGER,
+  period TEXT NOT NULL,
+  zone TEXT NOT NULL,
+  reserve REAL NOT NULL,
+  overflow TEXT NOT NULL,
+  -- Until when it counts as used up because the provider or the user said so, by model, or under '' for all of them.
+  spent TEXT NOT NULL DEFAULT '{}'
+);
+
 CREATE TABLE IF NOT EXISTS cycles (
   id TEXT PRIMARY KEY,
   connection_id TEXT NOT NULL,
@@ -316,6 +335,38 @@ CREATE TABLE IF NOT EXISTS space_events (
   text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS space_events_run ON space_events (run_id, id);
+
+-- What teams made in their shared workspaces, without what was in it. The run's id is not called run_id, because
+-- deleting a run clears every table that has one, and these and badges outlive it.
+CREATE TABLE IF NOT EXISTS space_tools (
+  id TEXT PRIMARY KEY,
+  from_run TEXT NOT NULL,
+  name TEXT NOT NULL,
+  made_by TEXT NOT NULL,
+  made_at INTEGER NOT NULL,
+  saved_at INTEGER NOT NULL,
+  design TEXT NOT NULL,
+  -- Names of the agents on that run.
+  team TEXT NOT NULL,
+  -- The most entries it held, and how often its parts were used.
+  entries INTEGER NOT NULL,
+  uses INTEGER NOT NULL,
+  -- 1 when the team took it away again.
+  dropped INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (from_run, name, made_at)
+);
+
+-- Badges the user gave agents for what they did on a run. Never given to agents. One can be given several times.
+CREATE TABLE IF NOT EXISTS agent_badges (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id TEXT NOT NULL,
+  from_run TEXT NOT NULL,
+  badge TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_badges_agent ON agent_badges (agent_id, id);
+CREATE INDEX IF NOT EXISTS agent_badges_run ON agent_badges (from_run, id);
 
 CREATE TABLE IF NOT EXISTS global_boards (
   id TEXT PRIMARY KEY,
@@ -657,6 +708,17 @@ export class Db {
     // Archived runs are out of the list. Of a deleted run only this row is left, without its words: numbers are not used
     // twice, and what it cost still counts.
     for (const column of ['archived_at', 'deleted_at']) if (!has('runs', column)) this.raw.exec(`ALTER TABLE runs ADD COLUMN ${column} INTEGER`);
+    // The allowance a request was made on, and 1 if that covered it.
+    if (!has('requests', 'free')) this.raw.exec('ALTER TABLE requests ADD COLUMN free TEXT');
+    if (!has('requests', 'free_share')) this.raw.exec('ALTER TABLE requests ADD COLUMN free_share REAL NOT NULL DEFAULT 0');
+    this.raw.exec('CREATE INDEX IF NOT EXISTS requests_free ON requests (free, started_at)');
+    // What a run may spend, and the model that agents go on with when their free usage is gone. Null as each allowance says, and for none.
+    for (const column of ['spending', 'fallback']) if (!has('runs', column)) this.raw.exec(`ALTER TABLE runs ADD COLUMN ${column} TEXT`);
+    // The model an agent went on with, once it did.
+    if (!has('run_agents', 'moved_to')) this.raw.exec('ALTER TABLE run_agents ADD COLUMN moved_to TEXT');
+    // Agents the user put first, or out of the way.
+    if (!has('agents', 'starred')) this.raw.exec('ALTER TABLE agents ADD COLUMN starred INTEGER NOT NULL DEFAULT 0');
+    if (!has('agents', 'archived_at')) this.raw.exec('ALTER TABLE agents ADD COLUMN archived_at INTEGER');
     this.raw.exec('DROP TABLE IF EXISTS usage_refreshes');
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {

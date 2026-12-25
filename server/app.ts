@@ -7,6 +7,7 @@ import { WebReader, type Ask } from './web.js';
 import { Access, isLoopback, type Network } from './access.js';
 import { CodeRunner } from './code.js';
 import { cleanCapabilities, storedCapabilities } from './capabilities.js';
+import { awards, badgeCounts, BADGES, changeBadgeNote, giveBadge, takeBadge } from './badges.js';
 import { Db, newId } from './db.js';
 import { deleteDiaryEntry, hideDiaryEntry } from './diary.js';
 import { EventHub } from './events.js';
@@ -21,6 +22,7 @@ import { OutsideTools } from './outside-tools.js';
 import { InputError, presets, Providers } from './providers.js';
 import { openPages } from './player.js';
 import { openCommand, openFolder } from './open-folder.js';
+import { applyArrival, drain, isMove, movePlan, receiveMove, sendMove, suggestedFolder } from './move.js';
 import { applyCatalogRates, priceCandidates } from './rates.js';
 import { agentExportParts, buildAgentExport } from './agent-export.js';
 import { buildExport, runExportParts } from './export.js';
@@ -28,6 +30,7 @@ import type { Download } from './export-parts.js';
 import { addNote, changeNote, deleteNote, notesOn } from './notes.js';
 import type { Fetch } from './registries.js';
 import { Setups } from './setups.js';
+import { forgetTool, keepEarlierDesigns, savedTools } from './space-tools.js';
 import { deleteTag, renameTag, setTags, tagMany, tagsByAgent } from './tags.js';
 import { RunManager } from './runner/manager.js';
 import { Updater, type UpdateOptions } from './updates.js';
@@ -111,7 +114,7 @@ function localOnly(devOrigins: string[]) {
           return;
         }
       }
-      if (!req.is('application/json')) {
+      if (!req.is('application/json') && !isMove(req)) {
         res.status(415).json({ error: 'Send JSON.' });
         return;
       }
@@ -140,7 +143,9 @@ const param = (req: Request, name: string): string => String(req.params[name] ??
 
 export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   const dataDir = ensureDataDir(options.dataDir ?? resolveDataDir());
+  applyArrival(dataDir);
   const db = new Db(path.join(dataDir, 'togetherness.sqlite'));
+  keepEarlierDesigns(db);
   const hub = new EventHub();
   const ledger = new Ledger(db, hub);
   const providers = new Providers(db, ledger, hub);
@@ -221,6 +226,59 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.post('/updates/check', wrap(() => updater.check()));
   api.post('/updates/install', wrap(() => updater.install()));
 
+  // ---- moving to another computer ----
+  const idle = (doing: string) => {
+    if (runs.busy()) throw new InputError(`A run is in progress. Stop it or wait until it has ended, and then ${doing}.`);
+    if (updater.installing) throw new InputError('The app is updating and will restart in a moment. Try again after that.');
+    if (moving) throw new InputError('Something is being moved already. Wait until that is done.');
+  };
+  let moving = false;
+  /** Everything came in, and is put in place at the next start. */
+  let arrived = false;
+  const oneMove = async <T>(work: () => Promise<T>): Promise<T> => {
+    moving = true;
+    try { return await work(); } finally { moving = false; }
+  };
+  const holds = () => ({ runs: db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runs WHERE deleted_at IS NULL')!.n, agents: db.get<{ n: number }>('SELECT COUNT(*) AS n FROM agents WHERE deleted_at IS NULL')!.n });
+  // Only at the computer itself: keys are never sent to another device.
+  api.get('/move', wrap((req) => ({ ...movePlan(db, dataDir), canSendKeys: isHere(req) })));
+  api.get('/move/here', wrap((_req, res) => ({ ...holds(), into: suggestedFolder(), restarts: !!options.updates?.installDir, allowed: !access || res.locals.place === 'home', arrived })));
+  api.get('/move/file', wrap(async (req, res) => {
+    idle('gather everything');
+    const keys = req.query.keys === '1';
+    if (keys && !isHere(req)) throw new InputError('API keys can only be included in a browser on the computer the app runs on, not on this device.');
+    const without = String(req.query.without ?? '').split(',').filter(Boolean);
+    try {
+      await oneMove(() => sendMove(db, dataDir, updater.current, { keys, libraries: req.query.libraries === '1', without }, res, () => {
+        res.set({ 'Content-Type': 'application/gzip', 'Content-Disposition': `attachment; filename="togetherness-move-${new Date().toISOString().slice(0, 10)}.tar.gz"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      }));
+    } catch (error) {
+      if (!res.headersSent) throw error;
+      // The download breaks off, which is how the browser learns of it.
+      console.error('[move] not finished:', error instanceof Error ? error.message : error);
+      res.destroy();
+    }
+  }));
+  api.post('/move', wrap(async (req, res) => {
+    try {
+      if (!isMove(req)) throw new InputError('Send the file that was made on the other computer.');
+      if (access && res.locals.place !== 'home') throw new InputError('This can only be done from a device at home.');
+      idle('bring everything in');
+      const here = holds();
+      if ((here.runs || here.agents) && req.query.replace !== '1') throw new InputError('There are runs or agents here already. Say that they may be replaced.');
+      const arrival = await oneMove(() => receiveMove(db, dataDir, updater.current, req, { into: req.query.into }));
+      const again = options.updates?.installDir ? options.updates.restart : options.quit;
+      // Whatever is done from now on would be lost with the old data. Answer first.
+      moving = true;
+      arrived = true;
+      if (again) setTimeout(again, 200);
+      return arrival;
+    } catch (error) {
+      await drain(req);
+      throw error;
+    }
+  }));
+
   // ---- libraries for agents' code ----
   api.get('/libraries', wrap(() => libraries.status()));
   api.post('/libraries', wrap((req) => libraries.add(req.body ?? {})));
@@ -245,6 +303,11 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     runs.retryConnection(view.id);
     return view;
   }));
+  api.get('/free-presets', wrap(() => providers.freePresets()));
+  api.post('/connections/:id/allowances', wrap((req) => providers.saveAllowance(param(req, 'id'), req.body ?? {})));
+  api.patch('/allowances/:id', wrap((req) => providers.changeAllowance(param(req, 'id'), req.body ?? {})));
+  api.post('/allowances/:id/mark', wrap((req) => providers.markAllowance(param(req, 'id'), req.body?.model, req.body?.out === true)));
+  api.delete('/allowances/:id', wrap((req) => providers.removeAllowance(param(req, 'id'))));
   api.delete('/connections/:id', wrap((req) => providers.remove(param(req, 'id'))));
   api.post('/connections/:id/test', wrap(async (req) => {
     const result = await providers.test(param(req, 'id'));
@@ -287,8 +350,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   };
 
   // ---- agents ----
-  const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null }) =>
-    ({ id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions, look: row.look, picture: row.picture, capabilitiesByHand: storedCapabilities(row.capabilities) });
+  const agentView = (row: { id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null; created_at: number; starred: number; archived_at: number | null }) =>
+    ({ createdAt: row.created_at, starred: row.starred === 1, archived: row.archived_at !== null, id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions, look: row.look, picture: row.picture, capabilitiesByHand: storedCapabilities(row.capabilities) });
   const agentInput = (body: Record<string, unknown>) => {
     const name = String(body.name ?? '').trim();
     if (!name) throw new InputError('Give the agent a name.');
@@ -305,15 +368,16 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.get('/agents', wrap(() => {
     const totals = agentTotals(db);
     const tags = tagsByAgent(db);
+    const badges = badgeCounts(db);
     return db.all<Parameters<typeof agentView>[0]>('SELECT * FROM agents WHERE deleted_at IS NULL ORDER BY created_at')
-      .map((row) => ({ ...agentView(row), tags: tags.get(row.id) ?? [], ...(totals.get(row.id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0 }) }));
+      .map((row) => ({ ...agentView(row), tags: tags.get(row.id) ?? [], badges: badges.get(row.id) ?? [], ...(totals.get(row.id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0 }) }));
   }));
   api.get('/agents/deleted', wrap(() => deletedAgents(db)));
   api.get('/agents/:id', wrap((req) => {
     const id = param(req, 'id');
     const row = db.get<Parameters<typeof agentView>[0] & { deleted_at: number | null }>('SELECT * FROM agents WHERE id = ?', id);
     if (!row) throw new InputError('Unknown agent.');
-    return { ...agentView(row), tags: tagsByAgent(db).get(id) ?? [], connectionName: providers.row(row.connection_id)?.name ?? null, deletedAt: row.deleted_at, notes: notesOn(db, id), history: runs.agentRuns(id) };
+    return { ...agentView(row), tags: tagsByAgent(db).get(id) ?? [], connectionName: providers.row(row.connection_id)?.name ?? null, deletedAt: row.deleted_at, notes: notesOn(db, id), badges: badgeCounts(db).get(id) ?? [], awards: awards(db, { agent: id }), history: runs.agentRuns(id) };
   }));
   api.get('/agents/:id/export', wrap((req, res) => send(res, buildAgentExport(db, runs, param(req, 'id'), req.query))));
   api.get('/agents/:id/export/parts', wrap((req) => agentExportParts(db, runs, param(req, 'id'), req.query.run)));
@@ -351,9 +415,28 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     });
     hub.emit('agents');
   }));
+  const deleteAgent = (id: string) => {
+    db.run('UPDATE agents SET deleted_at = ? WHERE id = ?', Date.now(), id);
+    db.run('DELETE FROM agent_tags WHERE agent_id = ?', id);
+  };
   api.delete('/agents/:id', wrap((req) => {
-    db.run('UPDATE agents SET deleted_at = ? WHERE id = ?', Date.now(), param(req, 'id'));
-    db.run('DELETE FROM agent_tags WHERE agent_id = ?', param(req, 'id'));
+    deleteAgent(param(req, 'id'));
+    prunePictures(db);
+    hub.emit('agents');
+  }));
+  // Several at once, from the list.
+  api.post('/agents/several', wrap((req) => {
+    const ids = Array.isArray(req.body?.agentIds) ? [...new Set((req.body.agentIds as unknown[]).map(String))] : [];
+    if (!ids.length) throw new InputError('Choose at least one agent.');
+    const act = ({
+      star: (id) => db.run('UPDATE agents SET starred = 1 WHERE id = ?', id),
+      unstar: (id) => db.run('UPDATE agents SET starred = 0 WHERE id = ?', id),
+      archive: (id) => db.run('UPDATE agents SET archived_at = COALESCE(archived_at, ?) WHERE id = ?', Date.now(), id),
+      unarchive: (id) => db.run('UPDATE agents SET archived_at = NULL WHERE id = ?', id),
+      delete: deleteAgent,
+    } as Record<string, (id: string) => unknown>)[String(req.body?.do)];
+    if (!act) throw new InputError('Choose what to do with them.');
+    db.tx(() => { for (const id of ids) act(id); });
     prunePictures(db);
     hub.emit('agents');
   }));
@@ -450,6 +533,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.post('/runs/:id/archive', wrap((req) => runs.archive(param(req, 'id'), req.body?.archived !== false)));
   api.delete('/runs/:id', wrap((req) => runs.remove(param(req, 'id'))));
   api.post('/runs', wrap((req) => {
+    if (moving) throw new InputError('Everything is being moved. Start the run after that.');
     if (updater.installing) throw new InputError('The app is updating and will restart in a moment. Start the run after that.');
     return { id: runs.create(req.body ?? {}) };
   }));
@@ -499,13 +583,14 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     res.on('close', () => left.abort());
     return runs.startProgram(param(req, 'id'), Number(param(req, 'handoff')), Number(param(req, 'which')), left.signal);
   }));
-  api.post('/runs/:id/leader/remove', wrap((req) => runs.controller(param(req, 'id')).removeLeader()));
+  api.post('/runs/:id/leader/remove', wrap((req) => runs.controller(param(req, 'id')).removeLeader(req.body?.agent === undefined ? undefined : String(req.body.agent))));
   api.get('/runs/:id/made/:made', wrap((req, res) => play(req, res, runs.madeFile(param(req, 'id'), Number(param(req, 'made'))))));
   api.get('/runs/:id/export', wrap((req, res) => {
     send(res, buildExport(db, runs, param(req, 'id'), req.query.parts));
   }));
   api.get('/runs/:id/export/parts', wrap((req) => runExportParts(db, runs, param(req, 'id'))));
   api.post('/runs/:id/reassemble', wrap((req) => {
+    if (moving) throw new InputError('Everything is being moved. Bring the team back after that.');
     if (updater.installing) throw new InputError('The app is updating and will restart in a moment. Bring the team back after that.');
     runs.reassemble(param(req, 'id'), req.body ?? {});
   }));
@@ -523,6 +608,15 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.post('/runs/:id/designate', wrap((req) => runs.designate(param(req, 'id'), req.body ?? {})));
   api.get('/runs/:id/clear', wrap((req) => runs.clearPlan(param(req, 'id'))));
   api.post('/runs/:id/clear', wrap((req) => runs.clear(param(req, 'id'), req.body?.token)));
+
+  // ---- the user's record: badges, and tools teams made ----
+  api.get('/badges', wrap(() => BADGES));
+  api.get('/awards', wrap((req) => awards(db, typeof req.query.run === 'string' ? { run: req.query.run } : {})));
+  api.post('/runs/:id/badges', wrap((req) => giveBadge(db, hub, param(req, 'id'), req.body ?? {})));
+  api.patch('/awards/:id', wrap((req) => changeBadgeNote(db, hub, Number(param(req, 'id')), req.body?.note)));
+  api.delete('/awards/:id', wrap((req) => takeBadge(db, hub, Number(param(req, 'id')))));
+  api.get('/space-tools', wrap(() => savedTools(db)));
+  api.delete('/space-tools/:id', wrap((req) => forgetTool(db, hub, param(req, 'id'))));
 
   // ---- diaries and global boards ----
   // Hiding can be undone. Deleting removes the text here, but not from the transcripts of runs that wrote or read it.
@@ -555,6 +649,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   });
 
   const server = http.createServer(app);
+  // Everything from another computer can take longer than the usual five minutes to arrive.
+  server.requestTimeout = 6 * 3_600_000;
   const listen = (wanted: number) => new Promise<number>((resolve, reject) => {
     server.once('error', reject);
     // Loopback only, unless it is a server: then every IPv4 network. Not IPv6, whose addresses often have no

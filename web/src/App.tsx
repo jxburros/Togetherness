@@ -6,6 +6,7 @@ import { useConnected, useHashRoute, useLive } from './api';
 import { GlobalBoardPage } from './GlobalBoard';
 import { NewRun } from './NewRun';
 import { Providers } from './Providers';
+import { Records } from './Records';
 import { Run } from './Run';
 import { Runs, runName, type RunList } from './Runs';
 import { useSession } from './session';
@@ -35,6 +36,7 @@ export function App() {
     ['runs', 'Runs', '/runs'],
     ['agents', 'Agents', '/agents'],
     ['global', 'Global board', '/global'],
+    ['records', 'Records', '/records'],
     ['providers', 'Providers', '/providers'],
     ['settings', 'Settings', '/settings'],
   ];
@@ -49,6 +51,7 @@ export function App() {
   else if (section === 'run') {
     page = id ? <>{activeRuns.length > 1 ? <Going runs={activeRuns} shown={id} /> : null}<Run key={id} runId={id} tab={route.split('/')[3] ?? ''} /></> : <Runs runs={runs.data} />;
   } else if (section === 'global') page = <GlobalBoardPage id={route.split('/')[2] || null} go={go} />;
+  else if (section === 'records') page = <Records show={route.split('/')[2] ?? ''} />;
   else if (section === 'settings') page = <Settings updates={updates} activeRuns={activeRuns.length} />;
   else page = <Runs runs={runs.data} />;
 

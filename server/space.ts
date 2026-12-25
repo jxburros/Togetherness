@@ -1,6 +1,8 @@
 import { BoardError, formatFileRef, parseFileRef } from './board.js';
 import { parseJson, type Db } from './db.js';
 import type { EventHub } from './events.js';
+import { keepDesigns } from './space-tools.js';
+import { isHidden, normalizeRelative } from './workspace.js';
 
 /**
  * The team's shared workspace: a place where agents make their own small tools
@@ -21,6 +23,8 @@ const MAX_FIELDS = 12;
 const MAX_ENTRIES = 200;
 /** Of each kind, on one object. */
 const MAX_DEFINED = 12;
+/** Watches on files, in the whole workspace. */
+const MAX_FILE_WATCHES = 20;
 const MAX_STEPS = 20;
 const MAX_ACTION_STEPS = 8;
 const MAX_NAME_CHARS = 40;
@@ -36,26 +40,33 @@ const MAX_LIST_CHARS = 12_000;
 const CUT_TEXT_CHARS = 200;
 const HISTORY = 20;
 const EVENTS_SHOWN = 400;
+/** Files a watch's message names one by one. */
+const FILES_NAMED = 10;
 
 const TYPES = ['text', 'number', 'yes_no', 'choice', 'agent', 'link', 'quantity'] as const;
 const TESTS = ['equal', 'not_equal', 'empty', 'not_empty', 'more', 'less', 'contains'] as const;
 const VERBS = ['make', 'add', 'change', 'remove', 'move', 'action', 'use', 'watch', 'timer', 'view'] as const;
 /** What an action may be made of. */
 const ACTION_VERBS = ['add', 'change', 'remove', 'move'] as const;
-export const SPACE_WORDS = { types: TYPES, tests: TESTS, verbs: VERBS, actionVerbs: ACTION_VERBS };
+const FILE_EVENTS = ['made', 'changed', 'removed'] as const;
+export const SPACE_WORDS = { types: TYPES, tests: TESTS, verbs: VERBS, actionVerbs: ACTION_VERBS, fileEvents: ['any', ...FILE_EVENTS] as const };
 
 type FieldType = (typeof TYPES)[number];
 type Test = (typeof TESTS)[number];
+type FileEventKind = (typeof FILE_EVENTS)[number];
+
+/** Something that happened to a file in the working folder. `by` is null when it was done from outside the run. */
+export interface FileEvent { path: string; what: FileEventKind; by: string | null }
 type Value = string | number | boolean;
 type Raw = Record<string, unknown>;
 
-interface Field { name: string; type: FieldType; choices?: string[]; total?: number }
-interface Condition { field: string; is: Test; value?: string }
-interface Pair { field: string; value: string }
+export interface Field { name: string; type: FieldType; choices?: string[]; total?: number }
+export interface Condition { field: string; is: Test; value?: string }
+export interface Pair { field: string; value: string }
 /** A step of an action, kept as it was given. `$` words are filled in when the action is used. */
-interface Template { do: (typeof ACTION_VERBS)[number]; object: string; entry?: string; values?: Pair[]; if?: Condition[]; field?: string; amount?: string; from?: string; to?: string }
+export interface Template { do: (typeof ACTION_VERBS)[number]; object: string; entry?: string; values?: Pair[]; if?: Condition[]; field?: string; amount?: string; from?: string; to?: string }
 
-interface Entry {
+export interface Entry {
   id: number;
   by: string;
   at: number;
@@ -68,13 +79,21 @@ interface Entry {
   values: Record<string, Value>;
 }
 
-interface Defined { name: string; by: string; used: number }
-interface Action extends Defined { steps: Template[] }
-interface Watch extends Defined { entry?: number; if: Condition[]; when: 'any' | 'all'; wake: string[]; /** Entries that fit when last checked. */ fitting: number[]; allFit: boolean }
-interface Timer extends Defined { if: Condition[]; afterTurns: number; values: Pair[]; wake: string[]; /** Entry id to the revision it fired for, so that it fires once per change. */ fired: Record<string, number> }
-interface View extends Defined { if: Condition[]; sortBy?: string; descending: boolean; countBy?: string }
+export interface Defined { name: string; by: string; used: number }
+export interface Action extends Defined { steps: Template[] }
+export interface Watch extends Defined { entry?: number; if: Condition[]; when: 'any' | 'all'; wake: string[]; /** Entries that fit when last checked. */ fitting: number[]; allFit: boolean }
+export interface Timer extends Defined { if: Condition[]; afterTurns: number; values: Pair[]; wake: string[]; /** Entry id to the revision it fired for, so that it fires once per change. */ fired: Record<string, number> }
+export interface View extends Defined { if: Condition[]; sortBy?: string; descending: boolean; countBy?: string }
 
-interface SpaceObject {
+/**
+ * A watch on the working folder instead of on entries. With a `path` it is about that file, that folder or (when
+ * empty) every file. With a `field` it is about the files that entries of `object` link to in that field, and can
+ * set values on those entries. It only ever changes data in the workspace, and nothing in the workspace changes a
+ * file, so one cannot set itself off.
+ */
+export interface FileWatch extends Defined { path?: string; object?: string; field?: string; on: 'any' | FileEventKind; if: Condition[]; values: Pair[]; wake: string[] }
+
+export interface SpaceObject {
   name: string;
   about: string;
   by: string;
@@ -91,7 +110,7 @@ interface SpaceObject {
   views: View[];
 }
 
-interface State { nextEntry: number; objects: SpaceObject[] }
+interface State { nextEntry: number; objects: SpaceObject[]; files: FileWatch[] }
 
 /** The kinds of block, for the user's overview. */
 export type BlockName = 'object' | 'entry' | 'condition' | 'action' | 'watch' | 'view' | 'link' | 'sealed' | 'timer' | 'quantity';
@@ -114,6 +133,7 @@ export const GUIDE = [
   'action: steps (add, change, remove, move) under a name, for anyone to use. object, name, steps. A value that is only $me, $entry, or $ and another word is filled in on use.',
   'use: an action. object, name, entry if it takes one, and values for its $ words.',
   'watch: wakes agents when an entry comes to fit if; with when "all", when every entry fits; without if, at any change. object, name, if, entry to watch only that one, wake (names, or $ and an agent field; you if left out). Nobody is woken by their own change.',
+  'watch with file: wakes agents when a file in the working folder is made, changed or removed by a teammate or from outside the run. name, file (a file, a folder, or "." for all of them), on (made, changed, removed or any), wake. It does not keep the run going. With object and, as file, $ and a link field: it is about the files that entries link to there, and if, values and wake work on those entries as in timer.',
   'timer: when an entry that fits if has not changed for after_turns turns, counted over the whole team, sets values, wakes agents, or both. object, name, if, after_turns, values, wake.',
   'view: a selection of entries under a name. object, name, if, sort_by, descending, count_by.',
   'open: an object, a view, or an entry with its history.',
@@ -197,7 +217,7 @@ function valueOf(entry: Entry, field: Field): Value | undefined {
 const TEST_WORDS: Record<Test, string> = { equal: 'is', not_equal: 'is not', empty: 'is empty', not_empty: 'is not empty', more: 'is more than', less: 'is less than', contains: 'contains' };
 const conditionText = (list: Condition[]) => list.map((condition) => `${condition.field} ${TEST_WORDS[condition.is]}${condition.value === undefined ? '' : ` ${condition.value}`}`).join(' and ');
 const pairText = (list: Pair[]) => list.map((pair) => `${pair.field}: ${pair.value ? clip(pair.value, 80) : '(empty)'}`).join('; ');
-const fieldText = (field: Field) => `${field.name} (${field.type}${field.choices ? `: ${field.choices.join(' | ')}` : ''}${field.total === undefined ? '' : `, ${field.total} in all`})`;
+export const fieldText = (field: Field) => `${field.name} (${field.type}${field.choices ? `: ${field.choices.join(' | ')}` : ''}${field.total === undefined ? '' : `, ${field.total} in all`})`;
 const valuesText = (object: SpaceObject, entry: Entry, max = 80) => object.fields.filter((field) => get(entry, field.name) !== undefined).map((field) => `${field.name}: ${clip(show(get(entry, field.name)), max)}`).join('; ');
 
 function stepText(step: Template, home: string): string {
@@ -210,10 +230,15 @@ function stepText(step: Template, home: string): string {
   return `sets ${pairText(step.values ?? [])} on ${target}${where}${only}`;
 }
 
-const actionText = (action: Action, home: string) => action.steps.map((step) => stepText(step, home)).join(', then ');
-const watchText = (watch: Watch) => `wakes ${watch.wake.join(', ')} ${watch.if.length ? `when ${watch.when === 'all' ? 'every entry' : watch.entry ? `E${watch.entry}` : 'an entry'} fits: ${conditionText(watch.if)}` : `when ${watch.entry ? `E${watch.entry}` : 'anything'} changes`}`;
-const timerText = (timer: Timer) => `after ${plural(timer.afterTurns, 'turn')} without a change${timer.if.length ? ` while ${conditionText(timer.if)}` : ''}: ${[timer.values.length ? `sets ${pairText(timer.values)}` : '', timer.wake.length ? `wakes ${timer.wake.join(', ')}` : ''].filter(Boolean).join(' and ')}`;
-const viewText = (view: View) => [view.if.length ? `entries where ${conditionText(view.if)}` : 'all entries', view.sortBy ? `by ${view.sortBy}${view.descending ? ', highest first' : ''}` : '', view.countBy ? `counted by ${view.countBy}` : ''].filter(Boolean).join(', ');
+export const actionText = (action: Pick<Action, 'steps'>, home: string) => action.steps.map((step) => stepText(step, home)).join(', then ');
+export const watchText = (watch: Pick<Watch, 'if' | 'when' | 'wake' | 'entry'>) => `wakes ${watch.wake.join(', ')} ${watch.if.length ? `when ${watch.when === 'all' ? 'every entry' : watch.entry ? `E${watch.entry}` : 'an entry'} fits: ${conditionText(watch.if)}` : `when ${watch.entry ? `E${watch.entry}` : 'anything'} changes`}`;
+export const timerText = (timer: Pick<Timer, 'if' | 'afterTurns' | 'values' | 'wake'>) => `after ${plural(timer.afterTurns, 'turn')} without a change${timer.if.length ? ` while ${conditionText(timer.if)}` : ''}: ${does(timer.values, timer.wake)}`;
+const FILE_WORDS: Record<FileWatch['on'], string> = { any: 'is made, changed or removed', made: 'is made', changed: 'is changed', removed: 'is removed' };
+const does = (values: Pair[], wake: string[]) => [values.length ? `sets ${pairText(values)}` : '', wake.length ? `wakes ${wake.join(', ')}` : ''].filter(Boolean).join(' and ');
+export const fileWatchText = (watch: Pick<FileWatch, 'path' | 'field' | 'on' | 'if' | 'values' | 'wake'>) => (watch.field
+  ? `${does(watch.values, watch.wake)} when the file in ${watch.field} ${FILE_WORDS[watch.on]}${watch.if.length ? ` while ${conditionText(watch.if)}` : ''}`
+  : `${does([], watch.wake)} when ${watch.path ? `${watch.path}, or a file in it,` : 'any file'} ${FILE_WORDS[watch.on]}`);
+export const viewText = (view: Pick<View, 'if' | 'sortBy' | 'descending' | 'countBy'>) => [view.if.length ? `entries where ${conditionText(view.if)}` : 'all entries', view.sortBy ? `by ${view.sortBy}${view.descending ? ', highest first' : ''}` : '', view.countBy ? `counted by ${view.countBy}` : ''].filter(Boolean).join(', ');
 
 /** The `$` words an action needs besides $me, in the order they appear. */
 function takes(action: Action): string[] {
@@ -231,7 +256,10 @@ function eventOf(row: EventRow): SpaceEvent {
   return { id: row.id, at: row.ts, agent: row.agent_name, verb: row.verb, blocks: parseJson<BlockName[]>(row.blocks, []), object: row.object, entry: row.entry, text: row.text };
 }
 
-const load = (db: Db, runId: string): State => parseJson<State>(db.get<{ state: string }>('SELECT state FROM spaces WHERE run_id = ?', runId)?.state, { nextEntry: 1, objects: [] });
+/** Up to 0.20.0 there were no watches on files. */
+const load = (db: Db, runId: string): State => ({ files: [], ...parseJson<Partial<State> & Pick<State, 'nextEntry' | 'objects'>>(db.get<{ state: string }>('SELECT state FROM spaces WHERE run_id = ?', runId)?.state, { nextEntry: 1, objects: [] }) });
+
+const fileRule = (watch: FileWatch) => ({ block: 'watch' as BlockName, name: watch.name, by: watch.by, used: watch.used, text: fileWatchText(watch) });
 
 /** Everything in a run's workspace, for the user, who sees sealed entries too. */
 export function spaceOf(db: Db, runId: string) {
@@ -244,13 +272,17 @@ export function spaceOf(db: Db, runId: string) {
       uses.set(block, use);
     }
   }
+  const state = load(db, runId);
   return {
-    objects: load(db, runId).objects.map((object) => ({
+    /** Watches on files that belong to no object. */
+    files: state.files.filter((watch) => !watch.object).map(fileRule),
+    objects: state.objects.map((object) => ({
       name: object.name, about: object.about, by: object.by, at: object.at, seal: object.seal, fields: object.fields, pool: object.pool,
       entries: object.entries.map(({ id, by, at, changedBy, changedAt, rev, values }) => ({ id, by, at, changedBy, changedAt, rev, values })),
       rules: [
         ...object.actions.map((action) => ({ block: 'action' as BlockName, name: action.name, by: action.by, used: action.used, text: actionText(action, object.name) })),
         ...object.watches.map((watch) => ({ block: 'watch' as BlockName, name: watch.name, by: watch.by, used: watch.used, text: watchText(watch) })),
+        ...state.files.filter((watch) => watch.object === object.name).map(fileRule),
         ...object.timers.map((timer) => ({ block: 'timer' as BlockName, name: timer.name, by: timer.by, used: timer.used, text: timerText(timer) })),
         ...object.views.map((view) => ({ block: 'view' as BlockName, name: view.name, by: view.by, used: view.used, text: viewText(view) })),
       ],
@@ -270,6 +302,8 @@ export interface SpaceHooks {
   /** Agents who can still add an entry to a sealed object. */
   present(): string[];
   postExists(id: number): boolean;
+  /** Something now watches files, or no longer does. */
+  watchFiles?(on: boolean): void;
 }
 
 /** One run's workspace, as its agents use it. */
@@ -338,14 +372,15 @@ export class Space {
   private open(agent: string, target: string): Record<string, unknown> {
     if (!target) {
       this.told.set(agent, this.lastEvent());
-      return { objects: this.state.objects.map((object) => this.summary(object)) };
+      const files = this.state.files.filter((watch) => !watch.object);
+      return { objects: this.state.objects.map((object) => this.summary(object)), ...(files.length ? { file_watches: files.map((watch) => `${watch.name}: ${fileWatchText(watch)}`) } : {}) };
     }
     const id = entryNumber(target);
     if (id !== null) {
       const { object, entry } = this.entry(this.state, target);
       this.mustSee(object, entry, agent);
       const history = this.db.all<EventRow>("SELECT * FROM space_events WHERE run_id = ? AND entry = ? AND verb IN ('added', 'changed', 'moved') ORDER BY id DESC LIMIT ?", this.runId, id, HISTORY).reverse();
-      return { object: object.name, ...this.entryView(object, entry, agent), history: history.map((row) => `${row.agent_name ?? 'A timer'} ${row.text}, ${this.ago(row.ts)}`) };
+      return { object: object.name, ...this.entryView(object, entry, agent), history: history.map((row) => `${row.agent_name ?? 'A timer or file watch'} ${row.text}, ${this.ago(row.ts)}`) };
     }
     const object = this.state.objects.find((candidate) => same(candidate.name, target));
     if (object) return { ...this.summary(object), entries: this.listed(object, object.entries, agent) };
@@ -382,7 +417,7 @@ export class Space {
       ...(object.seal === 'sealed' ? { sealed: `Until every agent has added an entry. Still to add one: ${this.toAdd(object).join(', ')}.` } : {}),
       ...(Object.keys(object.pool).length ? { pool: { ...object.pool } } : {}),
       ...part('actions', object.actions.map((action) => ({ name: action.name, does: actionText(action, object.name), ...(takes(action).length ? { takes: takes(action) } : {}) }))),
-      ...part('watches', defined(object.watches, watchText)), ...part('timers', defined(object.timers, timerText)), ...part('views', defined(object.views, viewText)),
+      ...part('watches', [...defined(object.watches, watchText), ...defined(this.state.files.filter((watch) => watch.object === object.name), fileWatchText)]), ...part('timers', defined(object.timers, timerText)), ...part('views', defined(object.views, viewText)),
     };
   }
 
@@ -670,6 +705,13 @@ export class Space {
 
   private remove(state: State, agent: string, step: Raw, event: (verb: Verb, blocks: BlockName[], object: string, entry: number | null, words: string) => void): unknown {
     const tests = conditions(step.if);
+    if (!text(step.object) && text(step.name) && !text(step.entry)) {
+      const watch = state.files.find((candidate) => !candidate.object && same(candidate.name, text(step.name)));
+      if (!watch) throw new SpaceError(`There is no watch on files called "${text(step.name)}". For anything else, say which object it belongs to.`);
+      state.files = state.files.filter((candidate) => candidate !== watch);
+      event('removed', ['watch'], '', null, `removed the watch "${watch.name}" on files`);
+      return { removed: watch.name };
+    }
     if (text(step.entry) || tests.length) {
       const { object, entry } = this.target(state, agent, step, tests);
       object.entries = object.entries.filter((candidate) => candidate !== entry);
@@ -682,6 +724,7 @@ export class Space {
     const name = text(step.name);
     if (!name) {
       state.objects = state.objects.filter((candidate) => candidate !== object);
+      state.files = state.files.filter((watch) => watch.object !== object.name);
       event('removed', ['object'], object.name, null, `removed "${object.name}" and its ${plural(object.entries.length, 'entry', 'entries')}`);
       return { removed: object.name };
     }
@@ -692,13 +735,21 @@ export class Space {
       event('removed', [block], object.name, null, `removed the ${block} "${name}" from "${object.name}"`);
       return { removed: name };
     }
+    const watch = state.files.find((candidate) => candidate.object === object.name && same(candidate.name, name));
+    if (watch) {
+      state.files = state.files.filter((candidate) => candidate !== watch);
+      event('removed', ['watch'], object.name, null, `removed the watch "${watch.name}" from "${object.name}"`);
+      return { removed: name };
+    }
     throw new SpaceError(`"${object.name}" has nothing called "${name}".`);
   }
 
   private define(state: State, agent: string, kind: 'action' | 'watch' | 'timer' | 'view', step: Raw, event: (verb: Verb, blocks: BlockName[], object: string, entry: number | null, words: string) => void): unknown {
+    if (text(step.file) && kind !== 'watch') throw new SpaceError(`file is only for a watch, not for a ${kind}.`);
+    if (kind === 'watch' && text(step.file) && !text(step.file).startsWith('$')) return this.watchFile(state, agent, step, event);
     const object = this.object(state, step.object);
     const name = nameOf(step.name, `The name of the ${kind}`);
-    if ([...object.actions, ...object.watches, ...object.timers, ...object.views].some((item) => same(item.name, name))) throw new SpaceError(`"${object.name}" already has something called "${name}". Remove it first to replace it.`);
+    if ([...object.actions, ...object.watches, ...object.timers, ...object.views, ...state.files.filter((watch) => watch.object === object.name)].some((item) => same(item.name, name))) throw new SpaceError(`"${object.name}" already has something called "${name}". Remove it first to replace it.`);
     const base = { name, by: agent, used: 0 };
     const room = (list: unknown[]) => { if (list.length >= MAX_DEFINED) throw new SpaceError(`An object may have at most ${MAX_DEFINED} of these.`); };
     /** Fixed now, since a watch or timer acts when its maker is not there. */
@@ -720,6 +771,15 @@ export class Space {
       object.actions.push(action);
       words = actionText(action, object.name);
       if (takes(action).length) note = { takes: takes(action) };
+    } else if (kind === 'watch' && text(step.file)) {
+      if (state.files.length >= MAX_FILE_WATCHES) throw new SpaceError(`There may be at most ${MAX_FILE_WATCHES} watches on files.`);
+      if (text(step.entry) || step.when === 'all') throw new SpaceError('A watch on files takes no entry and no when.');
+      const field = fieldOf(object, text(step.file).slice(1));
+      if (field.type !== 'link') throw new SpaceError(`"${field.name}" is not a link field, so it cannot say which file to watch.`);
+      const watch: FileWatch = { ...base, object: object.name, field: field.name, on: this.fileEvent(step.on), if: tests(), values: this.setting(state, object, pairs(step.values), agent).map((pair) => ({ ...pair, value: mine(pair.value) })), wake: wake() };
+      if (!watch.values.length && !watch.wake.length) watch.wake = [agent];
+      state.files.push(watch);
+      words = fileWatchText(watch);
     } else if (kind === 'watch') {
       room(object.watches);
       const only = text(step.entry);
@@ -750,6 +810,36 @@ export class Space {
     }
     event('defined', [kind], object.name, null, `defined the ${kind} "${name}" on "${object.name}": ${words}`);
     return { defined: name, ...note };
+  }
+
+  private fileEvent(input: unknown): FileWatch['on'] {
+    const on = text(input) || 'any';
+    if (on !== 'any' && !(FILE_EVENTS as readonly string[]).includes(on)) throw new SpaceError(`on takes one of: any, ${FILE_EVENTS.join(', ')}.`);
+    return on as FileWatch['on'];
+  }
+
+  /** A watch on a file or folder by its path, which belongs to no object. */
+  private watchFile(state: State, agent: string, step: Raw, event: (verb: Verb, blocks: BlockName[], object: string, entry: number | null, words: string) => void): unknown {
+    const name = nameOf(step.name, 'The name of the watch');
+    if (text(step.object) || text(step.entry) || conditions(step.if).length || pairs(step.values).length || step.when === 'all') throw new SpaceError('A watch on a path takes only name, file, on and wake. To use object, if and values, give as file $ and the name of a link field.');
+    if (state.files.some((watch) => !watch.object && same(watch.name, name))) throw new SpaceError(`There already is a watch on files called "${name}". Remove it first to replace it.`);
+    if (state.files.length >= MAX_FILE_WATCHES) throw new SpaceError(`There may be at most ${MAX_FILE_WATCHES} watches on files.`);
+    let path = '';
+    if (!/^\.?[\\/]?$/.test(text(step.file))) {
+      try {
+        const segments = normalizeRelative(text(step.file));
+        if (isHidden(segments)) throw new SpaceError('That path is not available to agents.');
+        path = segments.join('/');
+      } catch (error) { throw error instanceof SpaceError ? error : new SpaceError((error as Error).message); }
+    }
+    const wake = names(step.wake).map((who) => {
+      if (who.startsWith('$') && who !== '$me') throw new SpaceError('A watch on a path has no fields to take names from. Name the agents to wake.');
+      return this.agent(who, agent);
+    });
+    const watch: FileWatch = { name, by: agent, used: 0, path, on: this.fileEvent(step.on), if: [], values: [], wake: wake.length ? wake : [agent] };
+    state.files.push(watch);
+    event('defined', ['watch'], '', null, `defined the watch "${name}" on files: ${fileWatchText(watch)}`);
+    return { defined: name };
   }
 
   /** Check a step of an action as far as it can be before anyone uses it. */
@@ -823,8 +913,7 @@ export class Space {
   }
 
   /** Keep a new state, record what happened, and tell whoever asked to be told. */
-  private commit(state: State, events: NewEvent[], actor: string | null = null): string[] {
-    const messages: Array<{ to: string; message: string }> = [];
+  private commit(state: State, events: NewEvent[], actor: string | null = null, messages: Array<{ to: string; message: string }> = [], cause = 'a timer'): string[] {
     for (const object of state.objects) {
       const before = this.state.objects.find((candidate) => candidate.name === object.name && candidate.at === object.at);
       if (before?.seal === 'sealed' && object.seal === 'opened') {
@@ -851,7 +940,7 @@ export class Space {
           if (!to.length) continue;
           watch.used += 1;
           events.push({ agent: null, verb: 'fired', blocks: ['watch'], object: object.name, entry: entry?.id ?? null, text: `the watch "${watch.name}" on "${object.name}" told ${to.join(', ')}: ${what}` });
-          for (const name of to) messages.push({ to: name, message: `"${watch.name}" on "${object.name}": ${what}${actor ? `, by ${actor}` : ', by a timer'}.` });
+          for (const name of to) messages.push({ to: name, message: `"${watch.name}" on "${object.name}": ${what}${actor ? `, by ${actor}` : `, by ${cause}`}.` });
         }
       }
     }
@@ -860,6 +949,8 @@ export class Space {
       this.db.run('INSERT INTO spaces (run_id, state) VALUES (?, ?) ON CONFLICT(run_id) DO UPDATE SET state = excluded.state', this.runId, JSON.stringify(state));
       for (const event of events) this.db.run('INSERT INTO space_events (run_id, ts, agent_name, verb, blocks, object, entry, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', this.runId, now, event.agent, event.verb, JSON.stringify(event.blocks), event.object, event.entry, event.text);
     });
+    keepDesigns(this.db, this.hub, this.runId, this.agents, this.state, state);
+    if (state.files.length !== this.state.files.length) this.hooks.watchFiles?.(state.files.length > 0);
     this.state = state;
     for (const event of events) this.hooks.log(event.agent, event.text);
     this.hub.emit(`run:${this.runId}`);
@@ -906,13 +997,7 @@ export class Space {
     const entry = object?.entries.find((candidate) => candidate.id === due.entry);
     // An earlier timer may have changed the entry.
     if (!object || !timer || !entry || timer.fired[entry.id] === entry.rev || !this.fits(object, entry, timer.if, null)) return [];
-    const changes: string[] = [];
-    for (const { field, value } of timer.values) {
-      const before = get(entry, field);
-      // A link may have lost what it pointed at since the timer was made.
-      try { this.set(state, object, entry, field, value, null); } catch (error) { if (!(error instanceof BoardError)) throw error; }
-      if (get(entry, field) !== before) changes.push(`${field} from ${show(before)} to ${show(get(entry, field))}`);
-    }
+    const changes = this.assign(state, object, entry, timer.values);
     const to = this.recipients(timer.wake, entry, null);
     if (changes.length) this.touch(entry, `timer ${timer.name}`);
     timer.fired[entry.id] = entry.rev;
@@ -921,6 +1006,62 @@ export class Space {
     if (changes.length) events.push({ agent: null, verb: 'changed', blocks: ['entry'], object: object.name, entry: entry.id, text: `changed E${entry.id} in "${object.name}": ${changes.join('; ')}` });
     const woken = this.commit(state, events);
     return [...woken, ...this.send(to.map((name) => ({ to: name, message: `The timer "${timer.name}" on "${object.name}" ran out for E${entry.id} (${valuesText(object, entry)}).` })))];
+  }
+
+  get watchesFiles(): boolean { return this.state.files.length > 0; }
+
+  /** Files in the working folder were made, changed or removed, all of them by the same agent or all from outside the run. */
+  filesChanged(changes: FileEvent[]): void {
+    if (!changes.length || !this.state.files.length) return;
+    const by = changes[0]!.by;
+    const state = structuredClone(this.state);
+    const events: NewEvent[] = [];
+    const messages: Array<{ to: string; message: string }> = [];
+    const from = by ? `by ${by}` : 'from outside the run';
+    const list = (found: FileEvent[]) => `${found.slice(0, FILES_NAMED).map((change) => `${change.path} was ${change.what}`).join(', ')}${found.length > FILES_NAMED ? ` and ${found.length - FILES_NAMED} more` : ''}`;
+    for (const watch of state.files) {
+      const wanted = changes.filter((change) => watch.on === 'any' || watch.on === change.what);
+      if (!watch.field) {
+        const path = watch.path!.toLowerCase();
+        const found = wanted.filter((change) => !path || change.path.toLowerCase() === path || change.path.toLowerCase().startsWith(`${path}/`));
+        const to = this.recipients(watch.wake, null, by);
+        if (!found.length || !to.length) continue;
+        watch.used += 1;
+        events.push({ agent: null, verb: 'fired', blocks: ['watch'], object: '', entry: null, text: `the watch "${watch.name}" on files told ${to.join(', ')}: ${list(found)} ${from}` });
+        for (const name of to) messages.push({ to: name, message: `"${watch.name}": ${list(found)}, ${from}.` });
+        continue;
+      }
+      const object = state.objects.find((candidate) => candidate.name === watch.object);
+      if (!object || object.seal === 'sealed') continue;
+      for (const entry of object.entries) {
+        const link = get(entry, watch.field);
+        if (typeof link !== 'string' || /^(#|E)\d+$/.test(link)) continue;
+        const target = parseFileRef(link).path.toLowerCase();
+        const change = wanted.find((candidate) => candidate.path.toLowerCase() === target);
+        if (!change || !this.fits(object, entry, watch.if, null)) continue;
+        const set = this.assign(state, object, entry, watch.values);
+        const to = this.recipients(watch.wake, entry, by);
+        if (!set.length && !to.length) continue;
+        if (set.length) this.touch(entry, `watch ${watch.name}`);
+        watch.used += 1;
+        events.push({ agent: null, verb: 'fired', blocks: ['watch', 'link'], object: object.name, entry: entry.id, text: `the watch "${watch.name}" on "${object.name}" went off for E${entry.id}, because ${list([change])} ${from}${set.length ? `: ${set.join('; ')}` : ''}${to.length ? `; told ${to.join(', ')}` : ''}` });
+        if (set.length) events.push({ agent: null, verb: 'changed', blocks: ['entry'], object: object.name, entry: entry.id, text: `changed E${entry.id} in "${object.name}": ${set.join('; ')}` });
+        for (const name of to) messages.push({ to: name, message: `"${watch.name}" on "${object.name}": ${list([change])}, ${from}. E${entry.id} is now ${valuesText(object, entry)}.` });
+      }
+    }
+    if (events.length) this.commit(state, events, by, messages, 'a change to a file');
+  }
+
+  /** Set the values a timer or watch was given, and say what changed. */
+  private assign(state: State, object: SpaceObject, entry: Entry, values: Pair[]): string[] {
+    const changes: string[] = [];
+    for (const { field, value } of values) {
+      const before = get(entry, field);
+      // A link may have lost what it pointed at since the timer or watch was made.
+      try { this.set(state, object, entry, field, value, null); } catch (error) { if (!(error instanceof BoardError)) throw error; }
+      if (get(entry, field) !== before) changes.push(`${field} from ${show(before)} to ${show(get(entry, field))}`);
+    }
+    return changes;
   }
 
   /** An agent has started a turn; `turns` is how many the team has taken. */
@@ -977,10 +1118,10 @@ export class Space {
       const whole = parseJson<BlockName[]>(row.blocks, []).includes('object');
       if (whole && row.verb === 'made') { line.made = true; line.gone = false; }
       if (whole && row.verb === 'removed') line.gone = true;
-      line.by.add(row.agent_name ?? 'a timer');
+      line.by.add(row.agent_name ?? 'a timer or file watch');
       lines.set(row.object, line);
     }
-    return [...lines].filter(([, line]) => !(line.gone && line.made)).map(([name, line]) => `- "${name}": ${line.gone ? 'removed' : line.made ? 'made or changed' : 'changed'} by ${[...line.by].join(', ')}`);
+    return [...lines].filter(([, line]) => !(line.gone && line.made)).map(([name, line]) => `- ${name ? `"${name}"` : 'Watches on files'}: ${line.gone ? 'removed' : line.made ? 'made or changed' : 'changed'} by ${[...line.by].join(', ')}`);
   }
 
   /** Names of what there is, for an agent that is brought back. */
@@ -993,10 +1134,11 @@ export class Space {
 
 export function spaceMarkdown(space: SpaceState): string {
   const cell = (value: string) => value.replaceAll('|', '\\|').replace(/\s*\n\s*/g, ' ');
-  return ['# Shared workspace', space.objects.length ? 'As the run left it. What happened in it, in order, is in report.html and run.json.' : 'Nothing was in it when the run was exported.', ...space.objects.flatMap((object) => [
+  const files = space.files.length ? [`## Watches on files\n\n${space.files.map((rule) => `- **${rule.name}** (${rule.by}, went off ${rule.used} times): ${rule.text}`).join('\n')}`] : [];
+  return ['# Shared workspace', space.objects.length || files.length ? 'As the run left it. What happened in it, in order, is in report.html and run.json.' : 'Nothing was in it when the run was exported.', ...space.objects.flatMap((object) => [
     `## ${object.name}`,
     `Made by ${object.by}.${object.about ? ` ${object.about}` : ''}${object.seal === 'sealed' ? ' Still sealed: agents could read only their own entries.' : object.seal === 'opened' ? ' Its entries were sealed until it opened.' : ''}${Object.entries(object.pool).map(([name, left]) => ` ${left} ${name} in the pool.`).join('')}`,
     [`| Entry | ${object.fields.map((field) => cell(field.name)).join(' | ')} | By |`, `|---|${object.fields.map(() => '---|').join('')}---|`, ...object.entries.map((entry) => `| E${entry.id} | ${object.fields.map((field) => (Object.hasOwn(entry.values, field.name) ? cell(show(entry.values[field.name])) : '')).join(' | ')} | ${entry.changedBy === entry.by ? entry.by : `${entry.by}, changed by ${entry.changedBy}`} |`)].join('\n'),
     ...(object.rules.length ? [object.rules.map((rule) => `- ${rule.block} **${rule.name}** (${rule.by}, used ${rule.used} times): ${rule.text}`).join('\n')] : []),
-  ])].join('\n\n') + '\n';
+  ]), ...files].join('\n\n') + '\n';
 }

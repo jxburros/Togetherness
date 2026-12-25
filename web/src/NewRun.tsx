@@ -10,6 +10,7 @@ import type { LibrariesState } from './Libraries';
 import { Place, placeReady, type FoldersState } from './Folders';
 import type { ConnectionView } from './Providers';
 import { change, changeForm, finishDraft, useDraft } from './draft';
+import { SpendingChoice } from './Free';
 import { useHost } from './session';
 import { SetupTools } from './Setups';
 import { ToolChoice, toolsGiven, type ToolsState } from './Tools';
@@ -80,7 +81,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     sharedSpace ? 'a shared workspace' : 'no shared workspace',
     diary ? 'a diary' : 'no diary',
     privateMessages ? 'private messages' : 'no private messages',
-    leaders ? 'may name a leader' : 'no leader',
+    leaders ? 'may name leaders' : 'no leader',
     chosenBoard ? `global board: ${chosenBoard === 'new' ? 'a new one' : openBoards.find((candidate) => candidate.id === chosenBoard)?.name}` : 'no global board',
     reportCards ? 'report cards at the end' : 'no report cards',
     { hidden: 'not told what they can do', own: 'each told what it can do', all: 'all told what everyone can do' }[capabilityView],
@@ -115,6 +116,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       tools: Object.fromEntries(given.map((entry) => [entry.tool.id, entry.who])),
       globalBoardId,
       secrets: Object.fromEntries(keepers.map((agent) => [agent.id, secrets[agent.id]])),
+      spending: form.spending,
+      fallback: form.fallback && form.spending !== 'free_first' ? JSON.parse(form.fallback) : null,
       ...filled(limits),
     });
     if (setup) await api('PATCH', `/setups/${setup.id}`, { used: true }).catch(() => undefined);
@@ -138,11 +141,12 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
 
         <h3>Team</h3>
         {agents.data?.length === 0 ? <p className="muted">No agents yet. <a href="#/agents">Create some</a>.</p> : null}
-        <AgentPicker agents={agents.data ?? []} connectionName={(agent) => byId.get(agent.connectionId)?.name ?? ''} chosen={chosen} onChange={(agentIds) => changeForm({ agentIds })} />
+        <AgentPicker agents={agents.data ?? []} connections={connections.data ?? []} chosen={chosen} onChange={(agentIds) => changeForm({ agentIds })} />
 
-        <h3>Limits</h3>
+        <h3>Limits and spending</h3>
         <LimitFields keys={MAIN_LIMITS} values={limits} placeholders={placeholders} onChange={(next) => changeForm({ limits: next })} />
-        <p className="small muted">Reaching any of these pauses the run, so you can raise it and resume, or stop. The cost limits are for this run alone, in the currency of its connections; each connection’s own caps still hold.</p>
+        <SpendingChoice connections={connections.data ?? []} spending={form.spending} fallback={form.fallback} onChange={changeForm} />
+        <p className="small muted">Reaching any of these limits pauses the run, so you can raise it and resume, or stop. The cost limits are for this run alone, in the currency of its connections; each connection’s own caps still hold.</p>
 
         <details className="fold" {...fold('gets')}>
           <summary><strong>What agents get</strong> <span className="muted">{gets}</span></summary>
@@ -209,8 +213,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
         </div>
 
         <div className="run-choice">
-          <label className="check"><input type="checkbox" checked={leaders} onChange={(event) => changeForm({ leaders: event.target.checked })} /> Let the team name a leader</label>
-          <span className="muted small">By vote, and only if they want one. The team chooses the leader's powers: deciding who can change or read files, use tools or propose the handoff. The app enforces them. Agents find this among their tools and are not told to use it. You can remove a leader on the run.</span>
+          <label className="check"><input type="checkbox" checked={leaders} onChange={(event) => changeForm({ leaders: event.target.checked })} /> Let the team name leaders</label>
+          <span className="muted small">By vote, and only if they want one. There can be one leader or several. The team chooses each leader's powers: deciding who can change or read files, use tools or propose the handoff. The app enforces them. Agents find this among their tools and are not told to use it. You can remove a leader on the run.</span>
         </div>
 
         <div className="run-choice">

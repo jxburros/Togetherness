@@ -157,6 +157,8 @@ export interface ReviewRequest {
   extras: string[];
   /** For the leader, who decides first: what is blocked from being read. Null for an ordinary review. */
   blocked: string[] | null;
+  /** With `blocked`: the other leaders who decide about it. */
+  alsoDeciding: string[];
   /** Every file the run changed, against what this agent has seen. */
   files: FileNews[];
 }
@@ -204,7 +206,7 @@ function reviewSection(review: ReviewRequest): string[] {
     indent(review.body),
   ];
   if (review.extras.length) lines.push('', ...review.extras.map((line) => `    ${line}`));
-  if (review.blocked) lines.splice(2, 0, `You lead the team, so you see it first, because files are blocked: ${review.blocked.join('; ')}. "approve_handoff" unblocks them, counts as your approval and sends the handoff to everyone else for review. "object_to_handoff" sends it back to work and keeps them blocked.`);
+  if (review.blocked) lines.splice(2, 0, `You lead the team, so you see it first, because files are blocked: ${review.blocked.join('; ')}. ${review.alsoDeciding.length ? `So does ${review.alsoDeciding.join(', ')}, and nobody may object for it to go on. ` : ''}"approve_handoff" unblocks them, counts as your approval and sends the handoff to everyone else for review. "object_to_handoff" sends it back to work and keeps them blocked.`);
   if (review.outstanding.length) lines.push('', '    Outstanding work listed by the proposer:', ...review.outstanding.map((item) => `    - ${item}`));
   if (review.files.length) lines.push('', 'Files changed in this run:', ...fileLines(review.files));
   return lines;

@@ -33,10 +33,9 @@ export function PrivatePanel({ messages }: { messages: PrivateMessage[] }) {
 }
 
 export interface LeadershipView {
-  leader: string | null;
-  powers: string[];
-  rules: Array<{ id: number; text: string }>;
-  vote: { about: 'lead' | 'remove'; agent: string; yes: string[]; no: string[] } | null;
+  leaders: Array<{ name: string; powers: string[] }>;
+  rules: Array<{ id: number; by: string; text: string }>;
+  vote: { about: 'lead' | 'remove'; agents: string[]; yes: string[]; no: string[] } | null;
 }
 
 const POWER_WORDS: Record<string, string> = { files: 'who changes files', reading: 'which files can be read', tools: 'who uses which tools', handoff: 'who proposes the handoff' };
@@ -44,15 +43,26 @@ const POWER_WORDS: Record<string, string> = { files: 'who changes files', readin
 /** Who leads the team, once somebody does or a vote is open. */
 export function LeaderPanel({ runId, leadership, live }: { runId: string; leadership: LeadershipView; live: boolean }) {
   const action = useAction();
-  const { leader, powers, rules, vote } = leadership;
-  if (!leader && !vote) return null;
+  const { leaders, rules, vote } = leadership;
+  if (!leaders.length && !vote) return null;
+  const several = leaders.length > 1;
+  const remove = (name: string) => {
+    if (window.confirm(`Take ${name}'s powers away? ${several ? `The restrictions ${name} made end` : 'All restrictions end'}, and the team is told that you decided it.`)) void action.run(() => api('POST', `/runs/${runId}/leader/remove`, { agent: name }));
+  };
   return (
     <div>
-      <h2>Leader</h2>
-      {leader ? <p><strong>{leader}</strong> decides {powers.map((power) => POWER_WORDS[power] ?? power).join('; ')}.</p> : null}
-      {rules.length ? <ul className="small">{rules.map((rule) => <li key={rule.id}>{rule.text}</li>)}</ul> : null}
-      {vote ? <p className="small">{live ? 'Voting' : 'The vote was still open'} on whether {vote.agent} should {vote.about === 'lead' ? 'lead' : 'stop leading'}. For: {vote.yes.join(', ') || 'nobody'}. Against: {vote.no.join(', ') || 'nobody'}.</p> : null}
-      {leader && live ? <button className="btn" disabled={action.busy} onClick={() => { if (window.confirm(`Take ${leader}'s powers away? All restrictions end, and the team is told that you decided it.`)) void action.run(() => api('POST', `/runs/${runId}/leader/remove`)); }}>Remove as leader</button> : null}
+      <h2>{several ? 'Leaders' : 'Leader'}</h2>
+      {leaders.map(({ name, powers }) => {
+        const own = rules.filter((rule) => rule.by === name);
+        return (
+          <div key={name} className="leader">
+            <p><strong>{name}</strong> decides {powers.map((power) => POWER_WORDS[power] ?? power).join('; ')}.</p>
+            {own.length ? <ul className="small">{own.map((rule) => <li key={rule.id}>{rule.text}</li>)}</ul> : null}
+            {live ? <button className="btn" disabled={action.busy} onClick={() => remove(name)}>Remove {several ? name : ''} as leader</button> : null}
+          </div>
+        );
+      })}
+      {vote ? <p className="small">{live ? 'Voting' : 'The vote was still open'} on whether {vote.agents.join(', ')} should {vote.about === 'lead' ? 'lead' : 'stop leading'}. For: {vote.yes.join(', ') || 'nobody'}. Against: {vote.no.join(', ') || 'nobody'}.</p> : null}
       {action.error ? <p className="error">{action.error}</p> : null}
     </div>
   );

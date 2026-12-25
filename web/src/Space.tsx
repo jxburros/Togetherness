@@ -13,6 +13,8 @@ interface SpaceObject {
 }
 
 export interface SpaceState {
+  /** Watches on files that belong to no object. */
+  files: Array<{ block: Block; name: string; by: string; used: number; text: string }>;
   objects: SpaceObject[];
   uses: Array<{ block: Block; count: number; agents: string[] }>;
   events: Array<{ id: number; at: number; agent: string | null; verb: string; blocks: Block[]; object: string; entry: number | null; text: string }>;
@@ -26,7 +28,7 @@ const BLOCKS: Array<[Block, string, string]> = [
   ['entry', 'Entries', 'One item in an object'],
   ['condition', 'Conditions', 'A change made only if something was still true, including those that were held back'],
   ['action', 'Actions', 'Steps saved under a name for anyone to use'],
-  ['watch', 'Watches', 'Wakes agents when something comes about'],
+  ['watch', 'Watches', 'Wakes agents when something comes about, or when a file changes'],
   ['view', 'Views', 'A saved selection'],
   ['link', 'Links', 'Points at a file, a post or an entry'],
   ['sealed', 'Sealed entries', 'Hidden from teammates until everyone has added one'],
@@ -101,11 +103,15 @@ function ObjectView({ object, agents, since, onView }: { object: SpaceObject; ag
           ))}</tbody>
         </table></div>
       )}
-      {object.rules.length ? <ul className="space-rules">{object.rules.map((rule) => (
-        <li key={rule.name}><span className="chip">{RULE[rule.block]}</span><span><strong>{rule.name}</strong> {rule.text}. <span className="muted small">{rule.by}, {rule.used ? `${rule.block === 'watch' || rule.block === 'timer' ? 'went off' : 'used'} ${count(rule.used, 'time')}` : rule.block === 'watch' || rule.block === 'timer' ? 'has not gone off' : 'not used yet'}</span></span></li>
-      ))}</ul> : null}
+      <Rules rules={object.rules} />
     </article>
   );
+}
+
+function Rules({ rules }: { rules: SpaceObject['rules'] }) {
+  return rules.length ? <ul className="space-rules">{rules.map((rule) => (
+        <li key={rule.name}><span className="chip">{RULE[rule.block]}</span><span><strong>{rule.name}</strong> {rule.text}. <span className="muted small">{rule.by}, {rule.used ? `${rule.block === 'watch' || rule.block === 'timer' ? 'went off' : 'used'} ${count(rule.used, 'time')}` : rule.block === 'watch' || rule.block === 'timer' ? 'has not gone off' : 'not used yet'}</span></span></li>
+      ))}</ul> : null;
 }
 
 const FEW_EVENTS = 40;
@@ -133,8 +139,9 @@ export function SpacePanel({ space, agents, live, onView }: { space: SpaceState;
       </div>
       <div className="with-aside">
         <div>
+          {space.files.length ? <article className="space-object"><header><h2>Watches on files</h2></header><Rules rules={space.files} /></article> : null}
           {space.objects.length ? space.objects.map((object) => <ObjectView key={`${object.name}:${object.at}`} object={object} agents={agents} since={since} onView={onView} />)
-            : <div className="empty">{space.events.some((event) => event.verb === 'made') ? 'Everything the team made here has been removed.' : live ? 'The team has not made anything here yet.' : 'The team did not make anything here.'}</div>}
+            : space.files.length ? null : <div className="empty">{space.events.some((event) => event.verb === 'made') ? 'Everything the team made here has been removed.' : live ? 'The team has not made anything here yet.' : 'The team did not make anything here.'}</div>}
         </div>
         <aside>
           <div>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Capabilities } from './Capabilities';
 import { Retiring, factsLine, type Facts } from './ModelFacts';
 import { api, dateTime, money, tokens, useAction, useLive } from './api';
+import { Allowances, FreeChip, type AllowanceView, type FreeView } from './Free';
 import { useHost } from './session';
 
 interface Meta {
@@ -17,6 +18,8 @@ interface CycleUsage {
   requests: number;
   inFlight: number;
   capTally: number;
+  /** Calls made on free usage, and what they would have cost. */
+  free: { requests: number; worth: number };
   app: { input: number; output: number; cost: number; estimated: boolean };
   provider: { input: number; output: number; cached: number; cacheWrite: number; cost: number; requestsReported: number; requestsPending: number };
 }
@@ -37,6 +40,7 @@ interface ModelView {
   /** Output tokens a second in its latest calls. */
   speed: number | null;
   runnable: boolean;
+  free: FreeView | null;
 }
 
 export interface ConnectionView {
@@ -57,6 +61,7 @@ export interface ConnectionView {
   cap: CapView;
   usage: { current: CycleUsage | null; archived: CycleUsage[] };
   models: ModelView[];
+  allowances: AllowanceView[];
 }
 
 export function Providers() {
@@ -200,7 +205,7 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
   );
 }
 
-type Tab = 'models' | 'usage' | 'settings';
+type Tab = 'models' | 'free' | 'usage' | 'settings';
 
 /** What stops a connection from being used, most basic first. */
 function problemWith(connection: ConnectionView, needsKey: boolean): string | null {
@@ -225,7 +230,7 @@ function Connection({ connection, meta, open, onToggle }: { connection: Connecti
       <button className="conn-row" aria-expanded={open} onClick={onToggle}>
         <span className="conn-name">
           <strong>{connection.name}</strong>
-          <span className="small muted">{label === connection.name ? '' : `${label} · `}{enabled} model{enabled === 1 ? '' : 's'}{enabled < connection.models.length ? `, ${connection.models.length - enabled} off` : ''}</span>
+          <span className="small muted">{connection.allowances.length ? <><span className="chip free">{connection.allowances.some((allowance) => allowance.counts.some((one) => !one.out)) ? 'Free usage left' : 'Free used up'}</span> </> : null}{label === connection.name ? '' : `${label} · `}{enabled} model{enabled === 1 ? '' : 's'}{enabled < connection.models.length ? `, ${connection.models.length - enabled} off` : ''}</span>
         </span>
         <span className={`small ${problem ? 'error' : 'muted'}`}>{problem ?? 'Ready'}</span>
         <span className="conn-spend small">
@@ -245,12 +250,12 @@ function ConnectionBody({ connection, meta, label, noKey }: { connection: Connec
   const [showArchive, setShowArchive] = useState(false);
   const action = useAction();
   const usage = connection.usage.current;
-  const tabs: Array<[Tab, string]> = [['models', 'Models and prices'], ['usage', 'Usage'], ['settings', 'Settings']];
+  const tabs: Array<[Tab, string]> = [['models', 'Models and prices'], ['free', `Free usage${connection.allowances.length ? ` ${connection.allowances.length}` : ''}`], ['usage', 'Usage'], ['settings', 'Settings']];
   return (
     <div className="conn-body">
       <div className="row between wrap">
-        <div className="row" role="group" aria-label={`${connection.name} sections`}>
-          {tabs.map(([id, title]) => <button key={id} className={`btn chipbtn ${tab === id ? 'on' : ''}`} aria-pressed={tab === id} onClick={() => setTab(id)}>{title}</button>)}
+        <div className="subtabs" role="group" aria-label={`${connection.name} sections`}>
+          {tabs.map(([id, title]) => <button key={id} className={tab === id ? 'on' : ''} aria-pressed={tab === id} onClick={() => setTab(id)}>{title}</button>)}
         </div>
         <button className="btn chipbtn" disabled={action.busy} onClick={() => action.run(() => api('POST', `/connections/${connection.id}/test`))}>Test connection</button>
       </div>
@@ -262,6 +267,8 @@ function ConnectionBody({ connection, meta, label, noKey }: { connection: Connec
       {action.error ? <p className="error">{action.error}</p> : null}
 
       {tab === 'models' ? <Models connection={connection} /> : null}
+
+      {tab === 'free' ? <Allowances connection={connection} /> : null}
 
       {tab === 'usage' ? (
         <>
@@ -331,6 +338,8 @@ export function CapBar({ connection }: { connection: { cap: CapView; currency: s
 
 export function UsageViews({ usage, currency }: { usage: CycleUsage; currency: string }) {
   return (
+    <>
+    {usage.free.requests ? <p><span className="chip free">Free</span> {usage.free.requests} of {usage.requests} calls were made on free usage{usage.free.worth > 0 ? `, which would have cost ${money(usage.free.worth, currency)}` : ''}.</p> : null}
     <div className="two">
       <div className="panel">
         <div className="panel-title">Counted by the app {usage.app.estimated ? <span className="chip est">estimated</span> : null}</div>
@@ -347,6 +356,7 @@ export function UsageViews({ usage, currency }: { usage: CycleUsage; currency: s
         <div className="small muted">What came back with each answer. This is what counts once it is there. {usage.provider.requestsPending ? `${usage.provider.requestsPending} not reported yet; those count as the app estimated them.` : ''}</div>
       </div>
     </div>
+    </>
   );
 }
 
@@ -439,7 +449,7 @@ function ModelRow({ connection, model }: { connection: ConnectionView; model: Mo
   return (
     <div className={`model ${model.enabled ? '' : 'off'}`}>
       <div className="model-row">
-        <span><code>{model.model}</code>{model.enabled ? null : <span className="small muted"> off</span>}{model.enabled && !model.runnable ? <span className="error small"> needs a price to run</span> : null} <Retiring facts={model.facts} /></span>
+        <span><code>{model.model}</code>{model.enabled ? null : <span className="small muted"> off</span>}{model.enabled && !model.runnable ? <span className="error small"> needs a price to run</span> : null} <FreeChip free={model.free} /> <Retiring facts={model.facts} /></span>
         <span>{price(model.inputRate)}</span>
         <span>{price(model.outputRate)}</span>
         <button className="btn link small" aria-expanded={editing} aria-label={`${editing ? 'Close' : 'Edit'} ${model.model}`} onClick={() => { setDraft(initial()); setEditing(!editing); }}>{editing ? 'Close' : 'Edit'}</button>

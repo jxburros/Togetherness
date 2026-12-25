@@ -48,20 +48,18 @@ export function TagField({ tags, known, onChange }: { tags: string[]; known: str
 }
 
 /** For the agents picked in the list: give them a tag or take one away. */
-export function TagSelected({ ids, known, onDone }: { ids: string[]; known: string[]; onDone: () => void }) {
+export function TagSelected({ ids, known }: { ids: string[]; known: string[] }) {
   const [tag, setTag] = useState('');
   const action = useAction();
   const set = (on: boolean) => action.run(async () => { await api('POST', '/tags', { agentIds: ids, tag, on }); setTag(''); });
   return (
-    <div className="notice">
-      <strong>{count(ids.length, 'agent')} selected</strong>
+    <span className="row wrap">
       <input aria-label="Tag" list="known-tags" maxLength={30} placeholder="Tag" value={tag} onChange={(event) => setTag(event.target.value)} />
       <datalist id="known-tags">{known.map((name) => <option key={name} value={name} />)}</datalist>
       <button className="btn" disabled={!tag.trim() || !ids.length || action.busy} onClick={() => set(true)}>Add tag</button>
       <button className="btn" disabled={!tag.trim() || !ids.length || action.busy} onClick={() => set(false)}>Remove tag</button>
-      <button className="btn link" onClick={onDone}>Done</button>
       {action.error ? <span className="error">{action.error}</span> : null}
-    </div>
+    </span>
   );
 }
 

@@ -3,6 +3,7 @@ import os from 'node:os';
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import { newId, type Db } from './db.js';
 import type { EventHub } from './events.js';
+import { isMove } from './move.js';
 
 /**
  * Who may use the app when it runs as a server for the user's other devices.
@@ -229,7 +230,7 @@ export class Access {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       const origin = req.headers.origin;
       if (origin && origin !== (place === 'away' ? away : `http://${host}`)) return refuse(403, 'Cross-site requests are not accepted.');
-      if (!req.is('application/json')) return refuse(415, 'Send JSON.');
+      if (!req.is('application/json') && !isMove(req)) return refuse(415, 'Send JSON.');
     }
     res.locals.place = place;
     next();
