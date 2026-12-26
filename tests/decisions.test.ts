@@ -96,7 +96,7 @@ describe('Jev', () => {
         seen.push({ url: `${req.method} ${req.url}`, key: req.headers.authorization, body: text ? JSON.parse(text) : null });
         res.setHeader('content-type', 'application/json');
         if (req.url === '/v1/models') return res.end(JSON.stringify({ models: [{ name: 'jev-latest', description: 'General-purpose system one model.', release_date: '2026-09-15' }] }));
-        if (seen.at(-1)!.body.state === 'bad') { res.statusCode = 400; return res.end(JSON.stringify({ detail: 'max_tokens_exceeded' })); }
+        if (seen.at(-1)!.body.state === 'bad') { res.statusCode = 400; return res.end(JSON.stringify({ detail: { error_type: 'authentication_error', message: 'Must supply an API key!' } })); }
         return res.end(JSON.stringify({ model: 'jev-latest', answers: { q0: { type: 'noul', noul: 0.98 }, q1: { type: 'choice', choice: 'o1', confidence: 0.7, probabilities: { o0: 0.2, o1: 0.8 } } }, usage: { input_tokens: 1000, output_tokens: 12 } }));
       });
     });
@@ -117,7 +117,7 @@ describe('Jev', () => {
       expect(asked.answers).toMatchObject([{ choice: 'yes', certainty: 0.98 }, { choice: 'o1', certainty: 0.8 }]);
       expect(asked.cost).toBeCloseTo(0.000042, 9);
       expect(seen.at(-1)).toMatchObject({ url: 'POST /v1/systemone', key: 'Bearer secret', body: { model: 'jev-latest', state: 'Text.', questions: { q0: { type: 'noul' }, q1: { type: 'choice', criteria: { o0: null } } } } });
-      await expect(decider.ask({ ref, runId: null, text: 'bad', questions: [{ text: 'Is it?', options: ['yes', 'no'] }] })).rejects.toThrow('Jev answered 400: max_tokens_exceeded.');
+      await expect(decider.ask({ ref, runId: null, text: 'bad', questions: [{ text: 'Is it?', options: ['yes', 'no'] }] })).rejects.toThrow('Jev answered 400: Must supply an API key!.');
     } finally { server.close(); }
   });
 });

@@ -239,7 +239,7 @@ export class Decider {
         const reply = await response.json().catch(() => null) as any;
         if (!response.ok) {
           refused = response.status >= 400 && response.status < 500;
-          const said = reply?.error?.message ?? reply?.error ?? reply?.message ?? reply?.detail;
+          const said = reply?.error?.message ?? reply?.error ?? reply?.message ?? reply?.detail?.message ?? reply?.detail;
           throw new DecisionError(`${row.name} answered ${response.status}${said ? `: ${String(typeof said === 'string' ? said : JSON.stringify(said)).slice(0, 500)}` : ''}.`);
         }
         const read = wire.read(reply);
