@@ -9,6 +9,7 @@ import { describeFacts, type ToldFacts } from '../facts.js';
 import type { CodeRunner } from '../code.js';
 import type { Db } from '../db.js';
 import { parseJson } from '../db.js';
+import type { ModelSettings } from '../model-settings.js';
 import type { EventHub } from '../events.js';
 import type { Providers } from '../providers.js';
 import { InputError } from '../providers.js';
@@ -73,6 +74,8 @@ export interface AgentSeed {
   activated?: { by: string; task: Task | null } | null;
   /** 'voter': a decision model as a teammate. It answers what posts ask and writes nothing. */
   kind?: 'voter' | null;
+  /** How it uses its model; see model-settings.ts. */
+  settings?: ModelSettings;
   /** The decision model that picks this agent's steps, for one that is led by one. */
   lead?: { connectionId: string; connectionName: string; model: string } | null;
 }
@@ -177,6 +180,7 @@ interface AgentRt extends AgentSeed {
   compactAt: number;
   /** Ask the provider for readable reasoning; off once it has refused to give any. */
   askReasoning: boolean;
+  settings: ModelSettings;
   /** Whether the model takes pictures, PDFs, sound and video: unknown until it has answered a request that held one. */
   takes: Partial<Record<MediaKind, boolean>>;
   /** Pictures and other files in the conversation, oldest first. */
@@ -566,6 +570,7 @@ export class RunController {
         // Local models are often short on context and cost nothing to re-read, so theirs is trimmed every turn.
         compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
         askReasoning: true,
+        settings: seed.settings ?? {},
         takes: { ...Object.fromEntries(([['image', 'vision'], ['file', 'documents'], ['audio', 'audio'], ['video', 'video']] as const).filter(([, capability]) => seed.capabilities[capability] === false).map(([kind]) => [kind, false])), ...Object.fromEntries((['audio', 'video'] as const).filter((kind) => row && this.providers.cannotSend(row, kind)).map((kind) => [kind, false])) },
         media: [],
         announcedDown: false,
@@ -1055,6 +1060,8 @@ export class RunController {
     this.dropMedia(agent, () => '(removed: your model was changed; open it again if you need it)', () => true);
     agent.compactAt = row.kind === 'local' ? 0 : COMPACT_AT_CHARS;
     agent.askReasoning = true;
+    // Its options were for the model it had.
+    agent.settings = {};
     agent.system = null;
     agent.blocked = null;
     this.forgetSigned(agent, true);
@@ -1179,7 +1186,7 @@ export class RunController {
     if (agent.blocked && ['context', 'agent', 'absent'].includes(agent.blocked.kind)) return agent.blocked;
     const row = this.providers.row(agent.connectionId);
     if (!row) return { kind: 'unavailable', detail: `Connection ${agent.connectionName} no longer exists.` };
-    if (!this.ledger.ratesFor(agent.connectionId, agent.model)) {
+    if (!this.ledger.ratesFor(agent.connectionId, agent.model, agent.settings.fast)) {
       return { kind: 'rate', detail: `${agent.model} on ${row.name} has no rate set, so it cannot run against the dollar caps.` };
     }
     const cap = this.ledger.capState(agent.connectionId);
@@ -2031,6 +2038,7 @@ export class RunController {
       let providerState: ChatMessage['providerState'];
       const calls: ToolCall[] = [];
       const askReasoning = agent.askReasoning && row ? this.providers.reasoningOptions(row, agent.model) : undefined;
+      const options = row ? this.providers.callOptions(row, agent.model, agent.settings, agent.askReasoning) : { providerOptions: {} };
       try {
         if (!row) throw new Halt('blocked', { kind: 'unavailable', detail: `Connection ${agent.connectionName} no longer exists.` });
         const { tools } = agent;
@@ -2052,6 +2060,7 @@ export class RunController {
           agentId: agent.id,
           agentName: agent.name,
           model: agent.model,
+          fast: agent.settings.fast,
           attempt,
           inputTokens: agent.lastInput,
           forecast: this.providers.responsesApi(row) ? { maxOutput: model?.max_output_tokens ?? null } : undefined,
@@ -2085,7 +2094,8 @@ export class RunController {
           tools: agent.toolMode === 'native' ? tools : undefined,
           ...(turn.step && agent.toolMode === 'native' ? { toolChoice: { name: turn.step } } : {}),
           maxTokens: model?.max_output_tokens ?? undefined,
-          providerOptions: { ...(agent.toolMode === 'native' ? this.providers.toolOptions(row, tools) : undefined), ...askReasoning },
+          ...options,
+          providerOptions: { ...(agent.toolMode === 'native' ? this.providers.toolOptions(row, tools) : undefined), ...options.providerOptions },
           promptCache: { key: `${this.id}:${agent.id}` },
           signal: controller.signal,
         });
@@ -4022,6 +4032,7 @@ export class RunController {
       messages: agent.messages.length ? [{ role: 'system', content: this.systemFor(agent) }, ...(agent.toolMode === 'promptJson' ? agent.messages.map(toPromptJsonMessage) : agent.messages)] : [],
       tools: agent.tools,
       askReasoning: agent.askReasoning,
+      settings: agent.settings,
       teammates: this.agents.filter((other) => other !== agent).map((other) => other.name),
       unable: agent.blocked?.kind === 'absent' || agent.blocked?.kind === 'context' ? agent.blocked.detail : null,
     }));

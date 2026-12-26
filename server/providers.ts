@@ -6,9 +6,11 @@ import { modelFacts, reportedFacts, toldFacts, type ModelFacts, type ToldFacts }
 import { newId, type Db } from './db.js';
 import type { EventHub } from './events.js';
 import { FREE_PRESETS, validZone, type Allowance, type FreeState } from './free.js';
-import { seedRate } from './rates.js';
+import { bundledCatalog, findRate, seedRate } from './rates.js';
 import type { Ledger } from './usage.js';
-import { DECISION_FORMS, looksLikeDecision, type DecisionForm } from './decisions.js';
+import { DECISION_FORMS, alsoWrites, looksLikeDecision, type DecisionForm } from './decisions.js';
+import { kindsOf, type ModelKind } from './kinds.js';
+import { effortsFor, fastOption, takesSampling, type Effort, type ModelSettings } from './model-settings.js';
 
 export class InputError extends Error {
   readonly status = 400;
@@ -113,8 +115,12 @@ export interface ModelRow {
   /** What the provider reported when its models were last listed, as JSON. */
   capabilities: string | null;
   facts: string | null;
-  /** 1 for a decision model: it answers from fixed options and writes nothing. */
+  /** 1 for a decision model: it answers from fixed options. */
   decision: number;
+  /** 1 for a decision model that is an ordinary one as well. */
+  writes: number;
+  fast_input_rate: number | null;
+  fast_output_rate: number | null;
 }
 
 export interface ConnectionInput {
@@ -129,6 +135,21 @@ export interface ConnectionInput {
   apiKey?: unknown;
   /** 'openai', 'gemini' or 'systemone'; empty for what the provider has. */
   decisionForm?: unknown;
+}
+
+/** One model of a provider's list, with what is known about it before it is added. */
+export interface OfferedModel {
+  model: string;
+  added: boolean;
+  kinds: ModelKind[];
+  capabilities: Capabilities;
+  facts: ModelFacts;
+  /** Per million tokens. Null when neither the provider nor the app's own list says. */
+  price: { input: number; output: number; cachedInput: number | null; from: 'provider' | 'catalog' | 'local'; note: string | null } | null;
+  fast: boolean;
+  efforts: Effort[];
+  /** Why it cannot be added, if it cannot. */
+  blocked: string | null;
 }
 
 const DEFAULT_MANAGED_OUTPUT_TOKENS = 50000;
@@ -181,6 +202,17 @@ export function usesResponsesApi(baseUrl: string | null | undefined): boolean {
   }
 }
 
+const catalogOrNull = () => { try { return bundledCatalog(); } catch { return null; } };
+
+/** Per million tokens, from a provider whose model list has prices. OpenRouter's are dollars per token, as text. */
+function reportedPrice(provider: string, entry: unknown): { input: number; output: number; cachedInput: number | null } | null {
+  const pricing = provider === 'openrouter' ? (entry as { pricing?: Record<string, unknown> } | null)?.pricing : null;
+  if (!pricing) return null;
+  const perMillion = (value: unknown) => (value === undefined || value === null || value === '' || !(Number(value) >= 0) ? null : Number((Number(value) * 1e6).toPrecision(8)));
+  const [input, output] = [perMillion(pricing.prompt), perMillion(pricing.completion)];
+  return input === null || output === null ? null : { input, output, cachedInput: perMillion(pricing.input_cache_read) };
+}
+
 function optionalRate(value: unknown, label: string): number | null {
   if (value === null || value === undefined || value === '') return null;
   const number = Number(value);
@@ -191,7 +223,7 @@ function optionalRate(value: unknown, label: string): number | null {
 export class Providers {
   readonly handler: AIHandler;
   /** What each connection's latest model list said, for models that are added afterwards. */
-  private reported = new Map<string, Map<string, { capabilities: Capabilities; facts: ModelFacts }>>();
+  private reported = new Map<string, Map<string, { capabilities: Capabilities; facts: ModelFacts; price: { input: number; output: number; cachedInput: number | null } | null }>>();
 
   constructor(private db: Db, private ledger: Ledger, private hub: EventHub) {
     const keySource: KeySource = {
@@ -206,6 +238,15 @@ export class Providers {
     // Retries are the runner's job: each one is a model call that has to pass
     // the caps and the run limits, so the library must not retry on its own.
     this.handler = new AIHandler({ keySource, policy: offlinePolicy, retry: { maxAttempts: 1 } });
+    this.fillFast();
+  }
+
+  /** Models that were added before the app knew what faster service costs. */
+  private fillFast(): void {
+    for (const row of this.db.all<{ connection_id: string; model: string; provider: string }>("SELECT m.connection_id, m.model, c.provider FROM models m JOIN connections c ON c.id = m.connection_id WHERE m.rate_source = 'catalog' AND m.fast_input_rate IS NULL AND c.provider IN ('openai', 'anthropic')")) {
+      const fast = seedRate(row.provider, row.model)?.entry.fast;
+      if (fast) this.db.run('UPDATE models SET fast_input_rate = ?, fast_output_rate = ? WHERE connection_id = ? AND model = ?', fast.input, fast.output, row.connection_id, row.model);
+    }
   }
 
   row(id: string): ConnectionRow | undefined {
@@ -229,9 +270,15 @@ export class Providers {
     return env ? process.env[env[1]!]?.trim() || null : row.api_key;
   }
 
-  /** Whether a model answers from fixed options instead of writing. */
+  /** Whether a model answers from fixed options. */
   isDecision(connectionId: string, model: string): boolean {
     return !!this.db.get('SELECT 1 FROM models WHERE connection_id = ? AND model = ? AND decision = 1', connectionId, model);
+  }
+
+  /** Whether an agent with this model only answers: its model can do nothing else, or it was made to. */
+  answersOnly(connectionId: string, model: string, kind: string | null): boolean {
+    const row = this.db.get<{ decision: number; writes: number }>('SELECT decision, writes FROM models WHERE connection_id = ? AND model = ?', connectionId, model);
+    return row?.decision === 1 && (row.writes !== 1 || kind === 'decision');
   }
 
   /** Whether a connection reached a program on a computer this was moved from, and has not answered here yet. */
@@ -282,6 +329,13 @@ export class Providers {
         model: model.model,
         enabled: !!model.enabled,
         decision: model.decision === 1,
+        writes: model.decision !== 1 || model.writes === 1,
+        kinds: this.kinds(row, model),
+        efforts: effortsFor(row.provider, model.model, detectedCapabilities(row.provider, model.model, model.capabilities)),
+        sampling: takesSampling(row.provider, model.model, detectedCapabilities(row.provider, model.model, model.capabilities)),
+        /** What faster answers cost. Null when they cannot be had, or not at a price that is known. */
+        fastRates: fastOption(row.provider, this.responsesApi(row)) && model.fast_input_rate !== null && model.fast_output_rate !== null ? { input: model.fast_input_rate, output: model.fast_output_rate } : null,
+        fastPossible: fastOption(row.provider, this.responsesApi(row)) !== null,
         inputRate: model.input_rate,
         outputRate: model.output_rate,
         cachedInputRate: model.cached_input_rate,
@@ -297,6 +351,12 @@ export class Providers {
         free: this.freeView(row, model),
       })),
     };
+  }
+
+  private kinds(row: ConnectionRow, model: ModelRow): ModelKind[] {
+    if (model.decision === 1) return model.writes === 1 ? ['full', 'decision'] : ['decision'];
+    const kinds = kindsOf(row.provider, model.model, detectedCapabilities(row.provider, model.model, model.capabilities)).filter((kind) => kind !== 'decision');
+    return kinds.length ? kinds : ['full'];
   }
 
   /** Null for a model that is only ever paid for. */
@@ -512,6 +572,31 @@ export class Providers {
     return undefined;
   }
 
+  /**
+   * What goes into a request for the way an agent uses its model. The library
+   * has an effort of its own, but it replaces what asks for readable reasoning,
+   * and does not know the newest models, so providers whose form is known here
+   * are given it directly.
+   */
+  callOptions(row: ConnectionRow, model: string, settings: ModelSettings, askReasoning: boolean): { temperature?: number; topP?: number; reasoningEffort?: Effort; providerOptions: Record<string, unknown> } {
+    const { effort, temperature, topP, extra } = settings;
+    const asked = askReasoning ? this.reasoningOptions(row, model) : undefined;
+    const options: Record<string, any> = { ...extra, ...asked };
+    let general: Effort | undefined;
+    if (effort) {
+      if (this.responsesApi(row)) options.reasoning = { ...options.reasoning, effort };
+      else if (row.provider === 'anthropic') options.output_config = { effort };
+      else if (row.provider === 'google') {
+        const major = /^(?:models\/)?gemini-(\d+)/.exec(model)?.[1];
+        const how = major !== undefined && Number(major) < 3 ? { thinkingBudget: { minimal: 1024, low: 2048, medium: 8192 }[effort as 'low'] ?? 16384 } : { thinkingLevel: ['none', 'xhigh', 'max'].includes(effort) ? (effort === 'none' ? 'minimal' : 'high') : effort };
+        options.generationConfig = { ...options.generationConfig, thinkingConfig: { ...options.generationConfig?.thinkingConfig, ...how } };
+      } else general = effort;
+    }
+    if (extra?.generationConfig) options.generationConfig = { ...extra.generationConfig as object, ...options.generationConfig };
+    if (settings.fast) Object.assign(options, fastOption(row.provider, this.responsesApi(row)) ?? {});
+    return { ...(temperature !== undefined ? { temperature } : {}), ...(topP !== undefined ? { topP } : {}), ...(general ? { reasoningEffort: general } : {}), providerOptions: options };
+  }
+
   /** The connection as the model library wants it. The key is only ever a reference here. */
   connection(row: ConnectionRow, transport?: typeof fetch): Connection {
     return {
@@ -539,10 +624,24 @@ export class Providers {
     return result;
   }
 
-  /** What is known about models that are not on the connection yet, for choosing one. */
-  factsAbout(id: string, models: string[]): Record<string, ModelFacts> {
-    const provider = this.row(id)?.provider ?? '';
-    return Object.fromEntries(models.map((model) => [model, { ...modelFacts(provider, model, null), ...this.reported.get(id)?.get(model)?.facts }]));
+  /** The provider's whole list, with what each model can do and costs, for choosing before adding. */
+  offered(id: string, models: string[]): OfferedModel[] {
+    const row = this.row(id);
+    if (!row) throw new InputError('Unknown connection.');
+    const added = new Set(this.models(id).map((model) => model.model));
+    const catalog = catalogOrNull();
+    return [...new Set([...models, ...added])].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((model) => {
+      const told = this.reported.get(id)?.get(model);
+      const capabilities = detectedCapabilities(row.provider, model, told ? JSON.stringify(told.capabilities) : null);
+      const entry = catalog && findRate(catalog, row.provider, model);
+      const price = told?.price ? { ...told.price, from: 'provider' as const, note: null }
+        : entry ? { input: entry.input, output: entry.output, cachedInput: entry.cachedInput ?? null, from: 'catalog' as const, note: entry.note ?? null }
+          : row.kind === 'local' ? { input: 0, output: 0, cachedInput: null, from: 'local' as const, note: null } : null;
+      return {
+        model, added: added.has(model), kinds: kindsOf(row.provider, model, capabilities), capabilities, facts: { ...modelFacts(row.provider, model, null), ...told?.facts }, price,
+        fast: !!entry?.fast && fastOption(row.provider, this.responsesApi(row)) !== null, efforts: effortsFor(row.provider, model, capabilities), blocked: reachesInternet(row.provider, model, row.base_url),
+      };
+    });
   }
 
   async availableModels(id: string): Promise<string[]> {
@@ -564,12 +663,13 @@ export class Providers {
 
   /** Keep what a provider's model list says about its models. */
   private learn(row: ConnectionRow, entries: unknown[]): void {
-    const known = new Map<string, { capabilities: Capabilities; facts: ModelFacts }>();
+    const known = new Map<string, { capabilities: Capabilities; facts: ModelFacts; price: { input: number; output: number; cachedInput: number | null } | null }>();
     for (const entry of entries) {
       const id = (entry as { id?: unknown } | null)?.id;
       const capabilities = reportedCapabilities(row.provider, entry);
       const facts = reportedFacts(row.provider, entry);
-      if (typeof id === 'string' && Object.keys({ ...capabilities, ...facts }).length) known.set(id, { capabilities, facts });
+      const price = reportedPrice(row.provider, entry);
+      if (typeof id === 'string' && (price || Object.keys({ ...capabilities, ...facts }).length)) known.set(id, { capabilities, facts, price });
     }
     this.reported.set(row.id, known);
     let changed = false;
@@ -597,7 +697,7 @@ export class Providers {
   }
 
   /** Add a model to a connection (seeding its rates from the bundled catalog) or edit its rates. */
-  saveModel(id: string, model: string, input: { enabled?: unknown; inputRate?: unknown; outputRate?: unknown; cachedInputRate?: unknown; cacheWriteRate?: unknown; maxOutputTokens?: unknown; decision?: unknown }) {
+  saveModel(id: string, model: string, input: { enabled?: unknown; inputRate?: unknown; outputRate?: unknown; cachedInputRate?: unknown; cacheWriteRate?: unknown; maxOutputTokens?: unknown; decision?: unknown; writes?: unknown; fastInputRate?: unknown; fastOutputRate?: unknown }) {
     const row = this.row(id);
     if (!row) throw new InputError('Unknown connection.');
     const name = model.trim();
@@ -610,8 +710,8 @@ export class Providers {
       const reported = this.reported.get(id)?.get(name);
       const local = row.kind === 'local';
       this.db.run(
-        `INSERT INTO models (connection_id, model, enabled, input_rate, output_rate, cached_input_rate, cache_write_rate, max_output_tokens, effective_date, rate_source, catalog_version, capabilities, facts, decision)
-         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO models (connection_id, model, enabled, input_rate, output_rate, cached_input_rate, cache_write_rate, max_output_tokens, effective_date, rate_source, catalog_version, capabilities, facts, decision, writes, fast_input_rate, fast_output_rate)
+         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id, name,
         seeded?.entry.input ?? (local ? 0 : null),
         seeded?.entry.output ?? (local ? 0 : null),
@@ -624,7 +724,8 @@ export class Providers {
         reported ? JSON.stringify(reported.capabilities) : null,
         reported ? JSON.stringify(reported.facts) : null,
         // A guess from its name. The user can say otherwise.
-        looksLikeDecision(name) ? 1 : 0,
+        looksLikeDecision(name, row.provider) ? 1 : 0, alsoWrites(name) ? 1 : 0,
+        seeded?.entry.fast?.input ?? null, seeded?.entry.fast?.output ?? null,
       );
     }
     if ('decision' in input) {
@@ -632,6 +733,12 @@ export class Providers {
       const user = decision ? null : this.db.get<{ name: string }>('SELECT name FROM agents WHERE lead_connection_id = ? AND lead_model = ? AND deleted_at IS NULL LIMIT 1', id, name);
       if (user) throw new InputError(`${user.name} is led by this model, which only a decision model can do.`);
       this.db.run('UPDATE models SET decision = ? WHERE connection_id = ? AND model = ?', decision ? 1 : 0, id, name);
+    }
+    if ('writes' in input) this.db.run('UPDATE models SET writes = ? WHERE connection_id = ? AND model = ?', input.writes === true ? 1 : 0, id, name);
+    if ('fastInputRate' in input || 'fastOutputRate' in input) {
+      const now = this.db.get<ModelRow>('SELECT * FROM models WHERE connection_id = ? AND model = ?', id, name)!;
+      const next = [input.fastInputRate === undefined ? now.fast_input_rate : optionalRate(input.fastInputRate, 'Fast input rate'), input.fastOutputRate === undefined ? now.fast_output_rate : optionalRate(input.fastOutputRate, 'Fast output rate')] as const;
+      this.db.run('UPDATE models SET fast_input_rate = ?, fast_output_rate = ? WHERE connection_id = ? AND model = ?', ...next, id, name);
     }
     const touchesRates = ['inputRate', 'outputRate', 'cachedInputRate', 'cacheWriteRate'].some((key) => key in input);
     if (touchesRates) {

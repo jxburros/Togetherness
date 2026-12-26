@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { storedSettings } from '../model-settings.js';
 import { Board } from '../board.js';
 import { storedFacts } from '../facts.js';
 import { isCapabilityView, storedCapabilities, type CapabilityView } from '../capabilities.js';
@@ -125,6 +126,7 @@ interface RunAgentRow {
   may_move: number;
   kind: string | null;
   lead: string | null;
+  settings: string | null;
 }
 
 interface HandoffRow {
@@ -300,13 +302,15 @@ export class RunManager {
     const secrets = secretsFor(input.secrets, ids);
     const seeds: Array<AgentSeed & { look: number; picture: string | null; version: number; profile: ShownProfile }> = [];
     for (const [position, id] of [...ids, ...standbyIds].entries()) {
-      const agent = this.db.get<{ id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null; sunset_at: number | null; version: number; may_move: number; lead_connection_id: string | null; lead_model: string | null }>(
+      const agent = this.db.get<{ id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null; sunset_at: number | null; version: number; may_move: number; lead_connection_id: string | null; lead_model: string | null; settings: string | null; kind: string | null }>(
         'SELECT * FROM agents WHERE id = ? AND deleted_at IS NULL', id,
       );
       if (!agent) throw new InputError('One of the selected agents no longer exists.');
       if (agent.sunset_at !== null) throw new InputError(`${agent.name} is sunset and joins no new run. Its successor can.`);
       const standby = standbyIds.includes(id);
-      const voter = this.providers.isDecision(agent.connection_id, agent.model);
+      const voter = this.providers.answersOnly(agent.connection_id, agent.model, agent.kind);
+      const settings = voter ? {} : storedSettings(agent.settings);
+      if (settings.fast && !this.ledger.ratesFor(agent.connection_id, agent.model, true)) throw new InputError(`${agent.name} is set to Fast, and there is no fast price for ${agent.model}. Enter one under Providers, or set its speed back to Standard.`);
       if (voter && standby) throw new InputError(`${agent.name} is a decision model, which answers and cannot write, so it cannot stand by. Put it on the team.`);
       const problem = this.problemWith(agent.name, agent.connection_id, agent.model) ?? this.notFree(agent.name, agent.connection_id, agent.model, spending)
         ?? (voter ? this.decider.problem({ connectionId: agent.connection_id, model: agent.model }) : null)
@@ -317,7 +321,7 @@ export class RunManager {
       seeds.push({
         id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, secret: secrets.get(agent.id) ?? null, look: agent.look, picture: agent.picture,
         capabilities: { ...this.providers.capabilitiesOf(conn.id, agent.model), ...storedCapabilities(agent.capabilities) }, facts: this.providers.factsFor(conn.id, agent.model),
-        profile: this.agents.shown(agent.id), mayMove: agent.may_move === 1, standby, kind: voter ? 'voter' : null, lead, version: agent.version,
+        profile: this.agents.shown(agent.id), mayMove: agent.may_move === 1, standby, kind: voter ? 'voter' : null, lead, version: agent.version, settings,
       });
     }
     const names = seeds.map((seed) => seed.name.toLowerCase());
@@ -357,9 +361,9 @@ export class RunManager {
       );
       for (const seed of seeds) {
         this.db.run(
-          'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions, look, picture, capabilities, facts, secret, standby, profile, agent_version, may_move, kind, lead, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions, look, picture, capabilities, facts, secret, standby, profile, agent_version, may_move, kind, lead, settings, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           id, seed.id, seed.position, seed.name, seed.connectionId, seed.connectionName, seed.model, seed.instructions, seed.look, seed.picture, JSON.stringify(seed.capabilities), JSON.stringify(seed.facts), seed.secret,
-          seed.standby ? 1 : 0, JSON.stringify(seed.profile), seed.version, seed.mayMove ? 1 : 0, seed.kind ?? null, seed.lead ? JSON.stringify(seed.lead) : null, seed.standby ? 'standby' : seed.kind === 'voter' ? 'waiting' : 'ready',
+          seed.standby ? 1 : 0, JSON.stringify(seed.profile), seed.version, seed.mayMove ? 1 : 0, seed.kind ?? null, seed.lead ? JSON.stringify(seed.lead) : null, seed.settings && Object.keys(seed.settings).length ? JSON.stringify(seed.settings) : null, seed.standby ? 'standby' : seed.kind === 'voter' ? 'waiting' : 'ready',
         );
       }
     });
@@ -453,7 +457,7 @@ export class RunManager {
         id: agent.agent_id, position: agent.position, name: agent.name, connectionId: agent.connection_id, connectionName: agent.connection_name, model: agent.model, instructions: agent.instructions, secret: agent.secret,
         capabilities: storedCapabilities(agent.capabilities),
         facts: storedFacts(agent.facts),
-        profile: storedProfile(agent.profile), mayMove: agent.may_move !== 0, standby: agent.standby === 1, kind: agent.kind === 'voter' ? 'voter' as const : null, lead: parseJson<AgentSeed['lead']>(agent.lead, null),
+        profile: storedProfile(agent.profile), mayMove: agent.may_move !== 0, standby: agent.standby === 1, kind: agent.kind === 'voter' ? 'voter' as const : null, lead: parseJson<AgentSeed['lead']>(agent.lead, null), settings: storedSettings(agent.settings),
         activated: agent.standby === 1 && agent.activated_at !== null ? { by: agent.activated_by ?? 'Jeffrey', task: parseJson<Task | null>(agent.task, null) } : null,
         ...(onTeam ? { earlier: { turns: agent.turns, calls: agent.calls, absent: this.problemWith(agent.name, agent.connection_id, agent.model) } } : {}),
       };
@@ -732,6 +736,7 @@ export class RunManager {
         /** A decision model as a teammate: it answers and cannot write. */
         voter: agent.kind === 'voter',
         lead: parseJson<{ connectionName: string; model: string } | null>(agent.lead, null),
+        settings: storedSettings(agent.settings),
         agentVersion: agent.agent_version,
         profile: storedProfile(agent.profile),
         sawOwn: agent.saw_own === 1,

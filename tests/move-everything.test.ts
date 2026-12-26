@@ -42,7 +42,7 @@ const TABLES: Record<string, 'moves' | 'moves, with its paths changed' | 'stays 
 
 /** Every page's data, by the route that serves it. `:run` and `:agent` are filled in with each of them. */
 const PAGES = [
-  '/connections', '/free-presets', '/agents', '/agents/deleted', '/skills', '/agents/:agent', '/setups', '/runs/:run/setup', '/runs', '/runs/:run', '/runs/:run/files',
+  '/connections', '/free-presets', '/agents', '/agents/deleted', '/skills', '/models/used', '/models/history?model=fake-team', '/agents/:agent', '/setups', '/runs/:run/setup', '/runs', '/runs/:run', '/runs/:run/files',
   '/runs/:run/decisions', '/labels', '/badges', '/awards', '/space-tools', '/global-boards', '/global-boards/:board', '/runs/:run/export/parts', '/agents/:agent/export/parts',
 ];
 /** Routes that are not compared as pages, and why. */
@@ -72,7 +72,7 @@ describe('moving everything', () => {
   it('knows every table and every page', () => {
     const source = fs.readFileSync(new URL('../server/app.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/api\.get\('([^']+)'/g)].map((match) => match[1]!);
-    const known = new Set([...PAGES.map((route) => route.replace(/:(run|agent|board)\b/g, ':id')), ...Object.keys(NOT_PAGES)]);
+    const known = new Set([...PAGES.map((route) => route.split('?')[0]!.replace(/:(run|agent|board)\b/g, ':id')), ...Object.keys(NOT_PAGES)]);
     expect(routes.filter((route) => !known.has(route)), 'pages this test does not know: say here whether a move has to carry them').toEqual([]);
   });
 

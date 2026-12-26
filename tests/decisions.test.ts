@@ -57,7 +57,7 @@ describe('the three forms of request', () => {
     const { decider } = h!.app.runs;
     const many = Array.from({ length: 150 }, (_unused, index) => ({ text: `Question ${index}?`, options: ['yes', 'no'] }));
     expect((await decider.ask({ ref: model, runId: null, text: 'Short.', questions: many })).answers).toHaveLength(150);
-    expect(h!.fake.decisions.map((request) => request.questions.length)).toEqual([100, 50]);
+    expect(h!.fake.decisions.map((request) => request.questions.length)).toEqual([64, 64, 22]);
     // A question it declines has no answer; the rest do.
     expect((await decider.ask({ ref: model, runId: null, text: 'Short.', questions: [{ text: 'Which?', options: ['a', 'b', 'c'] }, { text: 'Is it?', options: ['yes', 'no'] }] })).answers.map((answer) => answer.choice)).toEqual([null, 'yes']);
     const before = h!.fake.decisions.length;

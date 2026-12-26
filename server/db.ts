@@ -844,6 +844,17 @@ export class Db {
     // Which form of request its decision models take: 'openai', 'gemini' or 'systemone'. Null as its provider has it.
     add('connections', [['decision_form', 'TEXT']]);
     add('models', [['decision', 'INTEGER NOT NULL DEFAULT 0']]);
+    // ---- 0.23.0: how agents use their model, models that decide and write, and faster service ----
+    // What the user chose of effort, speed and other options, as JSON; see model-settings.ts. Null for the provider's defaults.
+    add('agents', [['settings', 'TEXT'],
+      // What a limited agent is: 'decision' for one that only answers. Null for one that writes, and for a model that can only be one of them.
+      ['kind', 'TEXT']]);
+    add('run_agents', [['settings', 'TEXT']]);
+    add('models', [
+      // 1 for a decision model that is an ordinary model as well.
+      ['writes', 'INTEGER NOT NULL DEFAULT 0'],
+      // What its provider charges for faster answers. Null when it has no such service, or its price is not known.
+      ['fast_input_rate', 'REAL'], ['fast_output_rate', 'REAL']]);
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {
       this.raw.exec("UPDATE models SET max_output_tokens = 50000 WHERE max_output_tokens = 16000 AND connection_id IN (SELECT id FROM connections WHERE kind = 'managed')");
@@ -863,6 +874,12 @@ export class Db {
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 3) {
       this.raw.exec('UPDATE agents SET locked_at = (SELECT MIN(started_at) FROM requests WHERE requests.agent_id = agents.id AND requests.run_id IS NOT NULL) WHERE locked_at IS NULL');
       this.raw.exec('PRAGMA user_version = 3');
+    }
+    // Once only: GPT-6 Luna was taken for a decision model and nothing else. Agents that were made to answer stay so.
+    if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version === 3) {
+      this.raw.exec(`UPDATE agents SET kind = 'decision' WHERE EXISTS (SELECT 1 FROM models m WHERE m.connection_id = agents.connection_id AND m.model = agents.model AND m.decision = 1 AND m.model LIKE 'gpt-6-luna%')`);
+      this.raw.exec("UPDATE models SET writes = 1 WHERE decision = 1 AND model LIKE 'gpt-6-luna%'");
+      this.raw.exec('PRAGMA user_version = 4');
     }
   }
 

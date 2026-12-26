@@ -6,6 +6,7 @@ import { agentTotals } from './history.js';
 import { nextLook, prunePictures, savePicture } from './pictures.js';
 import { InputError, type Providers } from './providers.js';
 import { setTags, tagsByAgent } from './tags.js';
+import { readSettings, settingsWords, storedSettings } from './model-settings.js';
 
 /**
  * Agents as the user keeps them. One agent is meant to be one steady
@@ -56,13 +57,13 @@ export interface Mark { id: number; at: number; kind: ChangeKind; heavy: boolean
 interface AgentRow {
   id: string; name: string; connection_id: string; model: string; instructions: string; look: number; picture: string | null; capabilities: string | null; created_at: number; deleted_at: number | null;
   starred: number; archived_at: number | null; description: string; description_inherited: number; locked_at: number | null; version: number; sunset_at: number | null; succeeds: string | null; may_move: number;
-  lead_connection_id: string | null; lead_model: string | null;
+  lead_connection_id: string | null; lead_model: string | null; settings: string | null; kind: string | null;
 }
 
 interface SkillRow { name: string; level: Level | null; remark: string; inherited: number }
 
 /** The fields that make an agent who it is. They are what a lock holds. */
-const LOCKED: Record<string, string> = { name: 'Name', model: 'Model', instructions: 'Instructions', capabilities: 'Corrections to its capabilities', lead: 'The decision model that leads it' };
+const LOCKED: Record<string, string> = { name: 'Name', model: 'Model', instructions: 'Instructions', capabilities: 'Corrections to its capabilities', lead: 'The decision model that leads it', settings: 'Options of its model', kind: 'What it is for' };
 
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII', 'XIII', 'XIV', 'XV', 'XVI', 'XVII', 'XVIII', 'XIX', 'XX'];
 
@@ -94,6 +95,10 @@ export class Agents {
     return !!connectionId && !!model && !!this.db.get('SELECT 1 FROM models WHERE connection_id = ? AND model = ? AND decision = 1', connectionId, model);
   }
 
+  private answersOnly(row: Pick<AgentRow, 'connection_id' | 'model' | 'kind'>): boolean {
+    return this.providers.answersOnly(row.connection_id, row.model, row.kind);
+  }
+
   private view(row: AgentRow) {
     return {
       createdAt: row.created_at, starred: row.starred === 1, archived: row.archived_at !== null, id: row.id, name: row.name, connectionId: row.connection_id, model: row.model, instructions: row.instructions,
@@ -101,7 +106,8 @@ export class Agents {
       description: row.description, descriptionInherited: row.description_inherited === 1,
       locked: row.locked_at !== null, lockedAt: row.locked_at, version: row.version, sunsetAt: row.sunset_at, succeeds: row.succeeds, mayMove: row.may_move === 1,
       /** Its model answers from fixed options and writes nothing. */
-      decider: this.isDecision(row.connection_id, row.model),
+      decider: this.answersOnly(row), kind: this.answersOnly(row) ? 'decision' : null,
+      settings: storedSettings(row.settings),
       lead: row.lead_connection_id && row.lead_model ? { connectionId: row.lead_connection_id, model: row.lead_model } : null,
     };
   }
@@ -113,7 +119,7 @@ export class Agents {
     const skills = new Map<string, number>();
     for (const row of this.db.all<{ agent_id: string; n: number }>('SELECT agent_id, COUNT(*) AS n FROM agent_skills WHERE level IS NOT NULL GROUP BY agent_id')) skills.set(row.agent_id, row.n);
     return this.db.all<AgentRow>('SELECT * FROM agents WHERE deleted_at IS NULL ORDER BY created_at')
-      .map((row) => ({ ...this.view(row), skills: skills.get(row.id) ?? 0, tags: tags.get(row.id) ?? [], badges: badges.get(row.id) ?? [], ...(totals.get(row.id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0 }) }));
+      .map((row) => ({ ...this.view(row), skills: skills.get(row.id) ?? 0, tags: tags.get(row.id) ?? [], badges: badges.get(row.id) ?? [], ...(totals.get(row.id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0, spent: [] }) }));
   }
 
   /** Names of skills the user has used before, most used first. */
@@ -180,9 +186,10 @@ export class Agents {
       const given = body.lead as { connectionId?: unknown; model?: unknown } | null;
       lead = given && given.model ? { connectionId: String(given.connectionId ?? ''), model: String(given.model) } : null;
       if (lead && !this.isDecision(lead.connectionId, lead.model)) throw new InputError('Only a decision model can lead an agent. Mark the model as one on its connection first.');
-      if (lead && this.isDecision(connectionId, model)) throw new InputError('An agent that is led by a decision model needs an ordinary model to write with.');
+      if (lead && this.providers.answersOnly(connectionId, model, body.kind === 'decision' ? 'decision' : null)) throw new InputError('An agent that is led by a decision model needs an ordinary model to write with.');
     }
-    return { name, connectionId, model, instructions: String(body.instructions ?? ''), capabilities: capabilities && (Object.keys(capabilities).length ? JSON.stringify(capabilities) : null), lead };
+    return { name, connectionId, model, instructions: String(body.instructions ?? ''), capabilities: capabilities && (Object.keys(capabilities).length ? JSON.stringify(capabilities) : null), lead,
+      settings: body.settings === undefined ? undefined : readSettings(body.settings), kind: body.kind === undefined ? undefined : body.kind === 'decision' ? 'decision' : null };
   }
 
   create(body: Record<string, unknown>): { id: string } {
@@ -190,8 +197,8 @@ export class Agents {
     const id = newId('agent');
     this.db.tx(() => {
       const picture = body.picture ? savePicture(this.db, body.picture) : null;
-      this.db.run('INSERT INTO agents (id, name, connection_id, model, instructions, look, picture, capabilities, created_at, may_move, lead_connection_id, lead_model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        id, fields.name, fields.connectionId, fields.model, fields.instructions, nextLook(this.db), picture, fields.capabilities ?? null, Date.now(), body.mayMove === false ? 0 : 1, fields.lead?.connectionId ?? null, fields.lead?.model ?? null);
+      this.db.run('INSERT INTO agents (id, name, connection_id, model, instructions, look, picture, capabilities, created_at, may_move, lead_connection_id, lead_model, settings, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        id, fields.name, fields.connectionId, fields.model, fields.instructions, nextLook(this.db), picture, fields.capabilities ?? null, Date.now(), body.mayMove === false ? 0 : 1, fields.lead?.connectionId ?? null, fields.lead?.model ?? null, fields.settings && Object.keys(fields.settings).length ? JSON.stringify(fields.settings) : null, fields.kind ?? null);
       if (body.tags !== undefined) setTags(this.db, id, body.tags);
       if (body.description !== undefined || body.skills !== undefined) this.writeProfile(id, body, false);
     });
@@ -216,6 +223,11 @@ export class Agents {
       // Corrections made by hand were about the old model.
       const capabilities = fields.capabilities !== undefined ? fields.capabilities : sameModel ? before.capabilities : null;
       const lead = fields.lead === undefined ? (before.lead_connection_id && before.lead_model ? { connectionId: before.lead_connection_id, model: before.lead_model } : null) : fields.lead;
+      // Options are for one model, like corrections.
+      const settings = fields.settings ?? (sameModel ? storedSettings(before.settings) : {});
+      const kind = fields.kind === undefined ? (sameModel ? before.kind : null) : fields.kind;
+      const role = (only: boolean) => (only ? 'Only answers, as a decision model' : 'Reads, writes and uses tools');
+      const [wasOnly, isOnly] = [this.answersOnly(before), this.providers.answersOnly(fields.connectionId, fields.model, kind)];
       const leadWords = (one: { connectionId: string; model: string } | null) => (one ? this.modelWords(one.connectionId, one.model) : 'None');
       const canWords = (text: string | null) => Object.entries(storedCapabilities(text)).map(([key, value]) => `${key}: ${value ? 'yes' : 'no'}`).join(', ') || 'None';
       const changes: Change[] = [
@@ -223,6 +235,8 @@ export class Agents {
         ...(!sameModel ? [{ field: 'model', before: this.modelWords(before.connection_id, before.model), after: this.modelWords(fields.connectionId, fields.model) }] : []),
         ...(before.instructions !== fields.instructions ? [{ field: 'instructions', before: before.instructions, after: fields.instructions }] : []),
         ...(canWords(before.capabilities) !== canWords(capabilities) ? [{ field: 'capabilities', before: canWords(before.capabilities), after: canWords(capabilities) }] : []),
+        ...(settingsWords(storedSettings(before.settings)) !== settingsWords(settings) ? [{ field: 'settings', before: settingsWords(storedSettings(before.settings)), after: settingsWords(settings) }] : []),
+        ...(sameModel && wasOnly !== isOnly ? [{ field: 'kind', before: role(wasOnly), after: role(isOnly) }] : []),
         ...(leadWords(lead) !== leadWords(before.lead_connection_id && before.lead_model ? { connectionId: before.lead_connection_id, model: before.lead_model } : null)
           ? [{ field: 'lead', before: leadWords(before.lead_connection_id && before.lead_model ? { connectionId: before.lead_connection_id, model: before.lead_model } : null), after: leadWords(lead) }] : []),
       ];
@@ -239,8 +253,8 @@ export class Agents {
         version += 1;
         this.mark(id, kind, true, changes, reason, version);
       }
-      this.db.run('UPDATE agents SET name = ?, connection_id = ?, model = ?, instructions = ?, capabilities = ?, lead_connection_id = ?, lead_model = ?, version = ? WHERE id = ?',
-        fields.name, fields.connectionId, fields.model, fields.instructions, capabilities, lead?.connectionId ?? null, lead?.model ?? null, version, id);
+      this.db.run('UPDATE agents SET name = ?, connection_id = ?, model = ?, instructions = ?, capabilities = ?, lead_connection_id = ?, lead_model = ?, version = ?, settings = ?, kind = ? WHERE id = ?',
+        fields.name, fields.connectionId, fields.model, fields.instructions, capabilities, lead?.connectionId ?? null, lead?.model ?? null, version, Object.keys(settings).length ? JSON.stringify(settings) : null, kind, id);
       if (typeof body.mayMove === 'boolean') this.db.run('UPDATE agents SET may_move = ? WHERE id = ?', body.mayMove ? 1 : 0, id);
       if (body.tags !== undefined) setTags(this.db, id, body.tags);
       // Leaving `picture` out keeps the current one; null goes back to the default block.
@@ -351,15 +365,16 @@ export class Agents {
     const model = String(body.model ?? '').trim();
     if (!this.providers.row(connectionId) || !this.providers.models(connectionId).some((candidate) => candidate.model === model)) throw new InputError('Choose the model the successor should use: one of those added to a connection.');
     if (connectionId === from.connection_id && model === from.model) throw new InputError(`That is the model ${from.name} has. A successor carries on with another one.`);
-    if (this.isDecision(connectionId, model) !== this.isDecision(from.connection_id, from.model)) throw new InputError(this.isDecision(from.connection_id, from.model) ? `${from.name} is a decision model, so its successor has to be one too.` : 'A decision model cannot carry on from an agent that writes.');
+    const only = this.answersOnly(from);
+    if (only ? !this.isDecision(connectionId, model) : this.providers.answersOnly(connectionId, model, null)) throw new InputError(only ? `${from.name} is a decision model, so its successor has to be one too.` : 'A decision model cannot carry on from an agent that writes.');
     const given = typeof body.name === 'string' ? body.name.trim() : '';
     const name = given || this.nextName(from.name);
     if (name.length > 40 || /[\n@,]/.test(name)) throw new InputError('Agent names are at most 40 characters, without commas, @ or line breaks.');
     if (name.toLowerCase() === from.name.toLowerCase()) throw new InputError(`Give the successor another name than ${from.name}: both can have posts on the same global board, where only the name tells them apart.`);
     const next = newId('agent');
     this.db.tx(() => {
-      this.db.run('INSERT INTO agents (id, name, connection_id, model, instructions, look, picture, capabilities, created_at, description, description_inherited, succeeds, may_move, lead_connection_id, lead_model) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)',
-        next, name, connectionId, model, from.instructions, from.look, from.picture, Date.now(), from.description, from.description ? 1 : 0, id, from.may_move, from.lead_connection_id, from.lead_model);
+      this.db.run('INSERT INTO agents (id, name, connection_id, model, instructions, look, picture, capabilities, created_at, description, description_inherited, succeeds, may_move, lead_connection_id, lead_model, kind) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)',
+        next, name, connectionId, model, from.instructions, from.look, from.picture, Date.now(), from.description, from.description ? 1 : 0, id, from.may_move, from.lead_connection_id, from.lead_model, only ? 'decision' : null);
       this.db.run('INSERT INTO agent_tags (agent_id, tag) SELECT ?, tag FROM agent_tags WHERE agent_id = ?', next, id);
       this.db.run('INSERT INTO agent_skills (agent_id, name, level, remark, inherited, position) SELECT ?, name, level, remark, 1, position FROM agent_skills WHERE agent_id = ?', next, id);
       this.mark(id, 'successor', false, [{ field: 'successor', before: '', after: name }]);

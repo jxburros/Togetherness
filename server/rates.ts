@@ -9,6 +9,8 @@ export interface CatalogEntry {
   output: number;
   cachedInput?: number | null;
   cacheWrite?: number | null;
+  /** What the provider charges for its faster service, where it has one. */
+  fast?: { input: number; output: number };
   source?: string;
   note?: string;
 }
@@ -121,9 +123,10 @@ export async function applyCatalogRates(db: Db, connectionId: string, models: st
     const entry = findRate(catalog, conn.provider, model);
     if (!entry) continue;
     applied += db.run(
-      `UPDATE models SET input_rate = ?, output_rate = ?, cached_input_rate = ?, cache_write_rate = ?, effective_date = ?, rate_source = 'catalog', catalog_version = ?
+      `UPDATE models SET input_rate = ?, output_rate = ?, cached_input_rate = ?, cache_write_rate = ?, effective_date = ?, rate_source = 'catalog', catalog_version = ?,
+         fast_input_rate = COALESCE(?, fast_input_rate), fast_output_rate = COALESCE(?, fast_output_rate)
        WHERE connection_id = ? AND model = ?`,
-      entry.input, entry.output, entry.cachedInput ?? null, entry.cacheWrite ?? null, catalog.effectiveDate, catalog.version, connectionId, model,
+      entry.input, entry.output, entry.cachedInput ?? null, entry.cacheWrite ?? null, catalog.effectiveDate, catalog.version, entry.fast?.input ?? null, entry.fast?.output ?? null, connectionId, model,
     ).changes;
   }
   return applied;

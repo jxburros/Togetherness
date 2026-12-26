@@ -100,6 +100,14 @@ export function cappedCost(row: RequestRow): number {
 const tokensOf = (row: RequestRow) => (row.prov_input === null && row.prov_output === null ? row.app_input + row.app_output : (row.prov_input ?? 0) + (row.prov_output ?? 0));
 const worthOf = (row: RequestRow) => providerWorth(row) ?? appWorth(row);
 
+/** cappedCost, for sums the database works out itself. */
+export const COST_SQL = `(1 - free_share) * (CASE WHEN prov_input IS NULL AND prov_output IS NULL
+  THEN (app_input - app_cached) * rate_input + app_cached * COALESCE(rate_cached, rate_input) + app_output * rate_output
+  ELSE (COALESCE(prov_input, 0) - MIN(COALESCE(prov_cached, 0), COALESCE(prov_input, 0)) - MIN(COALESCE(prov_cache_write, 0), COALESCE(prov_input, 0) - MIN(COALESCE(prov_cached, 0), COALESCE(prov_input, 0)))) * rate_input
+    + MIN(COALESCE(prov_cached, 0), COALESCE(prov_input, 0)) * COALESCE(rate_cached, rate_input)
+    + MIN(COALESCE(prov_cache_write, 0), COALESCE(prov_input, 0) - MIN(COALESCE(prov_cached, 0), COALESCE(prov_input, 0))) * COALESCE(rate_cache_write, rate_input)
+    + COALESCE(prov_output, 0) * rate_output END) / 1000000.0`;
+
 export interface CycleUsage {
   cycleId: string;
   startedAt: number;
@@ -168,12 +176,20 @@ export class Ledger {
     this.changed(connectionId);
   }
 
-  ratesFor(connectionId: string, model: string): RateSnapshot | null {
+  /** `fast` for the provider's faster and dearer service. */
+  ratesFor(connectionId: string, model: string, fast = false): RateSnapshot | null {
     const conn = this.db.get<{ kind: string; currency: string }>('SELECT kind, currency FROM connections WHERE id = ?', connectionId);
     if (!conn) return null;
-    const row = this.db.get<{ input_rate: number | null; output_rate: number | null; cached_input_rate: number | null; cache_write_rate: number | null }>(
-      'SELECT input_rate, output_rate, cached_input_rate, cache_write_rate FROM models WHERE connection_id = ? AND model = ?', connectionId, model,
+    const row = this.db.get<{ input_rate: number | null; output_rate: number | null; cached_input_rate: number | null; cache_write_rate: number | null; fast_input_rate: number | null; fast_output_rate: number | null }>(
+      'SELECT input_rate, output_rate, cached_input_rate, cache_write_rate, fast_input_rate, fast_output_rate FROM models WHERE connection_id = ? AND model = ?', connectionId, model,
     );
+    if (fast) {
+      if (!row || row.fast_input_rate === null || row.fast_output_rate === null) return null;
+      // Cached input costs the same share of a fresh token's price as it does at the usual speed.
+      const times = row.input_rate ? row.fast_input_rate / row.input_rate : null;
+      const scaled = (rate: number | null) => (rate === null || times === null ? null : rate * times);
+      return { input: row.fast_input_rate, output: row.fast_output_rate, cached: scaled(row.cached_input_rate), cacheWrite: scaled(row.cache_write_rate), currency: conn.currency };
+    }
     if (row && row.input_rate !== null && row.output_rate !== null) {
       return { input: row.input_rate, output: row.output_rate, cached: row.cached_input_rate, cacheWrite: row.cache_write_rate, currency: conn.currency };
     }
@@ -193,11 +209,13 @@ export class Ledger {
    * then follows a forecast learned from what the provider reported for earlier
    * requests, instead of only what could be seen, until this one is reported.
    */
-  begin(info: { connectionId: string; runId?: string; agentId?: string; agentName?: string; model: string; attempt?: number; /** 'card' for report cards and 'decision' for decision models: neither counts towards a run's call limit. */ purpose?: 'card' | 'decision'; inputTokens: number; free?: Allowance | null; forecast?: { maxOutput: number | null } }): string {
+  begin(info: { connectionId: string; runId?: string; agentId?: string; agentName?: string; model: string; attempt?: number; /** 'card' for report cards and 'decision' for decision models: neither counts towards a run's call limit. */ purpose?: 'card' | 'decision'; /** Sent for the provider's faster and dearer service. */ fast?: boolean; inputTokens: number; free?: Allowance | null; forecast?: { maxOutput: number | null } }): string {
     const conn = this.db.get<{ cycle_id: string }>('SELECT cycle_id FROM connections WHERE id = ?', info.connectionId);
     if (!conn) throw new Error('Unknown connection');
-    const rates = this.ratesFor(info.connectionId, info.model);
-    if (!rates) throw new Error(`No rate is set for ${info.model}.`);
+    const found = this.ratesFor(info.connectionId, info.model, info.fast);
+    if (!found) throw new Error(`No ${info.fast ? 'fast ' : ''}rate is set for ${info.model}.`);
+    // Decisions are billed for what is read. A model that writes as well has a price for that too.
+    const rates = info.purpose === 'decision' ? { ...found, output: 0 } : found;
     const id = newId('req');
     const now = Date.now();
     const appInput = Math.max(0, Math.round(info.inputTokens));

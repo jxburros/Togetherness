@@ -42,7 +42,7 @@ describe('what is known about a model', () => {
       ? Response.json({ data: [{ id: 'one', context_length: 262_144 }, { id: 'two', context_length: 8192 }] }) : real(input, init)));
     const { id } = await h.api('POST', '/connections', { name: 'Kimi', provider: 'moonshot', apiKey: 'k', capNoMore: 1, capStop: 2 });
     await h.api('PUT', `/connections/${id}/models`, { model: 'one' });
-    expect((await h.api('GET', `/connections/${id}/available-models`)).facts).toEqual({ one: { context: 262_144 }, two: { context: 8192 } });
+    expect((await h.api('GET', `/connections/${id}/available-models`)).models.map((model: any) => [model.model, model.facts])).toEqual([['one', { context: 262_144 }], ['two', { context: 8192 }]]);
     await h.api('PUT', `/connections/${id}/models`, { model: 'two' });
     const [connection] = await h.api('GET', '/connections');
     expect(connection.models.map((model: any) => [model.facts, model.speed])).toEqual([[{ context: 262_144 }, null], [{ context: 8192 }, null]]);

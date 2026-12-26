@@ -14,6 +14,7 @@ import { deleteDiaryEntry, hideDiaryEntry } from './diary.js';
 import { EventHub } from './events.js';
 import { FolderDialog } from './folder-dialog.js';
 import { deletedAgents } from './history.js';
+import { modelHistory, modelsUsed } from './model-history.js';
 import { archiveBoard, boardState, createBoard, deleteGlobalPost, hideGlobalPost, listBoards } from './global-board.js';
 import { Libraries } from './libraries.js';
 import { prunePictures, readPicture } from './pictures.js';
@@ -319,7 +320,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.get('/connections/:id/available-models', wrap(async (req) => {
     try {
       const models = await providers.availableModels(param(req, 'id'));
-      return { models, facts: providers.factsAbout(param(req, 'id'), models) };
+      return { models: providers.offered(param(req, 'id'), models) };
     } catch (error) {
       if (error instanceof InputError) throw error;
       throw new InputError(`Could not list models: ${error instanceof Error ? error.message : 'request failed'}`);
@@ -350,6 +351,10 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     res.set({ 'Content-Type': type, 'Content-Disposition': `attachment; filename="${file}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(data);
   };
+
+  // ---- models, across every connection ----
+  api.get('/models/used', wrap(() => modelsUsed(db)));
+  api.get('/models/history', wrap((req) => modelHistory(db, providers, ledger, String(req.query.model ?? ''))));
 
   // ---- agents ----
   api.get('/agents', wrap(() => agents.list()));
