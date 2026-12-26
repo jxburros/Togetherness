@@ -13,6 +13,7 @@ import { spaceMarkdown } from './space.js';
 import { Chart, CHART_STYLE, readChart } from './chart.js';
 import { shownThing } from './handoff.js';
 import { decisionsOf, USE_WORDS } from './decisions.js';
+import { MAKERS } from './makers.js';
 import { narrowWords } from './runner/team.js';
 import type { RunManager } from './runner/manager.js';
 import { chosenParts, contents, pack, type Download, type Part } from './export-parts.js';
@@ -293,7 +294,8 @@ for(const box of boxes)box.addEventListener('change',apply);apply();
 
 /** Which part an agent had on the run. */
 function partOf(agent: State['agents'][number]): string {
-  if (agent.voter) return 'Answers posts that ask it something, and votes';
+  if (agent.maker) return agent.activatedBy ? `On standby, and ${agent.calls === 1 ? 'asked once' : `asked ${agent.calls} times`}. It ${MAKERS[agent.maker].does}` : 'Stood by and was not asked';
+  if (agent.voter) return `Answers posts that ask it something, and votes${agent.standby && agent.activatedBy ? `. Activated by ${agent.activatedBy}` : agent.standby ? '. Stood by and was not activated' : ''}`;
   const led = agent.lead ? `, led by ${agent.lead.model}` : '';
   if (!agent.standby) return `Team${led}`;
   if (!agent.activatedBy) return 'Stood by and was not activated';

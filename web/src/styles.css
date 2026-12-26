@@ -660,7 +660,16 @@ label:has(> .help) > input, label:has(> .help) > select, label:has(> .help) > te
 .warn { color: var(--warn); }
 .setup-steps { margin: 0 0 var(--space-4); padding-left: var(--space-5); }
 .setup-steps li { margin: var(--space-3) 0; }
-section > h2, .list + .row, .list + h2 { margin-top: var(--space-6); }
+section > h2:not(:first-child), .list + .row, .list + h2 { margin-top: var(--space-6); }
+
+.model-row > .unit-price { grid-column: 2 / 4; }
+
+.packs { list-style: none; padding: 0; margin: var(--space-4) 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr)); gap: var(--space-3); }
+.packs > li { border: var(--edge-1) solid var(--rule); padding: var(--space-3) var(--space-4); }
+.packs > li:has(:checked) { background: var(--field); border-color: var(--text); }
+.packs p { margin: var(--space-1) 0; }
+.pack-row { grid-template-columns: minmax(0, 1fr) auto; }
+.mono { font-family: var(--mono); }
 
 .figures { display: flex; flex-wrap: wrap; gap: var(--space-6); margin: 0 0 var(--space-5); padding: var(--space-4); background: var(--empty); }
 .figures > div { min-width: 7rem; }

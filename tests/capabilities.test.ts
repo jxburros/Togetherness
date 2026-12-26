@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { kindsOf } from '../server/kinds.js';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { detectedCapabilities, reportedCapabilities } from '../server/capabilities.js';
@@ -20,7 +21,8 @@ describe('finding out what a model can do', () => {
     const unknown: string[] = [];
     for (const { provider, model } of entries) {
       // OpenRouter reports what its models can do when they are listed.
-      if (provider === 'openrouter' || /^gemini-decision-/.test(model)) continue;
+      // Those that do one thing, such as making pictures, use no tools.
+      if (provider === 'openrouter' || !kindsOf(provider, model).includes('full')) continue;
       const { tools } = detectedCapabilities(provider, model, null);
       if (tools === undefined) unknown.push(model);
       else expect(tools, `${provider} ${model}`).toBe(true);

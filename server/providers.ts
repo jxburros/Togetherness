@@ -9,7 +9,8 @@ import { FREE_PRESETS, validZone, type Allowance, type FreeState } from './free.
 import { bundledCatalog, findRate, seedRate } from './rates.js';
 import type { Ledger } from './usage.js';
 import { DECISION_FORMS, alsoWrites, looksLikeDecision, type DecisionForm } from './decisions.js';
-import { kindsOf, type ModelKind } from './kinds.js';
+import { MODEL_KINDS, kindsOf, type ModelKind } from './kinds.js';
+import { MAKERS, isMaker } from './makers.js';
 import { effortsFor, fastOption, takesSampling, type Effort, type ModelSettings } from './model-settings.js';
 
 export class InputError extends Error {
@@ -121,6 +122,9 @@ export interface ModelRow {
   writes: number;
   fast_input_rate: number | null;
   fast_output_rate: number | null;
+  /** What the user says it is for. Null as its name suggests. */
+  kind: string | null;
+  unit_rate: number | null;
 }
 
 export interface ConnectionInput {
@@ -145,7 +149,7 @@ export interface OfferedModel {
   capabilities: Capabilities;
   facts: ModelFacts;
   /** Per million tokens. Null when neither the provider nor the app's own list says. */
-  price: { input: number; output: number; cachedInput: number | null; from: 'provider' | 'catalog' | 'local'; note: string | null } | null;
+  price: { input: number; output: number; cachedInput: number | null; /** For one picture, minute or page, with what it is for. */ unit?: number; per?: string; from: 'provider' | 'catalog' | 'local'; note: string | null } | null;
   fast: boolean;
   efforts: Effort[];
   /** Why it cannot be added, if it cannot. */
@@ -281,6 +285,15 @@ export class Providers {
     return row?.decision === 1 && (row.writes !== 1 || kind === 'decision');
   }
 
+  /** What an agent with this model does, if it is one thing only. Null for one that reads, writes and uses tools. */
+  limitedKind(connectionId: string, model: string, kind: string | null): ModelKind | null {
+    if (this.answersOnly(connectionId, model, kind)) return 'decision';
+    const row = this.row(connectionId);
+    const found = this.db.get<ModelRow>('SELECT * FROM models WHERE connection_id = ? AND model = ?', connectionId, model);
+    const kinds = row && found ? this.kinds(row, found) : ['full' as const];
+    return kinds.includes('full') ? null : kinds[0]!;
+  }
+
   /** Whether a connection reached a program on a computer this was moved from, and has not answered here yet. */
   movedHere(id: string): boolean {
     return this.db.getSetting<string[]>(MOVED_LOCAL, []).includes(id);
@@ -333,6 +346,9 @@ export class Providers {
         kinds: this.kinds(row, model),
         efforts: effortsFor(row.provider, model.model, detectedCapabilities(row.provider, model.model, model.capabilities)),
         sampling: takesSampling(row.provider, model.model, detectedCapabilities(row.provider, model.model, model.capabilities)),
+        unitRate: model.unit_rate,
+        /** What a price by amount is for, for a model that can have one. */
+        unit: this.unitOf(row, model),
         /** What faster answers cost. Null when they cannot be had, or not at a price that is known. */
         fastRates: fastOption(row.provider, this.responsesApi(row)) && model.fast_input_rate !== null && model.fast_output_rate !== null ? { input: model.fast_input_rate, output: model.fast_output_rate } : null,
         fastPossible: fastOption(row.provider, this.responsesApi(row)) !== null,
@@ -355,8 +371,14 @@ export class Providers {
 
   private kinds(row: ConnectionRow, model: ModelRow): ModelKind[] {
     if (model.decision === 1) return model.writes === 1 ? ['full', 'decision'] : ['decision'];
+    if (MODEL_KINDS.some((kind) => kind === model.kind)) return [model.kind as ModelKind];
     const kinds = kindsOf(row.provider, model.model, detectedCapabilities(row.provider, model.model, model.capabilities)).filter((kind) => kind !== 'decision');
     return kinds.length ? kinds : ['full'];
+  }
+
+  private unitOf(row: ConnectionRow, model: ModelRow): string | null {
+    const kind = this.kinds(row, model)[0];
+    return isMaker(kind) ? MAKERS[kind].unit : null;
   }
 
   /** Null for a model that is only ever paid for. */
@@ -367,7 +389,7 @@ export class Providers {
       return { kind: out ? 'out' : 'left', id: allowance.id, name: allowance.name, left, told, resetsAt, overflow: allowance.overflow };
     }
     if (row.kind === 'local') return { kind: 'local' };
-    return model.input_rate === 0 && model.output_rate === 0 ? { kind: 'always' } : null;
+    return model.input_rate === 0 && model.output_rate === 0 && !model.unit_rate ? { kind: 'always' } : null;
   }
 
   /** Add an allowance to a connection, or change one. A model can be on one at most. */
@@ -635,7 +657,7 @@ export class Providers {
       const capabilities = detectedCapabilities(row.provider, model, told ? JSON.stringify(told.capabilities) : null);
       const entry = catalog && findRate(catalog, row.provider, model);
       const price = told?.price ? { ...told.price, from: 'provider' as const, note: null }
-        : entry ? { input: entry.input, output: entry.output, cachedInput: entry.cachedInput ?? null, from: 'catalog' as const, note: entry.note ?? null }
+        : entry ? { input: entry.input, output: entry.output, cachedInput: entry.cachedInput ?? null, ...(entry.unit !== undefined ? { unit: entry.unit, per: MAKERS[kindsOf(row.provider, model, capabilities)[0] as 'image']?.unit } : {}), from: 'catalog' as const, note: entry.note ?? null }
           : row.kind === 'local' ? { input: 0, output: 0, cachedInput: null, from: 'local' as const, note: null } : null;
       return {
         model, added: added.has(model), kinds: kindsOf(row.provider, model, capabilities), capabilities, facts: { ...modelFacts(row.provider, model, null), ...told?.facts }, price,
@@ -697,7 +719,7 @@ export class Providers {
   }
 
   /** Add a model to a connection (seeding its rates from the bundled catalog) or edit its rates. */
-  saveModel(id: string, model: string, input: { enabled?: unknown; inputRate?: unknown; outputRate?: unknown; cachedInputRate?: unknown; cacheWriteRate?: unknown; maxOutputTokens?: unknown; decision?: unknown; writes?: unknown; fastInputRate?: unknown; fastOutputRate?: unknown }) {
+  saveModel(id: string, model: string, input: { enabled?: unknown; inputRate?: unknown; outputRate?: unknown; cachedInputRate?: unknown; cacheWriteRate?: unknown; maxOutputTokens?: unknown; decision?: unknown; writes?: unknown; fastInputRate?: unknown; fastOutputRate?: unknown; kind?: unknown; unitRate?: unknown }) {
     const row = this.row(id);
     if (!row) throw new InputError('Unknown connection.');
     const name = model.trim();
@@ -710,8 +732,8 @@ export class Providers {
       const reported = this.reported.get(id)?.get(name);
       const local = row.kind === 'local';
       this.db.run(
-        `INSERT INTO models (connection_id, model, enabled, input_rate, output_rate, cached_input_rate, cache_write_rate, max_output_tokens, effective_date, rate_source, catalog_version, capabilities, facts, decision, writes, fast_input_rate, fast_output_rate)
-         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO models (connection_id, model, enabled, input_rate, output_rate, cached_input_rate, cache_write_rate, max_output_tokens, effective_date, rate_source, catalog_version, capabilities, facts, decision, writes, fast_input_rate, fast_output_rate, unit_rate)
+         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id, name,
         seeded?.entry.input ?? (local ? 0 : null),
         seeded?.entry.output ?? (local ? 0 : null),
@@ -725,7 +747,7 @@ export class Providers {
         reported ? JSON.stringify(reported.facts) : null,
         // A guess from its name. The user can say otherwise.
         looksLikeDecision(name, row.provider) ? 1 : 0, alsoWrites(name) ? 1 : 0,
-        seeded?.entry.fast?.input ?? null, seeded?.entry.fast?.output ?? null,
+        seeded?.entry.fast?.input ?? null, seeded?.entry.fast?.output ?? null, seeded?.entry.unit ?? null,
       );
     }
     if ('decision' in input) {
@@ -734,6 +756,12 @@ export class Providers {
       if (user) throw new InputError(`${user.name} is led by this model, which only a decision model can do.`);
       this.db.run('UPDATE models SET decision = ? WHERE connection_id = ? AND model = ?', decision ? 1 : 0, id, name);
     }
+    if ('kind' in input) {
+      const kind = input.kind ? MODEL_KINDS.find((one) => one === input.kind && one !== 'decision') : null;
+      if (kind === undefined) throw new InputError(`What a model is for is one of: ${MODEL_KINDS.filter((one) => one !== 'decision').join(', ')}.`);
+      this.db.run('UPDATE models SET kind = ? WHERE connection_id = ? AND model = ?', kind, id, name);
+    }
+    if ('unitRate' in input) this.db.run('UPDATE models SET unit_rate = ? WHERE connection_id = ? AND model = ?', optionalRate(input.unitRate, 'The price'), id, name);
     if ('writes' in input) this.db.run('UPDATE models SET writes = ? WHERE connection_id = ? AND model = ?', input.writes === true ? 1 : 0, id, name);
     if ('fastInputRate' in input || 'fastOutputRate' in input) {
       const now = this.db.get<ModelRow>('SELECT * FROM models WHERE connection_id = ? AND model = ?', id, name)!;

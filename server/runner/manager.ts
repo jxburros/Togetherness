@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { Machines } from '../machines.js';
+import { Makers, isMaker } from '../makers.js';
 import { storedSettings } from '../model-settings.js';
 import { Board } from '../board.js';
 import { storedFacts } from '../facts.js';
@@ -186,13 +187,18 @@ export class RunManager {
   readonly folders: Folders;
   /** The user's own programs that agents can be given. Set once the app has them. */
   outside: OutsideTools | null = null;
+  /** What packages a machine was sent, in words. Set by the app once it knows. */
+  packsOn: (machineId: string) => string = () => '';
   /** Computers set apart for running commands. */
   readonly machines: Machines;
+  /** Asks models that make one thing: pictures, transcripts and the like. */
+  readonly makers: Makers;
 
   /** Agents as they are now, with their profiles and what was changed about them. */
   readonly agents: Agents;
 
   constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, dataDir: string, private viewer: PageViewer | null = null, private code: CodeRunner | null = null, private webReader = new WebReader(), readonly decider = new Decider(db, providers, ledger)) {
+    this.makers = new Makers(db, providers, ledger);
     this.machines = new Machines(db, hub, (id) => [...this.active.values()].some((run) => run.usesMachine(id)));
     this.agents = new Agents(db, hub, providers);
     this.folders = new Folders(db, hub, dataDir);
@@ -255,6 +261,7 @@ export class RunManager {
     this.closed = true;
     for (const run of this.activeRuns()) run.stop();
     this.decider.close();
+    this.makers.close();
     await this.cards.close();
   }
 
@@ -316,9 +323,12 @@ export class RunManager {
       const voter = this.providers.answersOnly(agent.connection_id, agent.model, agent.kind);
       const settings = voter ? {} : storedSettings(agent.settings);
       if (settings.fast && !this.ledger.ratesFor(agent.connection_id, agent.model, true)) throw new InputError(`${agent.name} is set to Fast, and there is no fast price for ${agent.model}. Enter one under Providers, or set its speed back to Standard.`);
-      if (voter && standby) throw new InputError(`${agent.name} is a decision model, which answers and cannot write, so it cannot stand by. Put it on the team.`);
+      const limited = this.providers.limitedKind(agent.connection_id, agent.model, agent.kind);
+      if (limited && limited !== 'decision' && !isMaker(limited)) throw new InputError(`${agent.model}, the model of ${agent.name}, does something the app has no use for on a run yet.`);
+      if (limited && !standby) throw new InputError(`${agent.name} does one thing only, so it stands by until the team calls on it. Put it on standby instead of on the team.`);
       const problem = this.problemWith(agent.name, agent.connection_id, agent.model) ?? this.notFree(agent.name, agent.connection_id, agent.model, spending)
         ?? (voter ? this.decider.problem({ connectionId: agent.connection_id, model: agent.model }) : null)
+        ?? (isMaker(limited) ? this.makers.problem({ connectionId: agent.connection_id, model: agent.model }, limited) : null)
         ?? (agent.lead_connection_id && agent.lead_model ? this.decider.problem({ connectionId: agent.lead_connection_id, model: agent.lead_model }) : null);
       if (problem) throw new InputError(standby ? `${agent.name} cannot stand by: ${problem}` : problem);
       const conn = this.providers.row(agent.connection_id)!;
@@ -326,14 +336,14 @@ export class RunManager {
       seeds.push({
         id: agent.id, position, name: agent.name, connectionId: conn.id, connectionName: conn.name, model: agent.model, instructions: agent.instructions, secret: secrets.get(agent.id) ?? null, look: agent.look, picture: agent.picture,
         capabilities: { ...this.providers.capabilitiesOf(conn.id, agent.model), ...storedCapabilities(agent.capabilities) }, facts: this.providers.factsFor(conn.id, agent.model),
-        profile: this.agents.shown(agent.id), mayMove: agent.may_move === 1, standby, kind: voter ? 'voter' : null, lead, version: agent.version, settings,
+        profile: this.agents.shown(agent.id), mayMove: agent.may_move === 1, standby, kind: voter ? 'voter' : isMaker(limited) ? limited : null, lead, version: agent.version, settings,
       });
     }
     const names = seeds.map((seed) => seed.name.toLowerCase());
     if (new Set(names).size !== names.length) throw new InputError('Agents on one run need different names, because they address each other by name.');
     const writers = seeds.filter((seed) => !seed.standby && seed.kind !== 'voter').map((seed) => seed.id);
     if (!writers.length) throw new InputError('A team needs at least one agent that can write. A decision model only answers.');
-    const takeover = readTakeover(input.takeover, seeds.filter((seed) => seed.kind !== 'voter').map((seed) => seed.id));
+    const takeover = readTakeover(input.takeover, seeds.filter((seed) => !seed.kind).map((seed) => seed.id));
 
     // The order of first posts: every agent's id in turn, or 'random'. Left out, there is no opening round and everyone starts at once.
     let postingOrder: string[] | 'random' | null = null;
@@ -355,7 +365,7 @@ export class RunManager {
     const limits = mergeLimits(limitsFromDefaults(this.defaults()), input);
     const { maxCalls, maxMinutes, turnSteps, ...options } = limits;
     const teamwork = {
-      spending, fallback, privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web), alerts: input.postsAs === 'alerts', ...this.outsideFor(grants), ...this.machineFor(machine),
+      spending, fallback, privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web), alerts: input.postsAs === 'alerts', ...this.outsideFor(grants), ...this.machineFor(machine), makers: this.makers,
       profiles, reserved, takeover, decisions: { setup: decisions, decider: this.decider } };
 
     const id = newId('run');
@@ -392,7 +402,7 @@ export class RunManager {
   private machineFor(machine: { id: string; name: string } | null) {
     const now = machine && this.machines.get(machine.id);
     const { outside } = this;
-    return now && outside ? { machine: { id: now.id, name: now.name, info: now.info, machines: this.machines, place: () => outside.place() } } : {};
+    return now && outside ? { machine: { id: now.id, name: now.name, info: now.info, machines: this.machines, place: () => outside.place(), packs: this.packsOn(now.id) } } : {};
   }
 
   private outsideFor(grants: Grant[]) {
@@ -470,12 +480,12 @@ export class RunManager {
     const agents = this.db.all<RunAgentRow>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', id);
     // The team keeps those it had activated. The rest of the standby agents are on standby again.
     const seeds: AgentSeed[] = agents.map((agent) => {
-      const onTeam = agent.standby === 0 || agent.activated_at !== null;
+      const onTeam = agent.standby === 0 || (agent.activated_at !== null && !isMaker(agent.kind));
       return {
         id: agent.agent_id, position: agent.position, name: agent.name, connectionId: agent.connection_id, connectionName: agent.connection_name, model: agent.model, instructions: agent.instructions, secret: agent.secret,
         capabilities: storedCapabilities(agent.capabilities),
         facts: storedFacts(agent.facts),
-        profile: storedProfile(agent.profile), mayMove: agent.may_move !== 0, standby: agent.standby === 1, kind: agent.kind === 'voter' ? 'voter' as const : null, lead: parseJson<AgentSeed['lead']>(agent.lead, null), settings: storedSettings(agent.settings),
+        profile: storedProfile(agent.profile), mayMove: agent.may_move !== 0, standby: agent.standby === 1, kind: agent.kind === 'voter' ? 'voter' as const : isMaker(agent.kind) ? agent.kind : null, lead: parseJson<AgentSeed['lead']>(agent.lead, null), settings: storedSettings(agent.settings),
         activated: agent.standby === 1 && agent.activated_at !== null ? { by: agent.activated_by ?? 'Jeffrey', task: parseJson<Task | null>(agent.task, null) } : null,
         ...(onTeam ? { earlier: { turns: agent.turns, calls: agent.calls, absent: this.problemWith(agent.name, agent.connection_id, agent.model) } } : {}),
       };
@@ -511,7 +521,7 @@ export class RunManager {
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
       { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.number ?? null },
       row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)), alerts: row.posts_as === 'alerts', spending: row.spending ?? 'as_set', fallback: parseJson<Fallback | null>(row.fallback, null), ...this.outsideFor(parseJson<Grant[]>(row.outside, [])),
-        ...this.machineFor(parseJson<{ id: string; name: string } | null>(row.machine, null)),
+        ...this.machineFor(parseJson<{ id: string; name: string } | null>(row.machine, null)), makers: this.makers,
         profiles: storedProfiles(row.profiles), reserved: storedReserved(row.reserved), takeover: storedTakeover(row.takeover), decisions: { setup: storedDecisions(row.decisions), decider: this.decider } });
     const { maxCalls: _calls, maxMinutes: _minutes, turnSteps: _steps, ...options } = limits;
     // A message the board refuses leaves the run as it was.
@@ -755,6 +765,7 @@ export class RunManager {
         task: parseJson<Task | null>(agent.task, null),
         /** A decision model as a teammate: it answers and cannot write. */
         voter: agent.kind === 'voter',
+        maker: isMaker(agent.kind) ? agent.kind : null,
         lead: parseJson<{ connectionName: string; model: string } | null>(agent.lead, null),
         settings: storedSettings(agent.settings),
         agentVersion: agent.agent_version,

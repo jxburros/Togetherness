@@ -4,7 +4,7 @@ import { AgentIcon } from './Blocks';
 import { FreeChip } from './Free';
 import type { ConnectionView } from './Providers';
 import { TagFilter } from './Tags';
-import { NO_FILTERS, SORTS, listed, matches, sorted, type Sort } from './agent-list';
+import { KIND_DOES, KIND_WORDS, NO_FILTERS, SORTS, listed, matches, sorted, type Sort } from './agent-list';
 
 const FEW = 8;
 
@@ -56,9 +56,9 @@ export function AgentPicker({ agents: everyone, connections, chosen, onChange }:
             <AgentIcon agent={agent} size={36} />
             <span className="tile-text">
               <span><strong>{agent.name}</strong><span className="small muted">{agent.model}{agent.lead ? `, led by ${agent.lead.model}` : ''}</span></span>
-              {agent.decider ? <span className="small">A decision model: it answers and votes, and cannot write.</span> : null}
+              {agent.kind ? <span className="small">{KIND_WORDS[agent.kind]}: {KIND_DOES[agent.kind]}</span> : null}
               {free ? <span><FreeChip free={free} /></span> : null}
-              <span className="small">{agent.description || agent.instructions || <span className="muted">No description</span>}</span>
+              <span className="small">{agent.description || (agent.kind ? '' : agent.instructions) || (agent.kind ? '' : <span className="muted">No description</span>)}</span>
             </span>
           </label>
         ))}

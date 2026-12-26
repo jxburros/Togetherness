@@ -37,7 +37,10 @@ export interface Index {
   python: { version: string; python: string; bytes: number; listed: string[]; packages: Record<string, PyPackage> } | null;
 }
 
-interface Catalog { pyodide: { version: string; integrity: string }; javascript: string[]; python: string[] }
+interface Pack { key: string; title: string; about: string; javascript: string[]; python: string[] }
+interface Catalog { pyodide: { version: string; integrity: string }; packs: Pack[] }
+/** What a new installation starts with. The rest is there to be taken. */
+const FIRST_PACKS = ['core', 'documents'];
 interface LockPackage { name: string; version: string; file_name: string; sha256: string; imports: string[]; depends: string[] }
 interface Lock { info: { python: string } & Record<string, unknown>; packages: Record<string, LockPackage> }
 
@@ -67,6 +70,7 @@ export class Libraries {
     this.dir = path.join(dataDir, 'libraries');
     this.catalog = JSON.parse(fs.readFileSync(findAppFile('catalog/libraries.json'), 'utf8')) as Catalog;
     this.index = this.read();
+    this.settlePacks();
   }
 
   /** What has been fetched. Replaced as a whole, never changed. */
@@ -104,7 +108,8 @@ export class Libraries {
   /** The app's own list with the user's changes, so that an update of the app can add to it. */
   wanted(): Array<Wanted & { builtIn: boolean }> {
     const { added, removed } = this.changes();
-    const builtIn = (['javascript', 'python'] as const).flatMap((language) => this.catalog[language].map((name) => ({ language, name, version: null, builtIn: true })));
+    const packs = this.packs();
+    const builtIn = (['javascript', 'python'] as const).flatMap((language) => this.catalog.packs.filter((pack) => packs.includes(pack.key)).flatMap((pack) => pack[language].map((name) => ({ language, name, version: null, builtIn: true }))));
     const own = new Set(added.map(keyOf));
     return [...builtIn.filter((item) => !removed.includes(keyOf(item)) && !own.has(keyOf(item))), ...added.map((item) => ({ ...item, builtIn: false }))]
       .sort((a, b) => a.language.localeCompare(b.language) || a.name.localeCompare(b.name));
@@ -112,6 +117,27 @@ export class Libraries {
 
   private changes() {
     return this.db.getSetting<{ added: Wanted[]; removed: string[] }>('libraries', { added: [], removed: [] });
+  }
+
+  private packs(): string[] {
+    return this.db.getSetting<string[]>('libraries.packs', FIRST_PACKS);
+  }
+
+  /** Once: whoever fetched or changed the list before there were packs had all of it, and keeps that. */
+  private settlePacks(): void {
+    if (this.db.getSetting<string[] | null>('libraries.packs', null)) return;
+    const before = this.db.getSetting<unknown>('libraries', null) !== null || Object.keys(this.index.javascript.listed).length > 0 || this.index.python !== null;
+    this.db.setSetting('libraries.packs', before ? this.catalog.packs.map((pack) => pack.key) : FIRST_PACKS);
+  }
+
+  /** Take a pack or leave it. What is left is deleted, unless another pack or the user's own list has it. */
+  choosePack(input: { key?: unknown; on?: unknown }): void {
+    this.assertIdle();
+    if (!this.catalog.packs.some((pack) => pack.key === input.key)) throw new InputError('There is no such pack.');
+    const others = this.packs().filter((key) => key !== input.key);
+    this.db.setSetting('libraries.packs', input.on === true ? [...others, input.key] : others);
+    if (input.on !== true) this.tidy(this.index);
+    this.hub.emit('libraries');
   }
 
   private parse(input: Record<string, unknown>): Wanted {
@@ -140,7 +166,7 @@ export class Libraries {
     this.assertIdle();
     const key = keyOf(this.parse({ ...input, version: null }));
     const { added, removed } = this.changes();
-    const builtIn = this.catalog[key.startsWith('python:') ? 'python' : 'javascript'].includes(key.slice(key.indexOf(':') + 1));
+    const builtIn = this.catalog.packs.some((pack) => pack[key.startsWith('python:') ? 'python' : 'javascript'].includes(key.slice(key.indexOf(':') + 1)));
     this.db.setSetting('libraries', { added: added.filter((item) => keyOf(item) !== key), removed: builtIn ? [...new Set([...removed, key])] : removed });
     this.errors.delete(key);
     // Under a run its files stay, until the next fetch or removal without one.
@@ -158,8 +184,10 @@ export class Libraries {
       const have = this.have(item);
       return { ...item, have, error: this.errors.get(keyOf(item)) ?? null };
     });
+    const taken = this.packs();
     return {
       items,
+      packs: this.catalog.packs.map(({ key, title, about, javascript, python: py }) => ({ key, title, about, javascript, python: py, on: taken.includes(key) })),
       python: { have: python?.version ?? null, language: python?.python ?? null, newer: python !== null && python.version !== this.catalog.pyodide.version, error: this.errors.get('python') ?? null },
       missing: items.filter((item) => !item.have).length + (python?.version === this.catalog.pyodide.version ? 0 : 1),
       bytes: sum(Object.values(javascript.packages)) + (python ? python.bytes + sum(Object.values(python.packages)) : 0),

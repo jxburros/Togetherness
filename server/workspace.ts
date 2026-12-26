@@ -429,6 +429,14 @@ export class Workspace {
   }
 
   /** The clean path and the revision of whatever is there, for `keep` to compare with later. */
+  /** A file as it is, whatever it holds. */
+  bytes(input: unknown): Buffer {
+    const resolved = resolveInside(this.root, input);
+    if (!resolved.exists || resolved.isDirectory) throw new FileError(`There is no file ${resolved.rel}.`);
+    if (fs.statSync(resolved.abs).size > 25 * 1024 * 1024) throw new FileError(`${resolved.rel} is larger than 25 MB.`);
+    return fs.readFileSync(resolved.abs);
+  }
+
   before(input: unknown): { path: string; revision: string | null } {
     const resolved = resolveInside(this.root, input);
     if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder.`);

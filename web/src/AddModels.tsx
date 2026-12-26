@@ -8,13 +8,13 @@ import { Dialog, Segments } from './ui';
 
 interface Offered {
   model: string; added: boolean; kinds: string[]; capabilities: Capabilities; facts: Facts; efforts: string[]; fast: boolean; blocked: string | null;
-  price: { input: number; output: number; cachedInput: number | null; from: 'provider' | 'catalog' | 'local'; note: string | null } | null;
+  price: { input: number; output: number; cachedInput: number | null; unit?: number; per?: string; from: 'provider' | 'catalog' | 'local'; note: string | null } | null;
 }
 
 /** As server/kinds.ts. */
 export const MODEL_KINDS: Record<string, string> = { full: 'Full', decision: 'Decision', image: 'Image', speech: 'Speech', transcribe: 'Transcription', document: 'Documents', video: 'Video', music: 'Music', embedding: 'Embedding', other: 'Other' };
 /** What the app has a use for now. The rest is listed, so that nothing is hidden. */
-const USABLE = ['full', 'decision'];
+const USABLE = ['full', 'decision', 'image', 'speech', 'transcribe', 'document', 'embedding'];
 
 type Column = 'model' | 'input' | 'output' | 'context' | 'released';
 const COLUMNS: Array<[Column, string]> = [['model', 'Model'], ['input', 'Input'], ['output', 'Output'], ['context', 'Context'], ['released', 'Released']];
@@ -39,7 +39,7 @@ export function AddModels({ connection, onClose }: { connection: ConnectionView;
   const all = offered ?? [];
   const kinds = Object.keys(MODEL_KINDS).filter((one) => all.some((model) => model.kinds.includes(one)));
   const at = kind && kinds.includes(kind) ? kind : '';
-  const value = (model: Offered): number | string | undefined => (sort.by === 'input' ? model.price?.input : sort.by === 'output' ? model.price?.output : sort.by === 'context' ? model.facts.context : sort.by === 'released' ? model.facts.released : model.model);
+  const value = (model: Offered): number | string | undefined => (sort.by === 'input' ? model.price?.unit ?? model.price?.input : sort.by === 'output' ? model.price?.unit ?? model.price?.output : sort.by === 'context' ? model.facts.context : sort.by === 'released' ? model.facts.released : model.model);
   const shown = all.filter((model) => words.every((word) => model.model.toLowerCase().includes(word)) && (!at || model.kinds.includes(at)) && needs.every((need) => model.capabilities[need]) && (!fresh || !here.has(model.model)))
     .sort((a, b) => {
       const [one, other] = [value(a), value(b)];
@@ -87,7 +87,8 @@ export function AddModels({ connection, onClose }: { connection: ConnectionView;
               <tr key={model.model}>
                 <td>{added ? <span className="small muted">Added</span> : <input type="checkbox" aria-label={`Choose ${model.model}`} disabled={!!model.blocked} title={model.blocked ?? undefined} checked={ticked.includes(model.model)} onChange={(event) => setTicked(event.target.checked ? [...ticked, model.model] : ticked.filter((one) => one !== model.model))} />}</td>
                 <td><code>{model.model}</code> {model.kinds.filter((one) => one !== 'full').map((one) => <span key={one} className="chip">{MODEL_KINDS[one]}</span>)} <Retiring facts={model.facts} />{model.blocked ? <div className="small muted">{model.blocked}</div> : null}</td>
-                <td className="num" title={model.price?.note ?? undefined}>{model.price ? price(model.price.input) : '-'}</td><td className="num">{model.price ? price(model.price.output) : '-'}</td>
+                {model.price?.unit !== undefined ? <td className="num" colSpan={2} title={model.price.note ?? undefined}>{price(model.price.unit)} a {model.price.per}</td>
+                  : <><td className="num" title={model.price?.note ?? undefined}>{model.price ? price(model.price.input) : '-'}</td><td className="num">{model.price ? price(model.price.output) : '-'}</td></>}
                 <td className="num">{model.facts.context ? size(model.facts.context) : '-'}</td><td className="num nowrap">{model.facts.released?.slice(0, 7) ?? '-'}</td>
                 <td className="small">{[...CAPABILITIES.filter(([id]) => id !== 'text' && model.capabilities[id]).map(([, title]) => title), ...(model.fast ? ['Fast mode'] : [])].join(', ') || <span className="muted">Not known</span>}</td>
               </tr>

@@ -18,14 +18,14 @@ export function decisionModels(connections: ConnectionView[]) {
 }
 
 export function StandbyChoice({ agents, connections, team, chosen, freeOnly, onChange }: { agents: AgentView[]; connections: ConnectionView[]; team: string[]; chosen: string[]; /** The run uses only what is free. */ freeOnly: boolean; onChange: (ids: string[]) => void }) {
-  // An agent is on the team or stands by, and a decision model answers and cannot write, so it cannot be given a task.
+  // An agent is on the team or stands by. One that does a single thing can only stand by.
   // On a run that only uses what is free, one without free usage could never be activated.
   const hasFree = (agent: AgentView) => freeOf(connections.find((connection) => connection.id === agent.connectionId), agent.model) !== null;
-  const offered = agents.filter((agent) => !team.includes(agent.id) && !agent.decider && (!freeOnly || hasFree(agent) || chosen.includes(agent.id)));
+  const offered = agents.filter((agent) => !team.includes(agent.id) && (!freeOnly || hasFree(agent) || chosen.includes(agent.id)));
   if (!offered.length && !chosen.length) return <p className="small muted">Every agent is on the team already, so nobody is left to stand by.</p>;
   return (
     <>
-      <div className="helped"><strong>Standby agents</strong><Hint>Standby agents make no calls and get no posts until an agent on the team activates one, with a task. Until then the run goes as if they were not there. The roster cannot be changed once the run has started. You can activate one yourself from the run.{freeOnly ? ' This run uses only what is free, so only agents with free usage are offered, and one whose free usage is gone cannot be activated until it starts again.' : ''}</Hint></div>
+      <div className="helped"><strong>Standby agents</strong><Hint>Standby agents make no calls and get no posts until an agent on the team activates one, with a task. Until then the run goes as if they were not there. The roster cannot be changed once the run has started. You can activate one yourself from the run. Decision models, and those that make pictures or read recordings and documents, can only stand by: they do what they are asked and nothing else.{freeOnly ? ' This run uses only what is free, so only agents with free usage are offered, and one whose free usage is gone cannot be activated until it starts again.' : ''}</Hint></div>
       <AgentPicker agents={offered} connections={connections} chosen={chosen} onChange={onChange} />
     </>
   );
@@ -110,13 +110,13 @@ function ChoiceFields({ choice, others, label, onChange, inherit }: { choice: Ta
 /** What becomes of the work of an agent that cannot go on. */
 export function TakeoverChoices({ takeover, team, standby, onChange }: { takeover: TakeoverSetup; team: AgentView[]; standby: AgentView[]; onChange: (next: TakeoverSetup) => void }) {
   // A decision model cannot take work.
-  const everyone = [...team, ...standby].filter((agent) => !agent.decider);
+  const everyone = [...team, ...standby].filter((agent) => !agent.kind);
   const different = Object.keys(takeover.agents).filter((id) => team.some((agent) => agent.id === id));
   const passes = takeover.mode !== 'wait' || different.some((id) => takeover.agents[id]!.mode !== 'wait');
   return (
     <div className="run-choice">
       <div className="fields">
-        <ChoiceFields label="When an agent cannot go on, its work" choice={takeover} others={everyone} onChange={(next) => onChange({ ...takeover, ...(next ?? { mode: 'wait', to: null, then: null }) })} />
+        <ChoiceFields label="Work of one that cannot go on" choice={takeover} others={everyone} onChange={(next) => onChange({ ...takeover, ...(next ?? { mode: 'wait', to: null, then: null }) })} />
         {passes ? (
           <label>Minutes away before it is passed on
             <input type="number" min={0} step={1} value={takeover.awayMinutes} onChange={(event) => onChange({ ...takeover, awayMinutes: Number(event.target.value) })} />
@@ -211,7 +211,7 @@ export function DecisionChoices({ decisions, connections, team, onChange }: { de
           <label>What the answers of {voters.map((agent) => agent.name).join(', ')} count for
             <select value={decisions.voter} onChange={(event) => set({ voter: event.target.value as DecisionSetup['voter'] })}><option value="posts">Answers to posts</option><option value="votes">Votes about leaders and rules</option><option value="both">Both</option></select>
           </label>
-          <Hint>{voters.length === 1 ? `${voters[0]!.name} is a decision model on the team` : 'These are decision models on the team'}: it acknowledges posts, answers yes or no and picks from choices, with its probability shown. It cannot post, change files, lead or make the handoff, and teammates are told so. Below the certainty set for it, it abstains.</Hint>
+          <Hint>{voters.length === 1 ? `${voters[0]!.name} is a decision model on standby` : 'These are decision models on standby'}. Once activated, it acknowledges posts, answers yes or no and picks from choices, with its probability shown. It cannot post, change files, lead or make the handoff, and teammates are told so. Below the certainty set for it, it abstains.</Hint>
         </div>
       ) : null}
       {led.length ? <p className="small muted">{led.map((agent) => agent.name).join(', ')}: a decision model chooses each next step, and the agent's own model writes what the step needs. Compare it with the same model working alone.</p> : null}

@@ -36,6 +36,7 @@ import { forgetTool, keepEarlierDesigns, savedTools } from './space-tools.js';
 import { deleteTag, renameTag, tagMany } from './tags.js';
 import { RunManager } from './runner/manager.js';
 import { Updater, type UpdateOptions } from './updates.js';
+import { MachinePacks } from './machine-packs.js';
 import { RUNNER_FILE } from './machines.js';
 import { Ledger } from './usage.js';
 import { findBrowser, PageViewer } from './viewer.js';
@@ -157,6 +158,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   const viewer = browser ? new PageViewer(browser) : null;
   const libraries = new Libraries(db, hub, dataDir, () => runs.busy(), options.libraryFetch);
   const runs: RunManager = new RunManager(db, hub, providers, ledger, dataDir, viewer, new CodeRunner(libraries, viewer), new WebReader(options.askSite));
+  const packs = new MachinePacks(db, hub, dataDir, runs.machines, options.libraryFetch);
+  runs.packsOn = (id) => packs.words(id);
   const outside = new OutsideTools(db, hub, dataDir, (id) => runs.activeRuns().some((run) => run.usesOutside(id)));
   runs.outside = outside;
   const recovered = runs.recover();
@@ -284,6 +287,11 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
 
   // ---- libraries for agents' code ----
+  api.post('/libraries/pack', wrap((req) => libraries.choosePack(req.body ?? {})));
+  api.get('/machine-packs', wrap(() => ({ ...packs.state(), machines: runs.machines.list().map((machine) => ({ id: machine.id, name: machine.name, sent: packs.sent(machine.id) })) })));
+  api.put('/machine-packs/:language', wrap((req) => packs.setList(param(req, 'language'), req.body?.list)));
+  api.post('/machine-packs/:language/fetch', wrap((req) => packs.fetch(param(req, 'language'))));
+  api.post('/machine-packs/:language/send', wrap((req) => packs.send(param(req, 'language'), String(req.body?.machineId ?? ''))));
   api.get('/libraries', wrap(() => libraries.status()));
   api.post('/libraries', wrap((req) => libraries.add(req.body ?? {})));
   api.post('/libraries/remove', wrap((req) => libraries.remove(req.body ?? {})));
@@ -490,7 +498,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.delete('/folders/:id', wrap((req) => runs.folders.remove(param(req, 'id'))));
 
   // ---- saved setups ----
-  const setups = new Setups(db, runs.folders);
+  const setups = new Setups(db, runs.folders, providers);
   const changed = <T>(result: T): T => {
     hub.emit('setups');
     return result;
@@ -676,6 +684,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
       updater.close();
       folderDialog.close();
       await libraries.close();
+    await packs.close();
       await runs.close();
       hub.close();
       server.closeAllConnections();

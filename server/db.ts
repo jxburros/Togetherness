@@ -879,7 +879,11 @@ export class Db {
       // 1 for a decision model that is an ordinary model as well.
       ['writes', 'INTEGER NOT NULL DEFAULT 0'],
       // What its provider charges for faster answers. Null when it has no such service, or its price is not known.
-      ['fast_input_rate', 'REAL'], ['fast_output_rate', 'REAL']]);
+      ['fast_input_rate', 'REAL'], ['fast_output_rate', 'REAL'],
+      // What the user says it is for, over what its name suggests; see kinds.ts. unit_rate is a price by the picture, minute or page.
+      ['kind', 'TEXT'], ['unit_rate', 'REAL']]);
+    // How many pictures, minutes or pages a request was, and the price of one when it was sent.
+    add('requests', [['units', 'REAL NOT NULL DEFAULT 0'], ['rate_unit', 'REAL NOT NULL DEFAULT 0']]);
     // The machine agents can run commands on, as { id, name }. Null for none.
     add('runs', [['machine', 'TEXT']]);
     if (!this.get("SELECT 1 FROM workspaces WHERE path IS NULL")) this.run("INSERT INTO workspaces (id, name, path, created_at) VALUES ('main', 'Main', NULL, 0)");

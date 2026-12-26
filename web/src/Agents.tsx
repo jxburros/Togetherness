@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { KIND_WORDS, type AgentKind, FREE_FILTERS, GROUPS, NO_FILTERS, SORTS, USED_FILTERS, badgesIn, groupsOf, listed, matches, sorted, type Filters, type Group, type Listed, type Sort } from './agent-list';
+import { KIND_DOES, KIND_WORDS, type AgentKind, FREE_FILTERS, GROUPS, NO_FILTERS, SORTS, USED_FILTERS, badgesIn, groupsOf, listed, matches, sorted, type Filters, type Group, type Listed, type Sort } from './agent-list';
 import { api, count, day, spending, useAction, useLive, type Spent } from './api';
 import { SettingsFields, cleaned, settingsLine, type ModelSettings } from './ModelSettings';
 import { Dialog, Hint, Segments } from './ui';
@@ -215,8 +215,9 @@ const dollars = (value: number) => (value === 0 ? 'free' : `$${value < 1 && Numb
 /** What its model costs, in and out, for a million tokens. */
 function Price({ one }: { one: Listed }) {
   if (one.connection?.kind === 'local') return <>Local</>;
+  if (one.unit) return <span>{dollars(one.unit.rate)} <span className="muted">a {one.unit.per}</span></span>;
   if (!one.rates) return <span className="muted">No price</span>;
-  return <span title="For a million tokens, read and written">{dollars(one.rates.input)} / {dollars(one.rates.output)}{one.agent.settings.fast ? <span className="muted"> fast</span> : null}</span>;
+  return <span title="For a million tokens, read and written">{dollars(one.rates.input)} / {dollars(one.rates.output)}{one.agent.settings.fast && one.rates.input === one.connection?.models.find((model) => model.model === one.agent.model)?.fastRates?.input ? <span className="muted"> fast</span> : null}</span>;
 }
 const Paid = ({ agent }: { agent: AgentView }) => (agent.spent.length ? <>{spending(agent.spent)}</> : <span className="muted">-</span>);
 
@@ -237,7 +238,7 @@ function AgentRows({ list, badges, tick, onStar }: ListProps) {
           <div><a className="list-name" href={`#/agents/${agent.id}`}>{agent.name}</a> <Star agent={agent} onStar={onStar} />{agent.sunsetAt ? <span className="chip idle">Sunset</span> : null}{agent.kind ? <span className="chip">{KIND_WORDS[agent.kind]}</span> : null}<div className="small muted">{agent.model}{agent.lead ? `, led by ${agent.lead.model}` : ''} · {connection?.name ?? 'missing connection'}{agent.version > 1 ? ` · version ${agent.version}` : ''}</div></div>
           <p className="two-lines small">{agent.description || <span className="muted">No description</span>}</p>
           <div className="marks-cell"><FreeChip free={free} />{agent.tags.map((tag) => <span key={tag} className="chip">{tag}</span>)}<BadgeCounts counts={agent.badges} badges={badges} small /></div>
-          <div className="small num"><Price one={list[index]!} /><div className="muted">in / out</div></div>
+          <div className="small num"><Price one={list[index]!} />{list[index]!.unit ? null : <div className="muted">in / out</div>}</div>
           <div className="small num"><strong><Paid agent={agent} /></strong><div className="muted">paid so far</div></div>
           <div className="small num">{lastUsed(agent)}</div>
         </li>
@@ -320,6 +321,8 @@ export function AgentForm({ agent, agents, connections, onDone, onSuccessor }: {
   const about = models.find((candidate) => candidate.model === chosenModel);
   // A model that does both is what the agent is made to be.
   const isDecider = !!about?.decision && (!about.writes || asDecision);
+  // One that does a single thing: what, or null.
+  const maker = about && !about.decision && about.kinds[0] !== 'full' ? about.kinds[0]! : null;
   const locked = !!agent?.locked;
   const frozen = locked && !unlocked;
   const modelWords = (id: string, name: string) => `${name} on ${connections.find((connection) => connection.id === id)?.name ?? 'a missing connection'}`;
@@ -337,7 +340,7 @@ export function AgentForm({ agent, agents, connections, onDone, onSuccessor }: {
   ];
 
   const save = () => action.run(async () => {
-    const body = { name, connectionId, model: chosenModel, instructions, picture, capabilitiesByHand, tags, mayMove, settings: isDecider ? {} : cleaned(settings), kind: about?.writes && about.decision && asDecision ? 'decision' : null, ...(agent ? {} : { description }), lead: chosenLead && !isDecider ? JSON.parse(chosenLead) : null, ...(changes.length ? { unlock } : {}) };
+    const body = { name, connectionId, model: chosenModel, instructions, picture, capabilitiesByHand, tags, mayMove, settings: isDecider || maker ? {} : cleaned(settings), kind: about?.writes && about.decision && asDecision ? 'decision' : null, ...(agent ? {} : { description }), lead: chosenLead && !isDecider && !maker ? JSON.parse(chosenLead) : null, ...(changes.length ? { unlock } : {}) };
     if (agent) await api('PATCH', `/agents/${agent.id}`, body);
     onDone(agent ? undefined : (await api<{ id: string }>('POST', '/agents', body)).id);
   });
@@ -393,31 +396,33 @@ export function AgentForm({ agent, agents, connections, onDone, onSuccessor }: {
             <select value={asDecision ? 'decision' : 'full'} onChange={(event) => setAsDecision(event.target.value === 'decision')}><option value="full">Reads, writes and uses tools</option><option value="decision">Only answers, as a decision model</option></select>
           </label>
         ) : null}
-        {isDecider || !about ? null : <SettingsFields model={about} settings={settings} onChange={setSettings} />}
-        {isDecider ? <p className="full small">This is a decision model. As a teammate it acknowledges posts, answers yes or no and picks from choices, with its probability shown, and it votes. It cannot post, change files, lead or make the handoff, and it cannot stand by. Instructions are not sent to it.</p> : null}
+        {isDecider || maker || !about ? null : <SettingsFields model={about} settings={settings} onChange={setSettings} />}
+        {isDecider ? <p className="full small">This is a decision model. It stands by until the team activates it. From then on it acknowledges posts, answers yes or no and picks from choices, with its probability shown, and it votes. It cannot post, change files, lead or make the handoff.</p> : null}
+        {maker ? <p className="full small">{maker in KIND_DOES ? `This one ${KIND_DOES[maker as 'image']}. It stands by, does what the team asks, gives back the result and stands by again. It is no teammate, and reads nothing else.` : 'The app has no use for this model on a run yet.'}</p> : null}
         {agent ? null : <label className="full">Description<textarea rows={2} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="For you: what it is good at. A run can show it to teammates if you choose so." /></label>}
-        <label className="full">Instructions
-          <textarea rows={5} value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Context, role or personality. Only this agent sees it." />
-        </label>
-        {!isDecider && (leaders.length || chosenLead) ? (
+        {maker === 'transcribe' || maker === 'document' ? null : <label className="full">{maker === 'speech' ? 'Voice' : 'Instructions'}
+          {maker === 'speech' ? <input value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="A voice your provider has, such as alloy" />
+            : <textarea rows={5} value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder={maker ? 'Added to every task, such as a style that all its pictures share.' : 'Context, role or personality. Only this agent sees it.'} />}
+        </label>}
+        {!isDecider && !maker && (leaders.length || chosenLead) ? (
           <label className="full">Led by a decision model 
             <select value={chosenLead} onChange={(event) => setLead(event.target.value)}><option value="">No</option>{leaders.map((one) => <option key={one.key} value={one.key}>{one.text}</option>)}</select>
             <Hint about="agents led by a decision model">The decision model picks each next step from the tools and teammates there are, and this agent's own model writes what the step needs. The two together are one agent and are locked together. Compare it with the same model working alone.</Hint>
           </label>
         ) : null}
       </div>
-      <CapabilityFields
+      {maker ? null : <CapabilityFields
         detected={models.find((candidate) => candidate.model === chosenModel)?.capabilities ?? {}}
         byHand={capabilitiesByHand}
         onChange={(values) => setByHand({ model: modelKey, values })}
-      />
+      />}
       </fieldset>
       {locked && unlocked ? (changes.length
         ? <UnlockPanel agent={agent!} changes={changes} unlock={unlock} onChange={setUnlock} modelChanged={modelChanged} onSuccessor={onSuccessor} />
         : <p className="notice">Unlocked. Change what needs changing above. You are then asked whether it is a correction or a real change.</p>) : null}
       <div className="fields">
         <TagField tags={tags} known={tagCounts(agents).map(([tag]) => tag)} onChange={setTags} />
-        {isDecider ? null : (
+        {isDecider || maker ? null : (
           <label className="check full"><input type="checkbox" checked={!mayMove} onChange={(event) => setMayMove(!event.target.checked)} /> <span>Never goes on with another model<br /><span className="muted small">A run can let an agent whose free usage is gone go on with another model. That changes who it is for the rest of that run. With this ticked, this agent stops instead, and its work can go to another agent.</span></span></label>
         )}
       </div>

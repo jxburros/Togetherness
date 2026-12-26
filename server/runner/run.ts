@@ -9,6 +9,7 @@ import { describeFacts, type ToldFacts } from '../facts.js';
 import type { CodeRunner } from '../code.js';
 import type { Db } from '../db.js';
 import { parseJson } from '../db.js';
+import path from 'node:path';
 import type { ModelSettings } from '../model-settings.js';
 import type { EventHub } from '../events.js';
 import type { Providers } from '../providers.js';
@@ -37,6 +38,7 @@ import { seenBy } from '../seen.js';
 import { extrasLines, MAX_HANDOFF_BYTES, NO_EXTRAS, readExtras, readHandoff, readShown, shownThing, type HandoffExtras } from '../handoff.js';
 import { FOR_REVIEWING, Leadership, listed, ruleText, type Reserved } from '../leadership.js';
 import { outsidePath, type Kit, type OutsideTools } from '../outside-tools.js';
+import { MAKERS, MakerError, isMaker, resultName, usualEnding, type MakerFile, type MakerKind, type Makers } from '../makers.js';
 import { MachineError, machineWords, type CommandResult, type MachineInfo, type Machines } from '../machines.js';
 import { ToolCopy } from '../tool-copy.js';
 import { ToolError, ToolProcess, type ToolResult } from '../tool-process.js';
@@ -74,7 +76,7 @@ export interface AgentSeed {
   /** For a standby agent on a team that is brought back: who had activated it, and for what. */
   activated?: { by: string; task: Task | null } | null;
   /** 'voter': a decision model as a teammate. It answers what posts ask and writes nothing. */
-  kind?: 'voter' | null;
+  kind?: 'voter' | MakerKind | null;
   /** How it uses its model; see model-settings.ts. */
   settings?: ModelSettings;
   /** The decision model that picks this agent's steps, for one that is led by one. */
@@ -234,6 +236,8 @@ interface AgentRt extends AgentSeed {
   activatedBy: string | null;
   task: Task | null;
   voter: boolean;
+  /** What it makes, for a standby agent that does one thing and never joins the team. */
+  maker: MakerKind | null;
   /** Active run time at which it was first found unable to go on because its provider is away. Null while that is not so. */
   awaySince: number | null;
   /** What it is told when it can go on again, if its work went to somebody else meanwhile. */
@@ -338,9 +342,11 @@ const TOO_MANY = { ok: false, error: `At most ${EXHIBITS_PER_RESPONSE} pictures 
 /** Longest difference compare_versions gives. */
 const COMPARE_CHARS = 20_000;
 /** A machine as a run uses it. */
-export interface MachineAccess { id: string; name: string; info: MachineInfo | null; machines: Machines; /** A new empty folder for one agent's copy. */ place: OutsideTools['place'] }
+export interface MachineAccess { id: string; name: string; info: MachineInfo | null; machines: Machines; /** A new empty folder for one agent's copy. */ place: OutsideTools['place']; /** Packages it was sent, in words. */ packs: string }
 /** Where an agent's copy for commands is kept, among those of the user's programs. */
 const MACHINE_SESSION = 'machine';
+/** Most of a transcript or a document an agent is told at once. */
+const MAKER_TEXT_CHARS = 30_000;
 /** Longest answer of an outside tool. */
 const OUTSIDE_CHARS = 40_000;
 /** How long a page from the internet is kept, for reading on in it or for a teammate. */
@@ -432,6 +438,7 @@ export class RunController {
   private profiles: ProfileView;
   private takeover: TakeoverSetup;
   private outside: OutsideTools | null;
+  private makers: Makers | null;
   /** The computer agents can run commands on. */
   private machine: MachineAccess | null;
   /** Fixed for the run: providers cache the tool list along with the conversation. */
@@ -509,7 +516,7 @@ export class RunController {
     /** Null when the run does not let agents run code. */
     private code: CodeRunner | null = null,
     options: {
-      privateMessages?: boolean; leaders?: boolean; alerts?: boolean; machine?: MachineAccess; web?: { access: WebAccess; reader: WebReader } | null; spending?: Spending; fallback?: Fallback | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> };
+      privateMessages?: boolean; leaders?: boolean; alerts?: boolean; machine?: MachineAccess; makers?: Makers; web?: { access: WebAccess; reader: WebReader } | null; spending?: Spending; fallback?: Fallback | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> };
       /** Which parts of profiles agents are shown. */
       profiles?: ProfileView;
       /** What only leadership can do. */
@@ -530,9 +537,10 @@ export class RunController {
     // Whether there is something to look up about a teammate.
     const lookUp = seeds.length > 1 && (this.profiles.mates.description || this.profiles.mates.skills || capabilityView === 'all');
     this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace, code: languages, privately, leaders, web: options.web?.access ?? null, alerts: options.alerts === true,
-      standby: seeds.some((seed) => seed.standby), profiles: lookUp, passing: passesWork(this.takeover), decisions: !!options.decisions?.setup.ask && !!options.decisions.setup.model,
-      machine: options.machine ? { name: options.machine.name, about: machineWords(options.machine.info) } : null });
+      standby: seeds.some((seed) => seed.standby), makers: seeds.some((seed) => isMaker(seed.kind)), profiles: lookUp, passing: passesWork(this.takeover), decisions: !!options.decisions?.setup.ask && !!options.decisions.setup.model,
+      machine: options.machine ? { name: options.machine.name, about: [machineWords(options.machine.info), options.machine.packs].filter(Boolean).join(' ') } : null });
     this.machine = options.machine ?? null;
+    this.makers = options.makers ?? null;
     if (options.decisions) {
       this.decisions = options.decisions.setup;
       this.decider = options.decisions.decider;
@@ -605,6 +613,7 @@ export class RunController {
         activatedBy: seed.activated?.by ?? null,
         task: seed.activated?.task ?? null,
         voter: seed.kind === 'voter',
+        maker: isMaker(seed.kind) ? seed.kind : null,
         lead: seed.lead ?? null,
         circlesAt: 0,
         awaySince: null,
@@ -615,7 +624,7 @@ export class RunController {
       };
     };
     this.agents = team.map(make);
-    this.bench = seeds.filter((seed) => seed.standby && !seed.activated).map(make);
+    this.bench = seeds.filter((seed) => seed.standby && (!seed.activated || isMaker(seed.kind))).map(make);
     for (const agent of [...this.agents, ...this.bench]) {
       agent.files.onKnow = (path, revision) => agent.arriving.push({ kind: 'file', ref: path, revision, level: 'full', how: 'opened' });
       agent.files.mayRead = (path) => this.mayRead(agent, path);
@@ -2444,6 +2453,8 @@ export class RunController {
           return result;
         }
         case 'activate': {
+          const maker = this.makerCalled(args.agent);
+          if (maker) return await this.callMaker(agent, turn, maker, args);
           if (args.agent === undefined) {
             this.log(agent, 'tool', `${agent.name} opened the list of standby agents.`);
             return this.roster();
@@ -3035,6 +3046,7 @@ export class RunController {
       ...(show.description && agent.profile.description.trim() ? { description: agent.profile.description.trim() } : {}),
       ...(show.skills && agent.profile.skills.length ? { skills: agent.profile.skills.map((skill) => `${skill.name}: ${LEVEL_WORDS[skill.level]}${skill.remark ? ` (${skill.remark})` : ''}`) } : {}),
       ...(show.capabilities ? { capabilities: describeCapabilities(agent.capabilities), ...(facts ? { model: facts } : {}) } : {}),
+      ...(agent.maker ? { does_one_thing: `It ${MAKERS[agent.maker].does}.` } : {}),
       ...(agent.voter ? { note: 'It answers posts that ask it to acknowledge, say yes or no or pick a choice. It cannot write.' } : {}),
     };
   }
@@ -3095,6 +3107,84 @@ export class RunController {
     return { ok: true, activated: helper.name, access: this.accessLines(helper) };
   }
 
+  /** The standby agent of that name, if it is one that does one thing. */
+  private makerCalled(name: unknown): AgentRt | null {
+    const wanted = String(name ?? '').trim().replace(/^@/, '').toLowerCase();
+    return this.bench.find((agent) => agent.maker && agent.name.toLowerCase() === wanted) ?? null;
+  }
+
+  /**
+   * Have a standby agent do its one thing: at once, for whoever asks, without
+   * joining the team. `by` is null when Jeffrey asks. It reads only what the one
+   * asking may read, and writes only where that one may write.
+   */
+  private async callMaker(by: AgentRt | null, turn: Turn | null, helper: AgentRt, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const kind = helper.maker!;
+    if (this.opening) return { ok: false, error: `Nothing was done. ${helper.name} can be called on once the opening round is over.` };
+    const refused = by && this.leadership?.refusal(by.name, 'activate');
+    if (refused) return { ok: false, error: refused };
+    const task = typeof args.task === 'string' ? args.task.trim() : '';
+    if (!task && !MAKERS[kind].needsFile) return { ok: false, error: `Say what ${helper.name} is to do, as task. It ${MAKERS[kind].does}.` };
+    const block = this.blockFor(helper);
+    if (block) return { ok: false, error: `${helper.name} cannot be called on now: ${block.detail}` };
+    if (!this.makers) return { ok: false, error: `${helper.name} cannot be called on.` };
+    let saveAs: string | null;
+    const files: MakerFile[] = [];
+    try {
+      saveAs = resultName(kind, args.save_as);
+      for (const raw of Array.isArray(args.files) ? args.files : []) {
+        const file = this.workspace.before(parseFileRef(raw).path);
+        if (by && !this.mayRead(by, file.path)) return { ok: false, error: `You cannot read ${file.path}, so ${helper.name} cannot either.` };
+        if (file.revision === null) return { ok: false, error: `There is no file ${file.path}.` };
+        files.push({ path: file.path, data: this.workspace.bytes(file.path) });
+      }
+      // A picture or a sound has to be somewhere. A text can just be told.
+      if (!saveAs && (kind === 'image' || kind === 'speech')) saveAs = this.freeName(helper.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || kind, usualEnding(kind));
+      if (saveAs) {
+        const before = this.workspace.before(saveAs);
+        saveAs = before.path;
+        const no = by && this.refusalFor(by, 'change', saveAs);
+        if (no) return { ok: false, error: no };
+      }
+    } catch (error) {
+      if (error instanceof MakerError || error instanceof FileError || error instanceof BoundaryError) return { ok: false, error: error.message };
+      throw error;
+    }
+    const before = saveAs ? this.workspace.before(saveAs).revision : null;
+    helper.calls += 1;
+    if (!helper.locked) { helper.locked = true; lockAgent(this.db, helper.id); }
+    // It took part, so the run is one of its runs. It stands by all the same.
+    this.db.run('UPDATE run_agents SET activated_by = COALESCE(activated_by, ?), activated_at = COALESCE(activated_at, ?), calls = ? WHERE run_id = ? AND agent_id = ?', by?.name ?? 'Jeffrey', Date.now(), helper.calls, this.id, helper.id);
+    this.log(by, 'standby', `${by?.name ?? 'Jeffrey'} asked ${helper.name}${files.length ? ` about ${files.map((file) => file.path).join(', ')}` : ''}${task ? `: ${task.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`);
+    try {
+      const instructed = helper.instructions.trim() && kind === 'image' ? `${helper.instructions.trim()}\n\n${task}` : task;
+      const made = await this.makers.make({ ref: { connectionId: helper.connectionId, model: helper.model }, kind, runId: this.id, agent: { id: helper.id, name: helper.name }, task: instructed, files, shape: args.shape === undefined ? undefined : String(args.shape), ending: path.posix.extname(saveAs ?? usualEnding(kind)).toLowerCase(), ...(kind === 'speech' && helper.instructions.trim() ? { voice: helper.instructions.trim().split(/\s+/)[0] } : {}), signal: this.stopSignal.signal });
+      const canceled = turn && this.canceled(turn);
+      if (canceled) return canceled;
+      let saved: { path: string; revision: string; bytes: number } | null = null;
+      if (saveAs) {
+        const kept = this.workspace.keep({ id: helper.id, name: helper.name }, saveAs, made.data ?? Buffer.from(made.text ?? '', 'utf8'), before);
+        if (by && kept.text) this.fileTouched(by, kept.path, kept.unchanged);
+        else if (by && !kept.unchanged) this.reopenApprovals(by, kept.path);
+        saved = { path: kept.path, revision: kept.revision, bytes: kept.bytes };
+        this.log(helper, 'file', `${helper.name} made ${kept.path} (${kept.bytes} bytes).`, { path: kept.path, revision: kept.revision });
+      }
+      if (!by) this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `**Jeffrey had ${helper.name} make something.** ${saved ? `It is ${saved.path}.` : `It says:\n\n${(made.text ?? '').slice(0, PACKAGE_QUOTE_CHARS)}`}` }, 'system');
+      const text = made.text;
+      return { ok: true, from: helper.name, ...(saved ? { file: saved } : {}), ...(text !== null ? { text: text.slice(0, MAKER_TEXT_CHARS), ...(text.length > MAKER_TEXT_CHARS ? { more: `${text.length - MAKER_TEXT_CHARS} more characters${saved ? ' are in the file' : '. Use save_as to have all of it'}.` } : {}) } : {}) };
+    } catch (error) {
+      if (!(error instanceof MakerError || error instanceof FileError || error instanceof ConflictError || error instanceof BoundaryError)) throw error;
+      this.log(helper, 'error', `${helper.name}: ${error.message}`);
+      return { ok: false, error: error.message };
+    } finally {
+      this.hub.emit(`run:${this.id}`);
+    }
+  }
+
+  private freeName(stem: string, ending: string): string {
+    for (let n = 1; ; n += 1) { const name = `${stem}${n > 1 ? `-${n}` : ''}${ending}`; if (this.workspace.before(name).revision === null) return name; }
+  }
+
   /** Whether a standby agent could read a file once it is activated like this. */
   private wouldRead(helper: AgentRt, by: AgentRt | null, narrow: Narrow | null, path: string): boolean {
     if (this.leadership && !this.leadership.canRead(helper.name, path)) return false;
@@ -3130,8 +3220,9 @@ export class RunController {
       ...(pointed.length ? ['', 'Posts it is about:', ...pointed.map(formatPost)] : []),
       ...(access.length ? ['', 'What holds for you:', ...access.map((line) => `- ${line}`)] : []),
     ].join('\n');
-    helper.wantsTurn = true;
-    this.setState(helper, 'ready', `Activated by ${helper.activatedBy}.`);
+    // One that only answers has no turns. It waits to be asked.
+    helper.wantsTurn = !helper.voter;
+    this.setState(helper, helper.voter ? 'waiting' : 'ready', `Activated by ${helper.activatedBy}.`);
     const said = `**${helper.activatedBy} activated ${helper.name}**, which was on standby and is on the team from now on.${task.takeover ? '' : ` Task: ${task.task.length > PACKAGE_QUOTE_CHARS ? `${task.task.slice(0, PACKAGE_QUOTE_CHARS)}…` : task.task}`}${task.files.length ? `\n\nFiles: ${task.files.join(', ')}` : ''}${task.posts.length ? `\n\nPosts: ${task.posts.map((number) => `#${number}`).join(', ')}` : ''}\n\nAccess: ${access.length ? access.join(' ') : `as Jeffrey set it for ${helper.name}.`}`;
     this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: said }, 'system');
     this.log(by, 'standby', `${helper.activatedBy} activated ${helper.name}.`);
@@ -3165,6 +3256,12 @@ export class RunController {
   /** Jeffrey activates a standby agent, or ends what one was narrowed to. */
   userActivate(input: Record<string, unknown>): void {
     if (this.status === 'ended') throw new InputError('This run has ended.');
+    const maker = this.makerCalled(input.agent);
+    if (maker) {
+      // It takes a while, so the answer is on the board and in the log.
+      this.later(async () => { const done = await this.callMaker(null, null, maker, { task: input.task, files: input.files, save_as: input.saveAs }); if (done.ok === false) this.log(null, 'error', `${maker.name}: ${String(done.error)}`); });
+      return;
+    }
     let result: Record<string, unknown>;
     try { result = this.activate(null, { agent: input.agent, task: input.task, files: input.files, posts: input.posts, lift_limits: input.liftLimits === true ? true : undefined }); } catch (error) {
       if (error instanceof BoundaryError || error instanceof BoardError) throw new InputError(error.message);
@@ -3278,7 +3375,7 @@ export class RunController {
       if (!id || id === from.id) continue;
       const mate = this.agents.find((agent) => agent.id === id && !agent.voter);
       if (mate && !mate.blocked && !this.blockFor(mate)) return mate;
-      const standing = this.bench.find((agent) => agent.id === id);
+      const standing = this.bench.find((agent) => agent.id === id && !agent.maker && !agent.voter);
       if (standing && !this.blockFor(standing)) return standing;
     }
     return null;
@@ -3373,7 +3470,7 @@ export class RunController {
     if (!from) throw new InputError('Choose whose work to pass on: an agent on the team.');
     let to: AgentRt | null | undefined;
     if (input.to !== undefined && input.to !== null && input.to !== '') {
-      to = input.to === 'team' ? null : [...this.agents, ...this.bench].find((agent) => agent.name.toLowerCase() === named(input.to) && !agent.voter);
+      to = input.to === 'team' ? null : [...this.agents, ...this.bench].find((agent) => agent.name.toLowerCase() === named(input.to) && !agent.voter && !agent.maker);
       if (to === undefined || to === from) throw new InputError('Choose who gets it: another agent on the team or on standby, or the team.');
       if (to && this.bench.includes(to)) { const block = this.blockFor(to); if (block) throw new InputError(`${to.name} cannot be activated now: ${block.detail}`); }
     }
@@ -3594,7 +3691,7 @@ export class RunController {
   private suggestHelp(from: AgentRt, work: string): void {
     const mode = this.decisions.help;
     const model = this.decisions.model;
-    const candidates = [...this.agents.filter((agent) => agent !== from && !agent.voter && !agent.blocked), ...this.bench];
+    const candidates = [...this.agents.filter((agent) => agent !== from && !agent.voter && !agent.blocked), ...this.bench.filter((agent) => !agent.maker && !agent.voter)];
     if (mode === 'off' || !model || !this.decider || candidates.length < 2) return;
     this.later(async () => {
       const about = (agent: AgentRt) => { const entry = this.profileEntry(agent, { description: true, skills: true, capabilities: true }); return `- ${agent.name}${this.bench.includes(agent) ? ' (on standby)' : ''}: ${[entry.description, ...((entry.skills as string[] | undefined) ?? []), entry.capabilities].filter(Boolean).join('. ') || 'nothing on record'}`; };

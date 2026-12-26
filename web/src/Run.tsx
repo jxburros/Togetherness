@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { KIND_DOES, KIND_WORDS } from './agent-list';
 import { api, clock, count, dateTime, money, spending, timeOfDay, tokens, useAction, useLive, type Spent } from './api';
 import { AgentBadges, useBadges, useRunAwards } from './Badges';
 import { AgentIcon, FileBlock, clothColor, type Look } from './Blocks';
@@ -103,6 +104,8 @@ interface TeamPart {
   task: { task: string; files: string[]; posts: number[]; narrow: { change: string[] | null; read: string[] | null; tools: string[] } | null; takeover?: boolean } | null;
   /** A decision model as a teammate: it answers and votes, and cannot write. */
   voter: boolean;
+  /** What it makes, for one that stands by and does a single thing. */
+  maker: 'image' | 'speech' | 'transcribe' | 'document' | null;
   /** A decision model that chooses each of its steps. */
   lead: { connectionName: string; model: string } | null;
   agentVersion: number | null;
@@ -332,7 +335,7 @@ function BringBack({ state, onClose }: { state: RunState; onClose: () => void })
         <label>For
           <select value={to} onChange={(event) => setTo(event.target.value)}>
             <option value="">Everyone</option>
-            {state.agents.filter((agent) => tookPart(agent) && !agent.voter).map((agent) => <option key={agent.id} value={agent.name}>{agent.name}</option>)}
+            {state.agents.filter((agent) => tookPart(agent) && !agent.voter && !agent.maker).map((agent) => <option key={agent.id} value={agent.name}>{agent.name}</option>)}
           </select>
           <span className="muted small">{to ? `Only ${to} starts; ${to} can call on the others.` : 'Everyone starts, which uses at least one call each.'}{state.agents.some((agent) => agent.standby) ? ' Agents that were activated come back with the team. The others stand by again.' : ''}</span>
         </label>
@@ -549,7 +552,8 @@ function partOf(agent: RunState['agents'][number]): string[] {
   return [
     ...(agent.voter ? ['A decision model: it answers posts that ask it something and votes, and cannot write'] : []),
     ...(agent.lead ? [`Each step is chosen by ${agent.lead.model}`] : []),
-    ...(agent.standby && agent.activatedBy ? [`Was on standby; activated by ${agent.activatedBy}${agent.task?.takeover ? ' to take over work' : ''}`] : []),
+    ...(agent.maker ? [`It ${KIND_DOES[agent.maker]}`] : []),
+    ...(agent.standby && agent.activatedBy && !agent.maker ? [`Was on standby; activated by ${agent.activatedBy}${agent.task?.takeover ? ' to take over work' : ''}`] : []),
     ...(narrow?.change ? [`can change only ${narrow.change.map((path) => path || 'the whole folder').join(', ')}`] : []),
     ...(narrow?.read ? [`can read only ${narrow.read.map((path) => path || 'the whole folder').join(', ')}`] : []),
     ...(narrow?.tools.length ? [`without ${narrow.tools.join(', ')}`] : []),
@@ -577,7 +581,7 @@ function TeamStatus({ state }: { state: RunState }) {
           <li key={agent.id}>
             <AgentIcon agent={agent} size={40} />
             <div>
-              <a href={`#/agents/${agent.id}`}><strong>{agent.name}</strong></a>{agent.voter ? <span className="chip">answers and votes</span> : agent.standby ? <span className="chip">activated</span> : null}
+              <a href={`#/agents/${agent.id}`}><strong>{agent.name}</strong></a>{agent.maker ? <span className="chip">{KIND_WORDS[agent.maker]}</span> : agent.voter ? <span className="chip">answers and votes</span> : agent.standby ? <span className="chip">activated</span> : null}
               <div className={`small ${agent.state === 'blocked' ? 'error' : 'muted'}`}>
                 {live || agent.state === 'blocked' ? `${activityOf(agent, live)}${live && agent.turnMs !== null && agent.turnMs >= 60_000 ? `, ${clock(agent.turnMs)} into this turn` : ''}${agent.reviewing && live ? ', reviewing' : ''} · ` : ''}{count(agent.calls, 'call')} · {spending(spentBy(state, agent.id))}
               </div>
@@ -595,12 +599,14 @@ function TeamStatus({ state }: { state: RunState }) {
 /** Those who stand by, for Jeffrey to activate one. Agents do it with a tool. */
 function Standby({ state }: { state: RunState }) {
   const live = state.run.status !== 'ended';
-  const waiting = state.agents.filter((agent) => !tookPart(agent));
+  // One that does a single thing can be asked again and again.
+  const waiting = state.agents.filter((agent) => !tookPart(agent) || (agent.maker && live));
   const [who, setWho] = useState<string | null>(null);
   const [task, setTask] = useState('');
+  const [files, setFiles] = useState('');
   const action = useAction();
   if (!waiting.length) return null;
-  const activate = (name: string) => action.run(async () => { await api('POST', `/runs/${state.run.id}/activate`, { agent: name, task }); setWho(null); setTask(''); });
+  const activate = (name: string) => action.run(async () => { await api('POST', `/runs/${state.run.id}/activate`, { agent: name, task, files: files.split(',').map((file) => file.trim()).filter(Boolean) }); setWho(null); setTask(''); });
   return (
     <div className="card">
       <h2>On standby</h2>
@@ -614,10 +620,11 @@ function Standby({ state }: { state: RunState }) {
               {agent.detail ? <div className="small error">{agent.detail}</div> : null}
               {who === agent.id ? (
                 <div>
-                  <label>Task for {agent.name}<textarea rows={3} value={task} placeholder="What it is activated for. It is added to what it is told; its instructions stay as they are." onChange={(event) => setTask(event.target.value)} /></label>
-                  <div className="row"><button className="btn primary" disabled={action.busy || !task.trim()} onClick={() => activate(agent.name)}>Activate {agent.name}</button><button className="btn" onClick={() => setWho(null)}>Cancel</button></div>
+                  <label>Task for {agent.name}<textarea rows={3} value={task} placeholder={agent.maker ? `It ${KIND_DOES[agent.maker]}.` : 'What it is activated for. It is added to what it is told; its instructions stay as they are.'} onChange={(event) => setTask(event.target.value)} /></label>
+                  {agent.maker && agent.maker !== 'speech' ? <label>{agent.maker === 'image' ? 'Pictures to change, if any' : 'File'}<input value={files} placeholder="Paths in the working folder, separated by commas" onChange={(event) => setFiles(event.target.value)} /></label> : null}
+                  <div className="row"><button className="btn primary" disabled={action.busy || !(task.trim() || files.trim())} onClick={() => activate(agent.name)}>{agent.maker ? 'Ask' : 'Activate'} {agent.name}</button><button className="btn" onClick={() => setWho(null)}>Cancel</button></div>
                 </div>
-              ) : live ? <div><button className="btn" onClick={() => { setWho(agent.id); setTask(''); }}>Activate…</button></div> : null}
+              ) : live ? <div><button className="btn" onClick={() => { setWho(agent.id); setTask(''); setFiles(''); }}>{agent.maker ? 'Ask for something…' : 'Activate…'}</button></div> : null}
             </div>
           </li>
         ))}
@@ -635,7 +642,7 @@ function Takeovers({ state }: { state: RunState }) {
   const action = useAction();
   const { takeover } = state.run;
   const name = (id: string | null) => state.agents.find((agent) => agent.id === id)?.name ?? 'an agent';
-  const workers = state.agents.filter((agent) => tookPart(agent) && !agent.voter);
+  const workers = state.agents.filter((agent) => tookPart(agent) && !agent.voter && !agent.maker);
   const takers = state.agents.filter((agent) => !agent.voter && agent.name !== from);
   const chosen = { wait: 'it waits for the agent, and nothing is passed on', team: 'it goes to the team', agent: `it goes to ${name(takeover.to)}${takeover.then ? `, or else to ${name(takeover.then)}` : ''}` }[takeover.mode];
   const pass = () => action.run(async () => { await api('POST', `/runs/${state.run.id}/takeovers`, { from, to: to || undefined }); setFrom(''); setTo(''); });

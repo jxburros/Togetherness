@@ -1,3 +1,4 @@
+import { SHAPES } from '../makers.js';
 import { DEFAULT_SECONDS, MAX_SECONDS } from '../machines.js';
 import type { ToolCall, ToolSchema } from '@jxburros/ai-nugget';
 import { validateToolArgs, type ToolSpec } from '@jxburros/ai-nugget/agent';
@@ -585,6 +586,20 @@ export const ACTIVATE_TOOL: ToolSchema = {
   },
 };
 
+/** The same, on a run whose standby agents include some that do one thing. */
+export const ACTIVATE_WITH_MAKERS: ToolSchema = {
+  ...ACTIVATE_TOOL,
+  description: `${ACTIVATE_TOOL.description} Some standby agents do one thing only, as the list says: they do not join the team, but do the task at once, give you the result and stand by again, as often as they are called on.`,
+  parameters: {
+    ...ACTIVATE_TOOL.parameters,
+    properties: {
+      ...(ACTIVATE_TOOL.parameters as { properties: Record<string, unknown> }).properties,
+      save_as: { type: 'string', description: 'For one that does one thing: where to put the result in the working folder, e.g. "art/cover.png". Without it a picture or sound gets a name of its own, and text is only given to you.' },
+      shape: { type: 'string', enum: SHAPES, description: 'For a picture. square if left out.' },
+    },
+  },
+};
+
 /** Offered when the run shows agents something about their teammates. */
 export const PROFILE_TOOL: ToolSchema = {
   name: 'teammate_profile',
@@ -628,13 +643,13 @@ export const DECISION_TOOL: ToolSchema = {
 };
 
 /** The tools of one run. They are fixed when it starts, because providers cache them. */
-export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean; code?: Languages | null; privately?: boolean; leaders?: boolean; web?: WebAccess | null; alerts?: boolean; /** The run has standby agents. */ standby?: boolean; /** Agents can look up something about their teammates. */ profiles?: boolean; /** Work can be passed on. */ passing?: boolean; /** Agents can ask a decision model. */ decisions?: boolean; /** Agents can run commands on it. */ machine?: { name: string; about: string } | null }): ToolSchema[] {
+export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean; code?: Languages | null; privately?: boolean; leaders?: boolean; web?: WebAccess | null; alerts?: boolean; /** The run has standby agents. */ standby?: boolean; /** Some of them do one thing only. */ makers?: boolean; /** Agents can look up something about their teammates. */ profiles?: boolean; /** Work can be passed on. */ passing?: boolean; /** Agents can ask a decision model. */ decisions?: boolean; /** Agents can run commands on it. */ machine?: { name: string; about: string } | null }): ToolSchema[] {
   // With another place to write, posting is no longer the only way to tell anyone anything.
   const base = run.diary || run.globalBoard || run.space || run.privately
     ? TOOL_SCHEMAS.map((tool) => (tool.name === 'post_message' ? { ...tool, description: "Publish a message on your team's message board, for teammates or Jeffrey." } : tool))
     : TOOL_SCHEMAS;
   return [...base, ...(run.alerts ? BOARD_TOOLS : []), ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.machine ? [commandTool(run.machine)] : []), ...(run.web ? [webTool(run.web)] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : []), ...(run.privately ? [PRIVATE_TOOL] : []), ...(run.leaders ? [leaderTool(run.standby === true)] : []),
-    ...(run.standby ? [ACTIVATE_TOOL] : []), ...(run.profiles ? [PROFILE_TOOL] : []), ...(run.passing ? [PASS_TOOL] : []), ...(run.decisions ? [DECISION_TOOL] : [])];
+    ...(run.standby ? [run.makers ? ACTIVATE_WITH_MAKERS : ACTIVATE_TOOL] : []), ...(run.profiles ? [PROFILE_TOOL] : []), ...(run.passing ? [PASS_TOOL] : []), ...(run.decisions ? [DECISION_TOOL] : [])];
 }
 
 /** Every name the app uses itself, so that no outside tool can take one. */

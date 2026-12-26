@@ -2,7 +2,7 @@ import { isCapabilityView } from './capabilities.js';
 import { newId, parseJson, type Db } from './db.js';
 import type { Folders } from './folders.js';
 import type { Grant } from './outside-tools.js';
-import { MOVED_LOCAL } from './providers.js';
+import { MOVED_LOCAL, type Providers } from './providers.js';
 import { SPENDINGS, type Spending } from './free.js';
 import { InputError } from './providers.js';
 import { FACTORY_DEFAULTS } from './runner/limits.js';
@@ -115,7 +115,7 @@ export function cleanForm(input: unknown): RunForm {
 }
 
 export class Setups {
-  constructor(private db: Db, private folders: Folders) {}
+  constructor(private db: Db, private folders: Folders, private providers: Providers) {}
 
   private row(id: string): SetupRow {
     const row = this.db.get<SetupRow>('SELECT * FROM setups WHERE id = ?', id);
@@ -143,6 +143,13 @@ export class Setups {
     };
     form.agentIds = stored.agentIds.filter(there('on this team'));
     form.standbyIds = stored.standbyIds.filter((id) => !form.agentIds.includes(id)).filter(there('on standby'));
+    // Up to 0.22.0 a decision model could be on the team from the start.
+    const limited = form.agentIds.filter((id) => { const agent = this.db.get<{ connection_id: string; model: string; kind: string | null }>('SELECT connection_id, model, kind FROM agents WHERE id = ?', id); return !!agent && this.providers.limitedKind(agent.connection_id, agent.model, agent.kind) !== null; });
+    if (limited.length) {
+      form.agentIds = form.agentIds.filter((id) => !limited.includes(id));
+      form.standbyIds = [...form.standbyIds, ...limited];
+      notes.push(`${limited.map((id) => this.db.get<{ name: string }>('SELECT name FROM agents WHERE id = ?', id)!.name).join(', ')} ${limited.length === 1 ? 'does' : 'do'} one thing only, so ${limited.length === 1 ? 'it stands' : 'they stand'} by until the team calls on ${limited.length === 1 ? 'it' : 'them'}.`);
+    }
     // Work can only go to an agent that is still on the run.
     const on = [...form.agentIds, ...form.standbyIds];
     const kept = (choice: { mode: 'wait' | 'team' | 'agent'; to: string | null; then: string | null }, whose: string) => {

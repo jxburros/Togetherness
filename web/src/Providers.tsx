@@ -6,6 +6,7 @@ import { modelLink } from './Models';
 import { api, dateTime, money, tokens, useAction, useLive } from './api';
 import { Allowances, FreeChip, type AllowanceView, type FreeView } from './Free';
 import { useHost } from './session';
+import { Hint } from './ui';
 
 interface Meta {
   presets: Array<{ provider: string; label: string; local: boolean; defaultBaseUrl: string | null; needsBaseUrl: boolean; needsKey: boolean }>;
@@ -52,6 +53,9 @@ interface ModelView {
   /** What faster answers cost, if that is known, and whether the provider has them at all. */
   fastRates: { input: number; output: number } | null;
   fastPossible: boolean;
+  /** A price for one picture, minute or page, and which of those, for a model that can have one. */
+  unitRate: number | null;
+  unit: string | null;
 }
 
 export interface ConnectionView {
@@ -417,7 +421,7 @@ const FAST_FIELDS: Array<[string, string]> = [['fastInputRate', 'Fast input'], [
 
 function ModelRow({ connection, model }: { connection: ConnectionView; model: ModelView }) {
   const [editing, setEditing] = useState(false);
-  const fields = model.fastPossible ? [...RATE_FIELDS, ...FAST_FIELDS] : RATE_FIELDS;
+  const fields: Array<[string, string]> = [...(model.unit ? [['unitRate', `For a ${model.unit}`] as [string, string]] : []), ...RATE_FIELDS, ...(model.fastPossible ? FAST_FIELDS : [])];
   const now: Record<string, unknown> = { ...model, fastInputRate: model.fastRates?.input, fastOutputRate: model.fastRates?.output };
   const initial = (): Record<string, string> => Object.fromEntries(fields.map(([key]) => [key, String(now[key] ?? '')]));
   const [draft, setDraft] = useState(initial);
@@ -435,8 +439,8 @@ function ModelRow({ connection, model }: { connection: ConnectionView; model: Mo
     <div className={`model ${model.enabled ? '' : 'off'}`}>
       <div className="model-row">
         <span><a href={modelLink(model.model)} title="Your history with it"><code>{model.model}</code></a>{model.enabled ? null : <span className="small muted"> off</span>}{model.enabled && !model.runnable ? <span className="error small"> needs a price to run</span> : null} {model.kinds.filter((kind) => kind !== 'full').map((kind) => <span key={kind} className="chip">{MODEL_KINDS[kind]}</span>)} <FreeChip free={model.free} /> <Retiring facts={model.facts} /></span>
-        <span>{price(model.inputRate)}</span>
-        <span>{price(model.outputRate)}</span>
+        {model.unitRate !== null && model.unit ? <span className="unit-price">{price(model.unitRate)} a {model.unit}</span> : <><span>{price(model.inputRate)}</span>
+        <span>{price(model.outputRate)}</span></>}
         <button className="btn link small" aria-expanded={editing} aria-label={`${editing ? 'Close' : 'Edit'} ${model.model}`} onClick={() => { setDraft(initial()); setEditing(!editing); }}>{editing ? 'Close' : 'Edit'}</button>
       </div>
       {editing ? (
@@ -445,6 +449,8 @@ function ModelRow({ connection, model }: { connection: ConnectionView; model: Mo
           <div className="fields rates">
             {fields.map(([key, title]) => <label key={key}>{title}<input inputMode="decimal" value={draft[key]} placeholder="not set" onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /></label>)}
           </div>
+          <div className="fields"><label>What it is for<select value={model.decision ? 'decision' : model.kinds[0]} disabled={action.busy || model.decision} onChange={(event) => action.run(() => put({ kind: event.target.value }))}>{Object.entries(MODEL_KINDS).filter(([kind]) => kind !== 'decision' || model.decision).map(([kind, title]) => <option key={kind} value={kind}>{title}</option>)}</select>
+            <Hint about="what a model is for">Taken from its name. Full is an ordinary model that reads, writes and uses tools. Agents of the others only stand by: image, speech, transcription and document models each do their one thing when the team asks. The app has no use yet for video, music and other models.</Hint></label></div>
           <label className="check small"><input type="checkbox" checked={model.decision} disabled={action.busy} onChange={(event) => action.run(() => put({ decision: event.target.checked }))} /> A decision model: it answers a question from fixed options, with a probability for each</label>
           {model.decision ? <label className="check small"><input type="checkbox" checked={model.writes} disabled={action.busy} onChange={(event) => action.run(() => put({ writes: event.target.checked }))} /> It is an ordinary model as well, so an agent of it can do either</label> : null}
           {model.decision ? <p className="small muted">It can be asked by a run, be a voting teammate, or lead an agent, as chosen on New run and on the agent. It is billed for what it reads and nothing for its answers, so only <strong>Input</strong> counts. Prices for OpenAI's and Google's come with the app.{connection.decisionForm ? '' : <strong> This connection has not been told how its decision models are asked. Choose it under Settings, More settings.</strong>}</p> : null}

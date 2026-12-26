@@ -106,7 +106,7 @@ export class Agents {
       description: row.description, descriptionInherited: row.description_inherited === 1,
       locked: row.locked_at !== null, lockedAt: row.locked_at, version: row.version, sunsetAt: row.sunset_at, succeeds: row.succeeds, mayMove: row.may_move === 1,
       /** Its model answers from fixed options and writes nothing. */
-      decider: this.answersOnly(row), kind: this.answersOnly(row) ? 'decision' : null,
+      decider: this.answersOnly(row), kind: this.providers.limitedKind(row.connection_id, row.model, row.kind),
       settings: storedSettings(row.settings),
       lead: row.lead_connection_id && row.lead_model ? { connectionId: row.lead_connection_id, model: row.lead_model } : null,
     };
@@ -366,6 +366,8 @@ export class Agents {
     if (!this.providers.row(connectionId) || !this.providers.models(connectionId).some((candidate) => candidate.model === model)) throw new InputError('Choose the model the successor should use: one of those added to a connection.');
     if (connectionId === from.connection_id && model === from.model) throw new InputError(`That is the model ${from.name} has. A successor carries on with another one.`);
     const only = this.answersOnly(from);
+    const [was, is] = [this.providers.limitedKind(from.connection_id, from.model, from.kind), this.providers.limitedKind(connectionId, model, only ? 'decision' : null)];
+    if (was !== is && was !== 'decision' && is !== 'decision') throw new InputError(`A successor carries on with the same kind of work, and ${model} is for something else.`);
     if (only ? !this.isDecision(connectionId, model) : this.providers.answersOnly(connectionId, model, null)) throw new InputError(only ? `${from.name} is a decision model, so its successor has to be one too.` : 'A decision model cannot carry on from an agent that writes.');
     const given = typeof body.name === 'string' ? body.name.trim() : '';
     const name = given || this.nextName(from.name);

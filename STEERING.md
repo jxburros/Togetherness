@@ -173,6 +173,8 @@ it says:
 
 **Standby agents**: nothing changes in the standing prompt. Agents find it among their tools.
 
+**Standby agents, some of which do one thing only (pictures, recordings, documents)**: nothing changes in the standing prompt. Agents find it among their tools.
+
 **Teammates' profiles or capabilities can be looked up**: nothing changes in the standing prompt. Agents find it among their tools.
 
 **Work can be passed on (takeovers to the team or an agent)**: nothing changes in the standing prompt. Agents find it among their tools.
@@ -746,10 +748,10 @@ Lets the team give one or more agents powers that are enforced, if it wants to. 
 
 ### `activate`
 
-_With: Leaders, on a run with standby agents; Standby agents._
+_With: Leaders, on a run with standby agents; Standby agents; Standby agents, some of which do one thing only (pictures, recordings, documents)._
 
 ```
-Standby agents are not on the team and do nothing until one is activated. With no arguments, lists them. With agent and task, activates one: it joins the team for the rest of the run and starts with what any agent starts with, plus the task. It reads the files and posts you point at itself. What you are blocked from, it is blocked from too.
+Standby agents are not on the team and do nothing until one is activated. With no arguments, lists them. With agent and task, activates one: it joins the team for the rest of the run and starts with what any agent starts with, plus the task. It reads the files and posts you point at itself. What you are blocked from, it is blocked from too. Some standby agents do one thing only, as the list says: they do not join the team, but do the task at once, give you the result and stand by again, as often as they are called on.
 ```
 
 - `agent` (string): Name of the standby agent.
@@ -760,6 +762,8 @@ Standby agents are not on the team and do nothing until one is activated. With n
 - `read_only` (list of string): Narrows it: the only files or folders it may read.
 - `without_tools` (list of string): Narrows it: tools it may not use.
 - `lift_limits` (boolean): With agent, for one you activated: ends what you narrowed it to.
+- `save_as` (string): For one that does one thing: where to put the result in the working folder, e.g. "art/cover.png". Without it a picture or sound gets a name of its own, and text is only given to you.
+- `shape` (string: "square", "wide", "tall"): For a picture. square if left out.
 
 ### `teammate_profile`
 
@@ -908,7 +912,7 @@ Notes, reminders and warnings that are put in front of one agent.
 - It never got a turn, so it has nothing to report on.
 - The app closed before the answer came.
 
-### Refusals (329)
+### Refusals (336)
 
 The answer to a tool call that was not carried out. Only the agent that made the call sees it.
 
@@ -970,6 +974,11 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - A task may be at most {this.limits.maxPostChars} characters. Put more in a file and point at it.
 - There is no post #{missing}.
 - Not activated, and nothing was spent: {helper.name} could not read {kept.join(', ')}{by && kept.some((path) => !this.mayRead(by, path)) ? ', which you cannot read either' : narrow?.read ? ', which is outside what you narrowed it to' : ''}.
+- Nothing was done. {helper.name} can be called on once the opening round is over.
+- Say what {helper.name} is to do, as task. It {MAKERS[kind].does}.
+- {helper.name} cannot be called on.
+- You cannot read {file.path}, so {helper.name} cannot either.
+- There is no file {file.path}.
 - {helper.name} was not narrowed when it was activated.
 - {helper.activatedBy} narrowed what {helper.name} can do. Only {helper.activatedBy}, whoever activated {helper.activatedBy}, or an agent with the power "standby" can end that.
 - Only {helper.activatedBy} or an agent with the power "standby" can end what {helper.name} was narrowed to.
@@ -1169,6 +1178,8 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - {resolved.rel} is {(size / 1024 / 1024).toFixed(1)} MB; the most that can be opened is {most / 1024 / 1024} MB.
 - Nothing at {target.rel}.
 - The search took too long and was stopped at {file.path}. Use a simpler expression, or name a path.
+- There is no file {resolved.rel}.
+- {resolved.rel} is larger than 25 MB.
 - {resolved.rel} is a folder.
 - {resolved.rel} is a folder.
 - {resolved.rel} is not of a kind that can be kept, or its name has another ending than its content. These can: {KEEPABLE_WORDS}.
@@ -1286,7 +1297,7 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - {row.name} has no address to send requests to.
 - {row.name} answered {response.status}{said ? `: ${String(typeof said === 'string' ? said : JSON.stringify(said)).slice(0, 500)}` : ''}.
 
-### Other sentences in the same code (346)
+### Other sentences in the same code (347)
 
 Parts of briefings, updates, results and reviews, questions put to agents after a run, and some texts that only Jeffrey sees.
 
@@ -1367,6 +1378,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - Pass from_page {view.to + 1} for more.
 - Everyone has already responded to #{postId}, so this is an ordinary wait.
 - It answers posts that ask it to acknowledge, say yes or no or pick a choice. It cannot write.
+- {text.length - MAKER_TEXT_CHARS} more characters{saved ? ' are in the file' : '. Use save_as to have all of it'}.
 - {helper.name} {words}, as {narrow.by} narrowed it.
 - You were on standby and have been activated by {helper.activatedBy}{task.takeover ? ', to take over work' : ''}. You are on the team from now on.
 - Activated by {helper.activatedBy}.

@@ -55,7 +55,9 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const defaultsAction = useAction();
   const tab: Part = PARTS.find((part) => part === open[0]) ?? 'limits';
 
-  const chosen = chosenIds(form.agentIds, agents.data ?? []);
+  // One that does a single thing only stands by.
+  const limited = new Set((agents.data ?? []).filter((agent) => agent.kind).map((agent) => agent.id));
+  const chosen = chosenIds(form.agentIds, agents.data ?? []).filter((id) => !limited.has(id));
   // An agent that was put on the team since is not also standing by.
   const waiting = chosenIds(form.standbyIds, agents.data ?? []).filter((id) => !chosen.includes(id));
   // The order agents are selected in is also the chosen posting order.
@@ -259,7 +261,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
           <Place place={place} onPlace={(next) => changeForm({ place: next })} folder={folder} onFolder={(next) => changeForm({ folder: next })} folders={folders.data} />
           <h3>Team{chosen.length ? <span className="muted"> {chosen.length}</span> : null}</h3>
           {agents.data?.length === 0 ? <p className="muted">No agents yet. <a href="#/agents">Create some</a>.</p> : null}
-          <AgentPicker agents={agents.data ?? []} connections={connections.data ?? []} chosen={chosen} onChange={(agentIds) => changeForm({ agentIds })} />
+          <AgentPicker agents={(agents.data ?? []).filter((agent) => !agent.kind)} connections={connections.data ?? []} chosen={chosen} onChange={(agentIds) => changeForm({ agentIds })} />
         </div>
         <div className="pane-stack">
           <Tabs items={tabs} at={tab} onPick={(key) => change({ open: [key] })} label="Settings of the run" />
@@ -279,7 +281,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
                 <TakeoverChoices takeover={takeover} team={team} standby={bench} onChange={(next) => changeForm({ takeover: next })} />
               </>
             ) : tab === 'abilities' ? abilities : tab === 'talk' ? talk
-              : tab === 'decisions' ? <DecisionChoices decisions={decisions} connections={connections.data ?? []} team={team} onChange={(next) => changeForm({ decisions: next })} /> : tuning}
+              : tab === 'decisions' ? <DecisionChoices decisions={decisions} connections={connections.data ?? []} team={[...team, ...bench]} onChange={(next) => changeForm({ decisions: next })} /> : tuning}
           </div>
         </div>
       </div>

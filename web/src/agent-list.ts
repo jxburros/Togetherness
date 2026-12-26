@@ -5,7 +5,7 @@ import type { ConnectionView } from './Providers';
 
 /** Finding, ordering and grouping agents, for the Agents page and for choosing a team. */
 
-export interface Listed { agent: AgentView; connection: ConnectionView | undefined; free: FreeView | null; /** Per million tokens, at the speed it is set to. Null when it is not known. */ rates: { input: number; output: number } | null; /** Both together, for ordering. */ price: number | null }
+export interface Listed { agent: AgentView; connection: ConnectionView | undefined; free: FreeView | null; /** Per million tokens, at the speed it is set to. Null when it is not known. */ rates: { input: number; output: number } | null; /** For one picture, minute or page. */ unit: { rate: number; per: string } | null; /** Both together, for ordering. */ price: number | null }
 
 export const listed = (agents: AgentView[], connections: ConnectionView[]): Listed[] => {
   const byId = new Map(connections.map((connection) => [connection.id, connection]));
@@ -13,13 +13,19 @@ export const listed = (agents: AgentView[], connections: ConnectionView[]): List
     const connection = byId.get(agent.connectionId);
     const model = connection?.models.find((candidate) => candidate.model === agent.model);
     const rates = !model ? null : agent.settings.fast && model.fastRates ? model.fastRates : model.inputRate !== null && model.outputRate !== null ? { input: model.inputRate, output: model.outputRate } : null;
-    return { agent, connection, free: freeOf(connection, agent.model), rates, price: rates && rates.input + rates.output };
+    return { agent, connection, free: freeOf(connection, agent.model), rates, unit: model?.unitRate != null && model.unit ? { rate: model.unitRate, per: model.unit } : null, price: model?.unitRate ?? (rates && rates.input + rates.output) };
   });
 };
 
 /** What an agent is: one that reads, writes and uses tools, or one that does a single thing. */
 export type AgentKind = 'full' | 'decision' | 'image' | 'speech' | 'transcribe' | 'document';
 export const KIND_WORDS: Record<AgentKind, string> = { full: 'Full', decision: 'Decision', image: 'Image', speech: 'Speech', transcribe: 'Transcription', document: 'Documents' };
+
+/** What each kind does, for the one choosing. As in server/makers.ts. */
+export const KIND_DOES: Record<Exclude<AgentKind, 'full'>, string> = {
+  decision: 'answers questions from fixed options and votes, and cannot write', image: 'makes pictures from a description, or changes pictures it is pointed at', speech: 'speaks a text and gives back a sound file',
+  transcribe: 'writes down what is said in a recording', document: 'reads a PDF or a picture of a page and gives back its text',
+};
 
 const paid = (agent: AgentView) => agent.spent.reduce((sum, one) => sum + one.cost, 0);
 

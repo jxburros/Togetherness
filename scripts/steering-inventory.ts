@@ -35,6 +35,7 @@ const CHOICES: Array<[string, Partial<ToolRun>]> = [
   ['Leaders', { leaders: true }],
   ['Leaders, on a run with standby agents', { leaders: true, standby: true }],
   ['Standby agents', { standby: true }],
+  ['Standby agents, some of which do one thing only (pictures, recordings, documents)', { standby: true, makers: true }],
   ["Teammates' profiles or capabilities can be looked up", { profiles: true }],
   ['Work can be passed on (takeovers to the team or an agent)', { passing: true }],
   ['Agents can ask a decision model', { decisions: true }],
