@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DecisionError } from '../server/decisions.js';
@@ -81,6 +83,42 @@ describe('the three forms of request', () => {
     slow = true;
     await expect(ask()).rejects.toThrow(DecisionError);
     await expect(ask()).rejects.toThrow(/did not answer in time/);
+  });
+});
+
+describe('Jev', () => {
+  it('needs only a key: its address, form, price and limits are known', async () => {
+    const seen: Array<{ url: string; key: string | undefined; body: any }> = [];
+    const server = http.createServer((req, res) => {
+      let text = '';
+      req.on('data', (part) => { text += part; });
+      req.on('end', () => {
+        seen.push({ url: `${req.method} ${req.url}`, key: req.headers.authorization, body: text ? JSON.parse(text) : null });
+        res.setHeader('content-type', 'application/json');
+        if (req.url === '/v1/models') return res.end(JSON.stringify({ models: [{ name: 'jev-latest', description: 'General-purpose system one model.', release_date: '2026-09-15' }] }));
+        if (seen.at(-1)!.body.state === 'bad') { res.statusCode = 400; return res.end(JSON.stringify({ detail: 'max_tokens_exceeded' })); }
+        return res.end(JSON.stringify({ model: 'jev-latest', answers: { q0: { type: 'noul', noul: 0.98 }, q1: { type: 'choice', choice: 'o1', confidence: 0.7, probabilities: { o0: 0.2, o1: 0.8 } } }, usage: { input_tokens: 1000, output_tokens: 12 } }));
+      });
+    });
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+    try {
+      h = await harness();
+      const preset = (await h.api('GET', '/meta')).presets.find((candidate: any) => candidate.provider === 'typesafe');
+      expect(preset).toMatchObject({ defaultBaseUrl: 'https://api.typesafe.ai/v1', needsBaseUrl: false, needsKey: true, local: false });
+      // Only the address differs from what a user enters, so that the test stays on this computer.
+      const { id } = await h.api('POST', '/connections', { name: 'Jev', provider: 'typesafe', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, apiKey: 'secret', capNoMore: 5, capStop: 6 });
+      expect((await h.api('GET', `/connections/${id}/available-models`)).models).toMatchObject([{ model: 'jev-latest', kinds: ['decision'], price: { input: 0.042, output: 0 } }]);
+      await h.api('PUT', `/connections/${id}/models`, { model: 'jev-latest' });
+      const { decider } = h.app.runs;
+      const ref = { connectionId: id, model: 'jev-latest' };
+      expect(decider.problem(ref)).toBeNull();
+      const options = Array.from({ length: 200 }, (_unused, index) => `o${index}`);
+      const asked = await decider.ask({ ref, runId: null, text: 'Text.', questions: [{ text: 'Is it?', options: ['yes', 'no'] }, { text: 'Which?', options }] });
+      expect(asked.answers).toMatchObject([{ choice: 'yes', certainty: 0.98 }, { choice: 'o1', certainty: 0.8 }]);
+      expect(asked.cost).toBeCloseTo(0.000042, 9);
+      expect(seen.at(-1)).toMatchObject({ url: 'POST /v1/systemone', key: 'Bearer secret', body: { model: 'jev-latest', state: 'Text.', questions: { q0: { type: 'noul' }, q1: { type: 'choice', criteria: { o0: null } } } } });
+      await expect(decider.ask({ ref, runId: null, text: 'bad', questions: [{ text: 'Is it?', options: ['yes', 'no'] }] })).rejects.toThrow('Jev answered 400: max_tokens_exceeded.');
+    } finally { server.close(); }
   });
 });
 

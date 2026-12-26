@@ -8,7 +8,7 @@ import type { EventHub } from './events.js';
 import { FREE_PRESETS, validZone, type Allowance, type FreeState } from './free.js';
 import { bundledCatalog, findRate, seedRate } from './rates.js';
 import type { Ledger } from './usage.js';
-import { DECISION_FORMS, alsoWrites, looksLikeDecision, type DecisionForm } from './decisions.js';
+import { DECISION_FORMS, FORM_OF_PROVIDER, alsoWrites, looksLikeDecision } from './decisions.js';
 import { MODEL_KINDS, kindsOf, type ModelKind } from './kinds.js';
 import { MAKERS, isMaker } from './makers.js';
 import { effortsFor, fastOption, takesSampling, type Effort, type ModelSettings } from './model-settings.js';
@@ -40,14 +40,15 @@ const PRESET_LABELS: Array<[string, string]> = [
   ['cloudflare', 'Cloudflare Workers AI'],
   ['cohere', 'Cohere'],
   ['nvidia', 'NVIDIA'],
+  ['typesafe', 'TypeSafe (Jev, decision models)'],
   ['ollama', 'Ollama (local)'],
   ['lmstudio', 'LM Studio (local)'],
   ['llamacpp', 'llama.cpp (local)'],
   ['vllm', 'vLLM (local)'],
 ];
 
-/** Providers the model library does not know by name. They speak OpenAI's format. */
-const HOSTED: Record<string, string> = { nvidia: 'https://integrate.api.nvidia.com/v1' };
+/** Providers the model library does not know by name. They speak OpenAI's format, or at least list their models and take a key as it does. */
+const HOSTED: Record<string, string> = { nvidia: 'https://integrate.api.nvidia.com/v1', typesafe: 'https://api.typesafe.ai/v1' };
 /** Whether a connection reaches a program on the computer itself, so that its models stay behind in a move. */
 export const onThisComputer = (row: { kind: string; base_url: string | null }) => row.kind === 'local' || /^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\]|0\.0\.0\.0|host\.docker\.internal)(?=[:/]|$)/i.test(row.base_url ?? '');
 /** The setting that holds the connections that came from another computer and have not been tested here yet. */
@@ -97,9 +98,6 @@ export interface ConnectionRow {
   /** The form of request its decision models take. Null as its provider has it. */
   decision_form: string | null;
 }
-
-/** The form a provider's own endpoint takes for decision models. Any other connection has to be told. */
-const DECISION_FORM_OF: Record<string, DecisionForm> = { openai: 'openai', google: 'gemini', ollama: 'systemone' };
 
 export interface ModelRow {
   connection_id: string;
@@ -326,7 +324,7 @@ export class Providers {
       currency: row.currency,
       hasKey: this.hasKey(row.id),
       /** The form of request its decision models take: as set, else as its provider has it, else null. */
-      decisionForm: DECISION_FORMS.find((form) => form === row.decision_form) ?? DECISION_FORM_OF[row.provider] ?? null,
+      decisionForm: DECISION_FORMS.find((form) => form === row.decision_form) ?? FORM_OF_PROVIDER[row.provider] ?? null,
       decisionFormSet: row.decision_form,
       lastTest: row.last_test_at ? { ok: !!row.last_test_ok, message: row.last_test_message, at: row.last_test_at } : null,
       /** It came from another computer with a move, reached a program there, and has not been tested here. */

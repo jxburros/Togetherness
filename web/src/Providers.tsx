@@ -218,7 +218,7 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
               <option value="">{existing?.decisionForm && !existing.decisionFormSet ? `As this provider has it (${DECISION_FORMS[existing.decisionForm]})` : 'As this provider has it, if it has one'}</option>
               {Object.entries(DECISION_FORMS).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
             </select>
-            <span className="hint">Only for models that answer from fixed options. The services differ a little in how they are asked, so the app has one form of its own and one for each. OpenAI, Google and Ollama are known by themselves; any other connection has to be told.</span>
+            <span className="hint">Only for models that answer from fixed options. The services differ a little in how they are asked, so the app has one form of its own and one for each. OpenAI, Google, TypeSafe and Ollama are known by themselves; any other connection has to be told.</span>
           </label>
         </div>
       </details>
