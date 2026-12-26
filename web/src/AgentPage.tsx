@@ -8,6 +8,8 @@ import { Diff } from './Diff';
 import { DiaryCard, type DiaryEntry } from './Entries';
 import { FreeChip, freeOf } from './Free';
 import { ExportPanel } from './Export';
+import { settingsLine } from './ModelSettings';
+import { modelLink } from './Models';
 import { Markdown } from './Markdown';
 import { NotesPanel, type Note } from './Notes';
 import type { ConnectionView } from './Providers';
@@ -91,7 +93,7 @@ export function AgentPage({ id, show, go }: { id: string; show: string; go: (rou
           <AgentIcon agent={data} size={88} />
           <div>
             <h1>{data.name}</h1>
-            <p>{data.connectionName ?? 'Missing connection'} · <code>{data.model}</code>{data.lead ? <>, led by <code>{data.lead.model}</code></> : null} <FreeChip free={freeOf(connections.data?.find((connection) => connection.id === data.connectionId), data.model)} /> · {count(runs, 'run')}{cost}</p>
+            <p>{data.connectionName ?? 'Missing connection'} · <a href={modelLink(data.model)}><code>{data.model}</code></a>{settingsLine(data.settings) ? `, ${settingsLine(data.settings)}` : ''}{data.lead ? <>, led by <code>{data.lead.model}</code></> : null} <FreeChip free={freeOf(connections.data?.find((connection) => connection.id === data.connectionId), data.model)} /> · {count(runs, 'run')}{cost}</p>
             <p className="small">{lineageWords(data).join(' · ')}{data.decider ? ' · a decision model: it answers and votes, and cannot write' : ''}{data.mayMove || data.decider ? '' : ' · never goes on with another model'}</p>
             {data.predecessors.length ? <p className="small">Carries on from {data.predecessors.map((one, index) => <span key={one.id}>{index ? ', which carried on from ' : ''}<a href={`#/agents/${one.id}`}>{one.name}</a></span>)}. The family: {count(runs + earlier.filter(ran).length, 'run')}{familyCost}.</p> : null}
             {data.successors.length ? <p className="small">Carried on by {data.successors.map((one, index) => <span key={one.id}>{index ? ', ' : ''}<a href={`#/agents/${one.id}`}>{one.name}</a></span>)}.</p> : null}

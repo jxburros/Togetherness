@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Hint } from './ui';
 import type { AgentView } from './Agents';
 import { api, count, timeOfDay, useAction, useLive } from './api';
 import { useHost } from './session';
@@ -47,7 +48,7 @@ export function ToolChoice({ state, chosen, team, onChange }: { state: ToolsStat
   };
   return (
     <div className="run-choice">
-      <strong>Your tools</strong>
+      <span className="choice-title">Your tools</span>
       {state.tools.map((tool) => {
         const who = chosen[tool.id];
         return (
@@ -73,7 +74,7 @@ export function ToolChoice({ state, chosen, team, onChange }: { state: ToolsStat
           </div>
         );
       })}
-      <span className="muted small">{state.tools.length ? 'They work on a copy of the folder, and the app saves what they make. Agents without a tool are not told that others have it. ' : state.vixl ? 'Programs of yours that agents can use. Vixl is installed and can be added. ' : 'Programs of yours that agents can use. None are added yet. '}<a href="#/settings">{state.tools.length ? 'Change the list in Settings' : 'Add one in Settings'}</a>.</span>
+      <Hint about="your tools">{state.tools.length ? 'They work on a copy of the folder, and the app saves what they make. Agents without a tool are not told that others have it. ' : state.vixl ? 'Programs of yours that agents can use. Vixl is installed and can be added. ' : 'Programs of yours that agents can use. None are added yet. '}<a href="#/settings/tools">{state.tools.length ? 'Change the list in Settings' : 'Add one in Settings'}</a>.</Hint>
     </div>
   );
 }

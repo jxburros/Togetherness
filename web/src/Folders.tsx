@@ -56,7 +56,7 @@ export function Place({ place, onPlace, folder, onFolder, folders }: { place: st
       ) : null}
       {designated ? (
         <>
-          {designated.exists ? null : <p className="error">This folder is not where it was. You can take it off the list in <a href="#/settings">Settings</a>.</p>}
+          {designated.exists ? null : <p className="error">This folder is not where it was. You can take it off the list in <a href="#/settings/folders">Settings</a>.</p>}
           {designated.note ? <p className="small">{designated.note}</p> : null}
           <p className="small muted"><code>{designated.path}</code> {designated.runs ? `${count(designated.runs, 'run')} so far. Agents find what earlier runs left there.` : 'No run has worked here yet.'}</p>
         </>

@@ -5,19 +5,26 @@ import type { ConnectionView } from './Providers';
 
 /** Finding, ordering and grouping agents, for the Agents page and for choosing a team. */
 
-export interface Listed { agent: AgentView; connection: ConnectionView | undefined; free: FreeView | null; /** Input and output price together, for ordering. Null when it is not known. */ price: number | null }
+export interface Listed { agent: AgentView; connection: ConnectionView | undefined; free: FreeView | null; /** Per million tokens, at the speed it is set to. Null when it is not known. */ rates: { input: number; output: number } | null; /** Both together, for ordering. */ price: number | null }
 
 export const listed = (agents: AgentView[], connections: ConnectionView[]): Listed[] => {
   const byId = new Map(connections.map((connection) => [connection.id, connection]));
   return agents.map((agent) => {
     const connection = byId.get(agent.connectionId);
     const model = connection?.models.find((candidate) => candidate.model === agent.model);
-    return { agent, connection, free: freeOf(connection, agent.model), price: model && model.inputRate !== null && model.outputRate !== null ? model.inputRate + model.outputRate : null };
+    const rates = !model ? null : agent.settings.fast && model.fastRates ? model.fastRates : model.inputRate !== null && model.outputRate !== null ? { input: model.inputRate, output: model.outputRate } : null;
+    return { agent, connection, free: freeOf(connection, agent.model), rates, price: rates && rates.input + rates.output };
   });
 };
 
-export type Sort = 'recent' | 'name' | 'runs' | 'added' | 'model' | 'connection' | 'price' | 'badges' | 'free';
-export const SORTS: Array<[Sort, string]> = [['recent', 'Used last'], ['name', 'Name'], ['runs', 'Runs'], ['added', 'Added last'], ['model', 'Model'], ['connection', 'Connection'], ['price', 'Price'], ['free', 'Free usage left'], ['badges', 'Badges']];
+/** What an agent is: one that reads, writes and uses tools, or one that does a single thing. */
+export type AgentKind = 'full' | 'decision' | 'image' | 'speech' | 'transcribe' | 'document';
+export const KIND_WORDS: Record<AgentKind, string> = { full: 'Full', decision: 'Decision', image: 'Image', speech: 'Speech', transcribe: 'Transcription', document: 'Documents' };
+
+const paid = (agent: AgentView) => agent.spent.reduce((sum, one) => sum + one.cost, 0);
+
+export type Sort = 'recent' | 'name' | 'runs' | 'added' | 'model' | 'connection' | 'price' | 'paid' | 'badges' | 'free';
+export const SORTS: Array<[Sort, string]> = [['recent', 'Used last'], ['name', 'Name'], ['runs', 'Runs'], ['added', 'Added last'], ['model', 'Model'], ['connection', 'Connection'], ['price', 'Price'], ['paid', 'Paid so far'], ['free', 'Free usage left'], ['badges', 'Badges']];
 export type Group = '' | 'tag' | 'connection' | 'model' | 'free' | 'used';
 export const GROUPS: Array<[Group, string]> = [['', 'Nothing'], ['tag', 'Tag'], ['connection', 'Connection'], ['model', 'Model'], ['free', 'Free usage'], ['used', 'When used']];
 export type FreeFilter = '' | 'now' | 'out' | 'none';
@@ -25,15 +32,15 @@ export const FREE_FILTERS: Array<[FreeFilter, string]> = [['', 'Any'], ['now', '
 export type UsedFilter = '' | 'used' | 'never' | 'month';
 export const USED_FILTERS: Array<[UsedFilter, string]> = [['', 'Any'], ['used', 'Used'], ['never', 'Never used'], ['month', 'Not for a month']];
 
-export interface Filters { search: string; tags: string[]; connection: string; model: string; free: FreeFilter; used: UsedFilter; badge: string; starred: boolean }
-export const NO_FILTERS: Filters = { search: '', tags: [], connection: '', model: '', free: '', used: '', badge: '', starred: false };
+export interface Filters { search: string; tags: string[]; connection: string; model: string; free: FreeFilter; used: UsedFilter; badge: string; starred: boolean; kind: '' | AgentKind }
+export const NO_FILTERS: Filters = { search: '', tags: [], connection: '', model: '', free: '', used: '', badge: '', starred: false, kind: '' };
 
 const MONTH = 30 * 24 * 3_600_000;
 const freeRank = (free: FreeView | null) => (!free ? 0 : free.kind === 'out' ? 1 : free.kind === 'left' ? 2 + (free.left ?? 1) : 4);
 const compare = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
 export function matches({ agent, connection, free }: Listed, filters: Filters): boolean {
-  const text = `${agent.name} ${agent.model} ${connection?.name ?? ''} ${agent.tags.join(' ')} ${agent.instructions}`.toLowerCase();
+  const text = `${agent.name} ${agent.model} ${connection?.name ?? ''} ${agent.tags.join(' ')} ${agent.description} ${agent.instructions}`.toLowerCase();
   return filters.search.toLowerCase().split(/\s+/).every((word) => text.includes(word))
     && filters.tags.every((tag) => agent.tags.includes(tag))
     && (!filters.connection || agent.connectionId === filters.connection)
@@ -41,7 +48,8 @@ export function matches({ agent, connection, free }: Listed, filters: Filters): 
     && (!filters.free || (filters.free === 'none' ? !free : filters.free === 'out' ? free?.kind === 'out' : !!free && free.kind !== 'out'))
     && (!filters.used || (filters.used === 'used' ? agent.runs > 0 : filters.used === 'never' ? agent.runs === 0 : agent.runs > 0 && Date.now() - agent.lastRunAt! > MONTH))
     && (!filters.badge || agent.badges.some((entry) => entry.badge === filters.badge))
-    && (!filters.starred || agent.starred);
+    && (!filters.starred || agent.starred)
+    && (!filters.kind || (agent.kind ?? 'full') === filters.kind);
 }
 
 /** Each in the order that is useful first: names from A, dates from the latest, prices from the lowest. `back` turns it around. Starred agents stay on top. */
@@ -55,6 +63,7 @@ export function sorted(list: Listed[], sort: Sort, back: boolean): Listed[] {
     model: (a, b) => compare(a.agent.model, b.agent.model),
     connection: (a, b) => compare(a.connection?.name ?? '', b.connection?.name ?? ''),
     price: (a, b) => (a.price ?? Infinity) === (b.price ?? Infinity) ? 0 : (a.price ?? Infinity) - (b.price ?? Infinity),
+    paid: (a, b) => paid(b.agent) - paid(a.agent),
     free: (a, b) => freeRank(b.free) - freeRank(a.free),
     badges: (a, b) => badges(b) - badges(a),
   };

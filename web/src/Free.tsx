@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Hint } from './ui';
 import { api, count, money, tokens, useAction, useLive } from './api';
 import type { ConnectionView } from './Providers';
 
@@ -145,12 +146,12 @@ export function SpendingChoice({ connections, spending, fallback, onChange }: { 
     <div className="fields">
       <label>Spending
         <select value={spending} onChange={(event) => onChange({ spending: event.target.value as Spending, ...(event.target.value === 'free_first' ? { fallback: '' } : {}) })}>{SPENDINGS.map(([key, title]) => <option key={key} value={key}>{title}</option>)}</select>
-        <span className="hint">{SPENDINGS.find(([key]) => key === spending)![2]}</span>
+        <Hint>{SPENDINGS.find(([key]) => key === spending)![2]}</Hint>
       </label>
       {spending !== 'free_first' && others.length ? (
         <label>When an agent would have to stop
           <select value={chosen} onChange={(event) => onChange({ fallback: event.target.value })}><option value="">It stops</option>{others.map((one) => <option key={one.key} value={one.key}>Go on with {one.text}</option>)}</select>
-          <span className="hint">{chosen ? 'It keeps its conversation and stays on that model for the rest of the run, so for that run it is no longer the agent it was. Its timeline gets a heavy mark for it. An agent can be set never to move, on its own page; its work can go to another agent instead, under takeovers. Leave this off when you compare models.' : 'It could go on with a free or local model instead. That changes who the agent is for the run.'}</span>
+          <Hint>{chosen ? 'It keeps its conversation and stays on that model for the rest of the run, so for that run it is no longer the agent it was. Its timeline gets a heavy mark for it. An agent can be set never to move, on its own page; its work can go to another agent instead, under takeovers. Leave this off when you compare models.' : 'It could go on with a free or local model instead. That changes who the agent is for the run.'}</Hint>
         </label>
       ) : null}
     </div>

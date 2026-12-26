@@ -1,7 +1,7 @@
 /** The same as in server/facts.ts. */
 export interface Facts { context?: number; output?: number; knowledge?: string; released?: string; retiring?: string | true }
 
-const size = (tokens: number) => (tokens >= 1_000_000 ? `${Number((tokens / 1_000_000).toFixed(2))}M` : tokens >= 1000 ? `${Math.round(tokens / 1000)}K` : String(tokens));
+export const size = (tokens: number) => (tokens >= 1_000_000 ? `${Number((tokens / 1_000_000).toFixed(2))}M` : tokens >= 1000 ? `${Math.round(tokens / 1000)}K` : String(tokens));
 const month = (text: string) => new Date(`${text.slice(0, 7)}-01T00:00:00Z`).toLocaleDateString([], { month: 'short', year: 'numeric', timeZone: 'UTC' });
 
 /** What is known about a model, in one line. */

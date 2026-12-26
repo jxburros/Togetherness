@@ -3,7 +3,7 @@ export type Capabilities = Record<string, boolean | undefined>;
 export type CapabilityView = 'hidden' | 'own' | 'all';
 
 /** The same ids as server/capabilities.ts. */
-const CAPABILITIES: Array<[id: string, title: string, hint: string]> = [
+export const CAPABILITIES: Array<[id: string, title: string, hint: string]> = [
   ['text', 'Text', 'Reads and writes text'],
   ['tools', 'Tools', 'Has built-in tool calling'],
   ['reasoning', 'Reasoning', 'Thinks before it answers'],

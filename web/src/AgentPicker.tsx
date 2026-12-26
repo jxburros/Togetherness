@@ -31,7 +31,7 @@ export function AgentPicker({ agents: everyone, connections, chosen, onChange }:
       {agents.length > FEW ? (
         <div className="picker-top">
           <div className="row wrap">
-            <input type="search" className="grow" aria-label="Find an agent" placeholder="Find by name, tag, model or instructions" value={search} onChange={(event) => setSearch(event.target.value)} />
+            <input type="search" className="grow" aria-label="Find an agent" placeholder="Find by name, tag, model or description" value={search} onChange={(event) => setSearch(event.target.value)} />
             <label className="inline">Sort by<select value={sort} onChange={(event) => setSort(event.target.value as Sort)}>{SORTS.map(([key, title]) => <option key={key} value={key}>{title}</option>)}</select></label>
           </div>
           <div className="row wrap" aria-label="Chosen agents" role="group">
@@ -58,7 +58,7 @@ export function AgentPicker({ agents: everyone, connections, chosen, onChange }:
               <span><strong>{agent.name}</strong><span className="small muted">{agent.model}{agent.lead ? `, led by ${agent.lead.model}` : ''}</span></span>
               {agent.decider ? <span className="small">A decision model: it answers and votes, and cannot write.</span> : null}
               {free ? <span><FreeChip free={free} /></span> : null}
-              <span className="small">{agent.instructions || <span className="muted">No instructions</span>}</span>
+              <span className="small">{agent.description || agent.instructions || <span className="muted">No description</span>}</span>
             </span>
           </label>
         ))}

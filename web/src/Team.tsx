@@ -1,4 +1,5 @@
 import { AgentPicker } from './AgentPicker';
+import { Hint } from './ui';
 import type { AgentView } from './Agents';
 import type { CapabilityView } from './Capabilities';
 import { freeOf } from './Free';
@@ -24,7 +25,7 @@ export function StandbyChoice({ agents, connections, team, chosen, freeOnly, onC
   if (!offered.length && !chosen.length) return <p className="small muted">Every agent is on the team already, so nobody is left to stand by.</p>;
   return (
     <>
-      <p className="small muted">Standby agents make no calls and get no posts until an agent on the team activates one, with a task. Until then the run goes as if they were not there. The roster cannot be changed once the run has started. You can activate one yourself from the run.{freeOnly ? ' This run uses only what is free, so only agents with free usage are offered, and one whose free usage is gone cannot be activated until it starts again.' : ''}</p>
+      <div className="helped"><strong>Standby agents</strong><Hint>Standby agents make no calls and get no posts until an agent on the team activates one, with a task. Until then the run goes as if they were not there. The roster cannot be changed once the run has started. You can activate one yourself from the run.{freeOnly ? ' This run uses only what is free, so only agents with free usage are offered, and one whose free usage is gone cannot be activated until it starts again.' : ''}</Hint></div>
       <AgentPicker agents={offered} connections={connections} chosen={chosen} onChange={onChange} />
     </>
   );
@@ -57,12 +58,12 @@ export function ProfileGrid({ profiles, capabilityView, standby, onChange }: { p
           </tr>
         ))}</tbody>
       </table>
-      <span className="muted small">
+      <Hint>
         You write descriptions and skills on each agent's page; nothing fills them in. An agent is told its own at the start. A teammate's opens with a small tool, which is only there if there is something to see, and a standby agent's is part of the roster. Agents are not told who wrote a profile.
         {capabilityView === 'all' ? " With capabilities on for teammates, agents look them up instead of being told at the start." : ''}
         {nothingForStandby ? ' With everything off for standby agents, the team sees only their names.' : ''}
         {standby ? '' : ' The last row is for runs with standby agents.'}
-      </span>
+      </Hint>
     </div>
   );
 }
@@ -76,7 +77,7 @@ export function ReservedChoice({ reserved, standby, onChange }: { reserved: Rese
       {standby ? box('activate', 'activate a standby agent (the power "standby")') : null}
       {box('handoff', 'propose the handoff (the power over the handoff)')}
       {box('rules', 'make rules: no single rule by a vote without a leader')}
-      <span className="muted small">Left off, anyone can{standby ? ' activate a standby agent and' : ''} propose a handoff, and a vote can make a single rule. Each one you tick requires a hierarchy instead of allowing one. Nobody can ever be kept from posting, writing privately, voting or reviewing.</span>
+      <Hint>Left off, anyone can{standby ? ' activate a standby agent and' : ''} propose a handoff, and a vote can make a single rule. Each one you tick requires a hierarchy instead of allowing one. Nobody can ever be kept from posting, writing privately, voting or reviewing.</Hint>
     </div>
   );
 }
@@ -119,7 +120,7 @@ export function TakeoverChoices({ takeover, team, standby, onChange }: { takeove
         {passes ? (
           <label>Minutes away before it is passed on
             <input type="number" min={0} step={1} value={takeover.awayMinutes} onChange={(event) => onChange({ ...takeover, awayMinutes: Number(event.target.value) })} />
-            <span className="hint">Only for a provider that does not answer. Free usage or a cap that is used up, and a conversation that no longer fits, pass it on at once.</span>
+            <Hint>Only for a provider that does not answer. Free usage or a cap that is used up, and a conversation that no longer fits, pass it on at once.</Hint>
           </label>
         ) : null}
       </div>
@@ -166,7 +167,7 @@ export function DecisionChoices({ decisions, connections, team, onChange }: { de
   const inUse = [...(decisions.ask ? [['ask', 'Asked by an agent']] : []), ...(voters.length ? [['vote', 'A voting teammate']] : []), ...USES.filter(([use]) => decisions[use] !== 'off').map(([use, title]) => [use, title]), ...(led.length ? [['lead', 'Leading an agent']] : [])] as Array<[string, string]>;
   return (
     <>
-      <p className="small muted">A decision model reads a text and answers a question about it from fixed options, with a probability for each. It writes nothing and gives no reasons, which makes it quick and cheap enough for many small questions. Everything it is asked and answers is on the run's <strong>Decisions</strong> page, where you can mark each as right or wrong. Private messages, diaries, your notes and badges are never sent to one.</p>
+      <div className="helped"><strong>Decision models</strong><Hint>A decision model reads a text and answers a question about it from fixed options, with a probability for each. It writes nothing and gives no reasons, which makes it quick and cheap enough for many small questions. Everything it is asked and answers is on the run's <strong>Decisions</strong> page, where you can mark each as right or wrong. Private messages, diaries, your notes and badges are never sent to one.</Hint></div>
       {models.length ? (
         <div className="run-choice">
           <label>The model this run asks
@@ -181,7 +182,7 @@ export function DecisionChoices({ decisions, connections, team, onChange }: { de
         <>
           <div className="run-choice">
             <label className="check"><input type="checkbox" checked={decisions.ask} onChange={(event) => set({ ask: event.target.checked })} /> Give agents a tool to ask it</label>
-            <span className="muted small">An agent points at files and posts and puts a question with fixed options. The app puts the files in, so the agent need not have read them. It can only be asked about what the agent may read.</span>
+            <Hint>An agent points at files and posts and puts a question with fixed options. The app puts the files in, so the agent need not have read them. It can only be asked about what the agent may read.</Hint>
           </div>
           {USES.map(([use, title, about]) => (
             <div className="run-choice" key={use}>
@@ -200,7 +201,7 @@ export function DecisionChoices({ decisions, connections, team, onChange }: { de
                   </label>
                 ) : null}
               </div>
-              <span className="muted small">{about}{decisions[use] === 'record' ? ' Record only: the app notes what it would have done, and does nothing.' : ''}</span>
+              <Hint>{about}{decisions[use] === 'record' ? ' Record only: the app notes what it would have done, and does nothing.' : ''}</Hint>
             </div>
           ))}
         </>
@@ -210,7 +211,7 @@ export function DecisionChoices({ decisions, connections, team, onChange }: { de
           <label>What the answers of {voters.map((agent) => agent.name).join(', ')} count for
             <select value={decisions.voter} onChange={(event) => set({ voter: event.target.value as DecisionSetup['voter'] })}><option value="posts">Answers to posts</option><option value="votes">Votes about leaders and rules</option><option value="both">Both</option></select>
           </label>
-          <span className="muted small">{voters.length === 1 ? `${voters[0]!.name} is a decision model on the team` : 'These are decision models on the team'}: it acknowledges posts, answers yes or no and picks from choices, with its probability shown. It cannot post, change files, lead or make the handoff, and teammates are told so. Below the certainty set for it, it abstains.</span>
+          <Hint>{voters.length === 1 ? `${voters[0]!.name} is a decision model on the team` : 'These are decision models on the team'}: it acknowledges posts, answers yes or no and picks from choices, with its probability shown. It cannot post, change files, lead or make the handoff, and teammates are told so. Below the certainty set for it, it abstains.</Hint>
         </div>
       ) : null}
       {led.length ? <p className="small muted">{led.map((agent) => agent.name).join(', ')}: a decision model chooses each next step, and the agent's own model writes what the step needs. Compare it with the same model working alone.</p> : null}
@@ -219,7 +220,7 @@ export function DecisionChoices({ decisions, connections, team, onChange }: { de
           <div className="fields">
             <label>Most requests to decision models
               <input type="number" min={0} step={1} value={decisions.maxCalls} onChange={(event) => set({ maxCalls: Number(event.target.value) })} />
-              <span className="hint">A limit of their own, so that hundreds of small questions do not use up the agents' calls. What they cost counts towards the run's cost limits and the connection's caps.</span>
+              <Hint>A limit of their own, so that hundreds of small questions do not use up the agents' calls. What they cost counts towards the run's cost limits and the connection's caps.</Hint>
             </label>
           </div>
           {inUse.length ? (

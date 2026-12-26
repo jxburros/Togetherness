@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { Hint } from './ui';
 
 export interface LimitValues {
   maxCalls: number;
@@ -37,9 +38,9 @@ const FIELDS: Record<string, Field> = {
   costHard: { label: 'Hard cost limit', hint: 'Calls under way are canceled as well. 0 for no limit.', step: 'any' },
   turnSteps: { label: 'Calls per turn', hint: 'Most calls one agent makes before it lets others go first.' },
   retries: { label: 'Retries', hint: 'How often a failed call is sent again. Each time counts as a model call.' },
-  digestSeconds: { label: 'Time before general posts are read (seconds)', hint: 'How long a post to nobody in particular may wait before agents who are waiting are woken to read it. 0 wakes them at once.', step: 'any' },
-  openingSeconds: { label: 'First-post time (seconds)', hint: 'How long each agent has for its first post before the next one goes.', step: 'any' },
-  secondChanceSeconds: { label: 'Second-chance time (seconds)', hint: 'How long an agent that missed its first post has when asked again.', step: 'any' },
+  digestSeconds: { label: 'General posts wait (seconds)', hint: 'How long a post to nobody in particular may wait before agents who are waiting are woken to read it. 0 wakes them at once.', step: 'any' },
+  openingSeconds: { label: 'First post (seconds)', hint: 'How long each agent has for its first post before the next one goes.', step: 'any' },
+  secondChanceSeconds: { label: 'Second chance (seconds)', hint: 'How long an agent that missed its first post has when asked again.', step: 'any' },
   boardWindow: { label: 'Board posts per briefing', hint: 'Recent posts shown at the start of a turn, besides notifications, when agents get posts in full.' },
   maxFileKb: { label: 'Largest file (KB)', hint: 'Bigger files cannot be read or written by agents.' },
   maxPostChars: { label: 'Longest post (characters)', hint: 'Longer content belongs in a file.' },
@@ -71,12 +72,11 @@ export function LimitFields({ keys, values, placeholders, onChange }: {
               type="number"
               min={0}
               step={field.step ?? 1}
-              aria-describedby={`${id}-hint`}
               value={values[key] ?? ''}
               placeholder={placeholders[key] === undefined ? '' : key.startsWith('cost') && !placeholders[key] ? 'No limit' : String(placeholders[key])}
               onChange={(event) => onChange({ ...values, [key]: event.target.value })}
             />
-            <span id={`${id}-hint`} className="hint">{field.hint}</span>
+            <Hint about={field.label}>{field.hint}</Hint>
           </div>
         );
       })}
