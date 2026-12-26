@@ -319,6 +319,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
   api.get('/free-presets', wrap(() => providers.freePresets()));
   api.post('/connections/:id/allowances', wrap((req) => providers.saveAllowance(param(req, 'id'), req.body ?? {})));
+  api.post('/connections/:id/free-offer', wrap((req) => providers.takeFreeOffer(param(req, 'id'))));
   api.patch('/allowances/:id', wrap((req) => providers.changeAllowance(param(req, 'id'), req.body ?? {})));
   api.post('/allowances/:id/mark', wrap((req) => providers.markAllowance(param(req, 'id'), req.body?.model, req.body?.out === true)));
   api.delete('/allowances/:id', wrap((req) => providers.removeAllowance(param(req, 'id'))));

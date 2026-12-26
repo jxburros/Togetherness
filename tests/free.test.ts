@@ -153,6 +153,47 @@ describe('free usage', () => {
   });
 });
 
+describe('NVIDIA, which has no prices', () => {
+  const connect = (extra: Record<string, unknown> = {}) => h!.api('POST', '/connections', { name: 'NV', provider: 'nvidia', apiKey: 'k', capNoMore: 5, capStop: 6, ...extra });
+  const view = async (id: string) => (await h!.api<any[]>('GET', '/connections')).find((one) => one.id === id);
+  const add = (id: string, model: string, extra: Record<string, unknown> = {}) => h!.api('PUT', `/connections/${id}/models`, { model, ...extra });
+
+  it('has models that are free from the start, all within one number of calls a minute', async () => {
+    h = await harness();
+    const { id } = await connect();
+    await add(id, 'nvidia/one');
+    await add(id, 'nvidia/two');
+    let now = await view(id);
+    expect(now.models).toMatchObject([{ runnable: true, inputRate: null, free: { kind: 'left' } }, { runnable: true, free: { kind: 'left' } }]);
+    expect(now.allowances).toMatchObject([{ name: 'Free endpoints', models: ['nvidia/one', 'nvidia/two'], shared: true, perMinute: 40, requests: null, overflow: 'stop' }]);
+    expect(now.freeOffer.models).toEqual([]);
+    expect(h.app.providers.offered(id, ['nvidia/three']).find((one) => one.model === 'nvidia/three')!.price).toMatchObject({ input: 0, output: 0 });
+    // What the user takes away stays away, for later models too, until asked for.
+    await h.api('DELETE', `/allowances/${now.allowances[0].id}`);
+    await add(id, 'nvidia/three');
+    now = await view(id);
+    expect(now.allowances).toEqual([]);
+    expect(now.freeOffer.models).toHaveLength(3);
+    // As with a connection from before: one press, and a price the user gave stays.
+    await add(id, 'nvidia/two', { inputRate: 1, outputRate: 2 });
+    await h.api('POST', `/connections/${id}/free-offer`);
+    now = await view(id);
+    expect(now.allowances).toMatchObject([{ models: ['nvidia/one', 'nvidia/three'], perMinute: 40 }]);
+    expect(now.models.every((model: any) => model.runnable)).toBe(true);
+    await expect(h.api('POST', `/connections/${id}/free-offer`)).rejects.toThrow(/no model/);
+  });
+
+  it('is not taken for free on a server of someone else, and neither is any other provider', async () => {
+    h = await harness();
+    for (const extra of [{ baseUrl: 'https://nim.example.com/v1' }, { provider: 'together' }]) {
+      const { id } = await connect(extra);
+      await add(id, 'some/unknown-model');
+      expect(await view(id)).toMatchObject({ freeOffer: null, allowances: [], models: [{ runnable: false }] });
+      await expect(h.api('POST', `/connections/${id}/free-offer`)).rejects.toThrow(/no model/);
+    }
+  });
+});
+
 describe('several agents at once', () => {
   it('can be starred, archived and deleted', async () => {
     h = await harness();

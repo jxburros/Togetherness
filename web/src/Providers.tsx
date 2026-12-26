@@ -3,7 +3,7 @@ import type { Capabilities } from './Capabilities';
 import { Retiring, factsLine, type Facts } from './ModelFacts';
 import { AddModels, MODEL_KINDS } from './AddModels';
 import { modelLink } from './Models';
-import { api, dateTime, money, tokens, useAction, useLive } from './api';
+import { api, count, dateTime, money, tokens, useAction, useLive } from './api';
 import { Allowances, FreeChip, type AllowanceView, type FreeView } from './Free';
 import { useHost } from './session';
 import { Hint } from './ui';
@@ -75,6 +75,8 @@ export interface ConnectionView {
   lastTest: { ok: boolean; message: string | null; at: number } | null;
   /** The form of request its decision models take, as set or as its provider has it. */
   decisionForm: 'openai' | 'gemini' | 'systemone' | null;
+  /** Set for a provider that has no prices because its models are free. `models` are those that cannot run until they are told so. */
+  freeOffer: { note: string; link: string; models: string[] } | null;
   decisionFormSet: string | null;
   /** It came with a move from another computer, reached a program there, and has not been tested here. */
   movedHere: boolean;
@@ -218,7 +220,7 @@ function ConnectionForm({ meta, existing, onDone }: { meta: Meta; existing?: Con
               <option value="">{existing?.decisionForm && !existing.decisionFormSet ? `As this provider has it (${DECISION_FORMS[existing.decisionForm]})` : 'As this provider has it, if it has one'}</option>
               {Object.entries(DECISION_FORMS).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
             </select>
-            <span className="hint">Only for models that answer from fixed options. The services differ a little in how they are asked, so the app has one form of its own and one for each. OpenAI, Google and Ollama are known by themselves; any other connection has to be told.</span>
+            <span className="hint">Only for models that answer from fixed options. The services differ a little in how they are asked, so the app has one form of its own and one for each. OpenAI, Google, TypeSafe and Ollama are known by themselves; any other connection has to be told.</span>
           </label>
         </div>
       </details>
@@ -402,7 +404,13 @@ function Models({ connection }: { connection: ConnectionView }) {
           {models.map((model) => <ModelRow key={model.model} connection={connection} model={model} />)}
         </div>
       ) : <p className="muted small">No models added yet.</p>}
-      {models.length ? <p className="small muted">Prices are in {connection.currency} per million tokens.</p> : null}
+      {connection.freeOffer?.models.length ? (
+        <div className="notice small row between wrap">
+          <span>{count(connection.freeOffer.models.length, 'model')} here cannot run yet. {connection.freeOffer.note}</span>
+          <button className="btn" disabled={action.busy} onClick={() => action.run(() => api('POST', `/connections/${connection.id}/free-offer`))}>Use as free</button>
+        </div>
+      ) : connection.freeOffer ? <p className="small muted">{connection.freeOffer.note} <a href={connection.freeOffer.link} target="_blank" rel="noreferrer">See yours</a>, and change the number under Free usage.</p>
+        : models.length ? <p className="small muted">Prices are in {connection.currency} per million tokens.</p> : null}
       <div className="row wrap">
         <button className={models.length ? 'btn' : 'btn primary'} onClick={() => setAdding(true)}>Add models</button>
         {models.length ? <button className="btn link" disabled={action.busy} onClick={() => action.run(async () => setUpdates(await api('GET', `/connections/${connection.id}/price-updates`)))}>Check for price updates</button> : null}

@@ -36,11 +36,14 @@ const TOKENS_OF: Array<[RegExp, number]> = [[/^nimble(?=$|[-:])/i, 8192]];
 const OLLAMA_DECIDERS = /^(?:nimble|tev1|laya|kev|clef|d1|d3|strands-decider|pplx-decider|autotrust-jev)(?=$|[-.:])/i;
 
 /** The form a provider's own endpoint takes. Any other connection has to be told. */
-const BY_PROVIDER: Record<string, DecisionForm> = { openai: 'openai', google: 'gemini', ollama: 'systemone' };
+export const FORM_OF_PROVIDER: Record<string, DecisionForm> = { openai: 'openai', google: 'gemini', ollama: 'systemone', typesafe: 'systemone' };
+/** Services that take more than others with the same form. TypeSafe has no limit on questions; one with its text can have 32,000 tokens. */
+const MORE_OPTIONS: Record<string, number> = { typesafe: 255 };
 
 /** Whether a model looks like a decision model by its name. The user has the last word, on the connection. */
 export function looksLikeDecision(model: string, provider = ''): boolean {
-  return /(^|[-_/:.])(decision|decisions|decider|systemone|jev|clef)([-_/:.\d]|$)/i.test(model) || alsoWrites(model) || (provider === 'ollama' && OLLAMA_DECIDERS.test(model.replace(/^.*\//, '')));
+  // TypeSafe has nothing else.
+  return provider === 'typesafe' || /(^|[-_/:.])(decision|decisions|decider|systemone|jev|clef)([-_/:.\d]|$)/i.test(model) || alsoWrites(model) || (provider === 'ollama' && OLLAMA_DECIDERS.test(model.replace(/^.*\//, '')));
 }
 
 /** The model OpenAI's Decisions API takes is an ordinary one as well: an agent of it can do either. */
@@ -111,10 +114,10 @@ function openaiWire(base: string, key: string | null, model: string, text: strin
   };
 }
 
-/** Questions by an id of the caller's own, as Gemini and System One take them. `noul` is a yes or no; a score goes by the index of its level. */
+/** Questions by an id of the caller's own, as Gemini and System One take them. `noul` is a yes or no; a score goes by the index of its level, and Jev takes ten levels at most. */
 function keyed(questions: Question[], trueFalse: (yes: string, no: string) => unknown, describe: (option: string) => string | null) {
   return Object.fromEntries(questions.map((question, index) => [`q${index}`, isYesNo(question.options) ? { type: 'noul', instructions: question.text, criteria: trueFalse(question.options[0]!, question.options[1]!) }
-    : question.ordered ? { type: 'score', instructions: question.text, criteria: question.options }
+    : question.ordered && question.options.length <= 10 ? { type: 'score', instructions: question.text, criteria: question.options }
       : { type: 'choice', instructions: question.text, criteria: Object.fromEntries(question.options.map((option) => [option, describe(option)])) }]));
 }
 
@@ -162,7 +165,7 @@ export class Decider {
 
   /** The form of request a connection's decision models take, or null when nobody has said. */
   formOf(row: Pick<ConnectionRow, 'provider' | 'decision_form'>): DecisionForm | null {
-    return DECISION_FORMS.find((form) => form === row.decision_form) ?? BY_PROVIDER[row.provider] ?? null;
+    return DECISION_FORMS.find((form) => form === row.decision_form) ?? FORM_OF_PROVIDER[row.provider] ?? null;
   }
 
   /** Why this model cannot be asked now, or null when it can. */
@@ -186,7 +189,7 @@ export class Decider {
     const known = storedFacts(this.providers.models(ref.connectionId).find((candidate) => candidate.model === ref.model)?.facts).context;
     const limits = LIMITS[form ?? 'systemone'];
     const less = TOKENS_OF.find(([name]) => name.test(ref.model))?.[1];
-    return { ...limits, tokens: Math.min(known ?? limits.tokens, less ?? Infinity) };
+    return { ...limits, options: MORE_OPTIONS[row?.provider ?? ''] ?? limits.options, tokens: Math.min(known ?? limits.tokens, less ?? Infinity) };
   }
 
   /**
@@ -236,7 +239,7 @@ export class Decider {
         const reply = await response.json().catch(() => null) as any;
         if (!response.ok) {
           refused = response.status >= 400 && response.status < 500;
-          const said = reply?.error?.message ?? reply?.error ?? reply?.message;
+          const said = reply?.error?.message ?? reply?.error ?? reply?.message ?? reply?.detail?.message ?? reply?.detail;
           throw new DecisionError(`${row.name} answered ${response.status}${said ? `: ${String(typeof said === 'string' ? said : JSON.stringify(said)).slice(0, 500)}` : ''}.`);
         }
         const read = wire.read(reply);
