@@ -30,7 +30,7 @@ const TABLES: Record<string, 'moves' | 'moves, with its paths changed' | 'stays 
   settings: 'moves, apart from what belongs to the computer',
   connections: 'moves, apart from what belongs to the computer',
   secrets: 'moves', models: 'moves', allowances: 'moves', cycles: 'moves', requests: 'moves',
-  devices: 'stays behind', outside_tools: 'stays behind',
+  devices: 'stays behind', outside_tools: 'stays behind', search_vectors: 'stays behind',
   agents: 'moves', agent_notes: 'moves', agent_tags: 'moves', agent_badges: 'moves', agent_changes: 'moves', agent_skills: 'moves', pictures: 'moves',
   runs: 'moves, with its paths changed', folders: 'moves, with its paths changed', setups: 'moves, with its paths changed',
   run_agents: 'moves', posts: 'moves', responses: 'moves', transcript: 'moves', looks: 'moves', made_files: 'moves', private_messages: 'moves', leadership: 'moves',
@@ -49,7 +49,7 @@ const PAGES = [
 /** Routes that are not compared as pages, and why. */
 const NOT_PAGES: Record<string, string> = {
   '/events': 'a stream', '/meta': 'about the app and the computer', '/updates': 'about the app', '/move': 'what would be moved from here', '/move/here': 'about this computer', '/move/file': 'the move itself',
-  '/libraries': 'on the computer', '/machines': 'compared as a table', '/machine-packs': 'on the computer', '/machines/runner': 'a file of the app', '/tools': 'stay behind', '/connections/:id/available-models': 'asks the provider', '/connections/:id/price-updates': 'asks the catalog',
+  '/libraries': 'on the computer', '/machines': 'compared as a table', '/machine-packs': 'on the computer', '/search': 'worked out from the tables', '/search/state': 'worked out from the tables', '/machines/runner': 'a file of the app', '/tools': 'stay behind', '/connections/:id/available-models': 'asks the provider', '/connections/:id/price-updates': 'asks the catalog',
   '/fs': 'the disk of the computer', '/folders': 'checked by itself below', '/folders/leftovers': 'the disk of the computer', '/runs/:id/clear': 'the disk of the computer',
   '/agents/:id/export': 'compared as an export', '/runs/:id/export': 'compared as an export',
   '/pictures/:id': 'compared below', '/runs/:id/changes/:change': 'compared below', '/runs/:id/file': 'compared below', '/runs/:id/code/:ran': 'compared below', '/runs/:id/tool-calls/:call': 'compared below',
@@ -413,6 +413,7 @@ async function fill() {
   db.run('UPDATE setups SET form = ? WHERE id = ?', JSON.stringify({ ...JSON.parse(usual.form), tools: { t: true } }), usual.id);
 
   const state = await h.api('GET', `/runs/${run}`);
+  db.run("INSERT INTO search_vectors (key, hash, vector) VALUES ('run x', 'h', ?)", Buffer.alloc(8));
   // A second workspace with a machine of its own. The machine is not there; what is kept about it moves all the same.
   const lab = path.join(tempDir('lab'), 'Lab');
   fs.mkdirSync(lab);

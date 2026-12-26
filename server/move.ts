@@ -133,7 +133,7 @@ function copyDatabase(db: Db, target: string, keys: boolean): void {
   fs.chmodSync(target, 0o600);
   const copy = new sqlite.DatabaseSync(target);
   try {
-    copy.exec("DELETE FROM devices; DELETE FROM settings WHERE key LIKE 'access.%'; DELETE FROM outside_tools;");
+    copy.exec("DELETE FROM devices; DELETE FROM settings WHERE key LIKE 'access.%'; DELETE FROM outside_tools; DELETE FROM search_vectors;");
     if (!keys) copy.exec("DELETE FROM secrets; UPDATE machines SET code = ''");
     // Deleted rows stay in the file until it is rebuilt.
     copy.exec('PRAGMA journal_mode = DELETE; VACUUM');

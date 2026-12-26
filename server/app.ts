@@ -36,6 +36,7 @@ import { forgetTool, keepEarlierDesigns, savedTools } from './space-tools.js';
 import { deleteTag, renameTag, tagMany } from './tags.js';
 import { RunManager } from './runner/manager.js';
 import { Updater, type UpdateOptions } from './updates.js';
+import { Search } from './search.js';
 import { MachinePacks } from './machine-packs.js';
 import { RUNNER_FILE } from './machines.js';
 import { Ledger } from './usage.js';
@@ -159,6 +160,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   const libraries = new Libraries(db, hub, dataDir, () => runs.busy(), options.libraryFetch);
   const runs: RunManager = new RunManager(db, hub, providers, ledger, dataDir, viewer, new CodeRunner(libraries, viewer), new WebReader(options.askSite));
   const packs = new MachinePacks(db, hub, dataDir, runs.machines, options.libraryFetch);
+  const search = new Search(db, hub, providers, ledger);
   runs.packsOn = (id) => packs.words(id);
   const outside = new OutsideTools(db, hub, dataDir, (id) => runs.activeRuns().some((run) => run.usesOutside(id)));
   runs.outside = outside;
@@ -360,6 +362,12 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     res.set({ 'Content-Type': type, 'Content-Disposition': `attachment; filename="${file}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(data);
   };
+
+  // ---- searching everything, for the user ----
+  api.get('/search', wrap((req) => search.find(String(req.query.q ?? ''))));
+  api.get('/search/state', wrap(() => search.state()));
+  api.put('/search/model', wrap((req) => search.choose(req.body?.model ?? null)));
+  api.post('/search/read', wrap(() => search.read()));
 
   // ---- models, across every connection ----
   api.get('/models/used', wrap(() => modelsUsed(db)));
@@ -685,6 +693,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
       folderDialog.close();
       await libraries.close();
     await packs.close();
+    await search.close();
       await runs.close();
       hub.close();
       server.closeAllConnections();

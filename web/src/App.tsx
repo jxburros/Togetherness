@@ -11,6 +11,7 @@ import { Records } from './Records';
 import { Run } from './Run';
 import { Runs, runName, type RunList } from './Runs';
 import { useSession } from './session';
+import { Search } from './Search';
 import { Settings } from './Settings';
 import { useUpdates } from './Updates';
 
@@ -39,6 +40,7 @@ export function App() {
     ['models', 'Models', '/models'],
     ['global', 'Global board', '/global'],
     ['records', 'Records', '/records'],
+    ['search', 'Search', '/search'],
     ['providers', 'Providers', '/providers'],
     ['settings', 'Settings', '/settings'],
   ];
@@ -54,6 +56,7 @@ export function App() {
   else if (section === 'run') {
     page = id ? <>{activeRuns.length > 1 ? <Going runs={activeRuns} shown={id} /> : null}<Run key={id} runId={id} tab={route.split('/')[3] ?? ''} /></> : <Runs runs={runs.data} />;
   } else if (section === 'global') page = <GlobalBoardPage id={route.split('/')[2] || null} go={go} />;
+  else if (section === 'search') page = <Search />;
   else if (section === 'records') page = <Records show={route.split('/')[2] ?? ''} />;
   else if (section === 'settings') page = <Settings show={route.split('/')[2] ?? ''} updates={updates} activeRuns={activeRuns.length} />;
   else page = <Runs runs={runs.data} />;

@@ -215,7 +215,7 @@ export class Ledger {
    * then follows a forecast learned from what the provider reported for earlier
    * requests, instead of only what could be seen, until this one is reported.
    */
-  begin(info: { connectionId: string; runId?: string; agentId?: string; agentName?: string; model: string; attempt?: number; /** 'card' for report cards and 'decision' for decision models: neither counts towards a run's call limit. */ purpose?: 'card' | 'decision' | 'maker'; /** Pictures, minutes or pages, for a model priced by those. */ units?: number; /** Sent for the provider's faster and dearer service. */ fast?: boolean; inputTokens: number; free?: Allowance | null; forecast?: { maxOutput: number | null } }): string {
+  begin(info: { connectionId: string; runId?: string; agentId?: string; agentName?: string; model: string; attempt?: number; /** 'card' for report cards and 'decision' for decision models: neither counts towards a run's call limit. */ purpose?: 'card' | 'decision' | 'maker' | 'search'; /** Pictures, minutes or pages, for a model priced by those. */ units?: number; /** Sent for the provider's faster and dearer service. */ fast?: boolean; inputTokens: number; free?: Allowance | null; forecast?: { maxOutput: number | null } }): string {
     const conn = this.db.get<{ cycle_id: string }>('SELECT cycle_id FROM connections WHERE id = ?', info.connectionId);
     if (!conn) throw new Error('Unknown connection');
     const found = this.ratesFor(info.connectionId, info.model, info.fast);

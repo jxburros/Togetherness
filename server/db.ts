@@ -606,6 +606,9 @@ CREATE TABLE IF NOT EXISTS outside_tools (
   created_at INTEGER NOT NULL
 );
 
+-- What an embedding model made of each text that can be searched, to find it by meaning. Made again when it is gone.
+CREATE TABLE IF NOT EXISTS search_vectors (key TEXT PRIMARY KEY, hash TEXT NOT NULL, vector BLOB NOT NULL);
+
 -- Places runs work in: a folder on this computer that new folders are made in, and maybe a machine that commands
 -- are run on. The first has no path of its own; it is the home folder in the settings.
 CREATE TABLE IF NOT EXISTS workspaces (

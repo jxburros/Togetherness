@@ -671,6 +671,9 @@ section > h2:not(:first-child), .list + .row, .list + h2 { margin-top: var(--spa
 .pack-row { grid-template-columns: minmax(0, 1fr) auto; }
 .mono { font-family: var(--mono); }
 
+.found-row { grid-template-columns: minmax(0, 1fr) 9rem 7rem; }
+.search-by { max-width: 24rem; }
+
 .figures { display: flex; flex-wrap: wrap; gap: var(--space-6); margin: 0 0 var(--space-5); padding: var(--space-4); background: var(--empty); }
 .figures > div { min-width: 7rem; }
 .figures dt { font-size: var(--text-sm); color: var(--muted); }
