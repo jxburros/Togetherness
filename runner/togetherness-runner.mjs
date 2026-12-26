@@ -337,10 +337,10 @@ export class Runner {
     if (!fs.existsSync(root)) fs.mkdirSync(root, { recursive: true });
     if (typeof command !== 'string' || !command.trim() || command.length > 20_000) throw new Error('There is no command to run.');
     if (this.running.has(space)) throw new Error('A command is still running here.');
-    const shell = WINDOWS ? [process.env.COMSPEC ?? 'cmd.exe', '/d', '/s', '/c', command] : [fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh', '-c', command];
+    const shell = WINDOWS ? [process.env.COMSPEC ?? 'cmd.exe', '/d', '/s', '/c', `"${command}"`] : [fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh', '-c', command];
     const [program, args] = this.shut(shell);
     const began = Date.now();
-    const child = spawn(program, args, { cwd: root, env: this.environment(), stdio: ['ignore', 'pipe', 'pipe'], detached: !WINDOWS, windowsHide: true, windowsVerbatimArguments: false });
+    const child = spawn(program, args, { cwd: root, env: this.environment(), stdio: ['ignore', 'pipe', 'pipe'], detached: !WINDOWS, windowsHide: true, windowsVerbatimArguments: WINDOWS });
     this.running.set(space, child);
     let left = Math.min(Math.max(Number(maxOutput) || 0, 1000), 4_000_000);
     let dropped = 0;

@@ -309,6 +309,8 @@ Optional agents that remember the runs they were used in. The agent writes its o
 
 ## A sandbox for running code
 
+**Built in 0.23.0:** agents can run commands on a virtual machine or a connected computer; see the [README](README.md#running-commands-on-a-machine). Still ideas: going back to a snapshot for each run by itself, opening a server that runs inside the machine, and several machines on one run. What follows is the original idea.
+
 **Started in 0.13.0:** agents can run JavaScript and Python in the closed-off browser, with libraries the user fetches. See [Running code](README.md#running-code). What follows is for what a browser cannot do: a shell, Node.js projects, builds and servers.
 
 Let agents run what they build, on a spare computer that has been wiped and holds nothing else, with no internet access for a good while. Being able to test their own work is probably the biggest single jump in what they can take on.

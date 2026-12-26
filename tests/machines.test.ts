@@ -55,7 +55,8 @@ describe('a machine', () => {
     const { runner } = await machine();
     for (const name of ['../out', '/etc/passwd', 'a/../../out', 'a//b', '', 'a\\b', '.']) expect(() => runner.put('space', name, Buffer.from('x')), name).toThrow(/Not a file name/);
     for (const id of ['../x', '', 'a/b', '.']) expect(() => runner.space(id), id).toThrow();
-    // A command left a link in its folder; what is sent later must not follow it.
+    // A command left a link in its folder; what is sent later must not follow it. Windows lets only administrators make one.
+    if (process.platform === 'win32') return;
     const outside = tempDir('outside');
     runner.need('space', []);
     fs.symlinkSync(outside, path.join(runner.space('space'), 'link'));
