@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { Machines } from '../machines.js';
 import { storedSettings } from '../model-settings.js';
 import { Board } from '../board.js';
 import { storedFacts } from '../facts.js';
@@ -63,6 +64,7 @@ interface RunRow {
   diary: number;
   shared_space: number;
   run_code: number;
+  machine: string | null;
   private_messages: number;
   leaders: number;
   /** Null when agents may not read on the internet. */
@@ -184,11 +186,14 @@ export class RunManager {
   readonly folders: Folders;
   /** The user's own programs that agents can be given. Set once the app has them. */
   outside: OutsideTools | null = null;
+  /** Computers set apart for running commands. */
+  readonly machines: Machines;
 
   /** Agents as they are now, with their profiles and what was changed about them. */
   readonly agents: Agents;
 
   constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, dataDir: string, private viewer: PageViewer | null = null, private code: CodeRunner | null = null, private webReader = new WebReader(), readonly decider = new Decider(db, providers, ledger)) {
+    this.machines = new Machines(db, hub, (id) => [...this.active.values()].some((run) => run.usesMachine(id)));
     this.agents = new Agents(db, hub, providers);
     this.folders = new Folders(db, hub, dataDir);
     this.cards = new ReportCards(db, hub, providers, ledger, this.gate);
@@ -264,7 +269,7 @@ export class RunManager {
     return run;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; standbyIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; web?: unknown; postsAs?: unknown; tools?: unknown; spending?: unknown; fallback?: unknown; globalBoardId?: unknown; secrets?: unknown; profiles?: unknown; reserved?: unknown; takeover?: unknown; decisions?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; standbyIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; workspaceId?: unknown; commands?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; web?: unknown; postsAs?: unknown; tools?: unknown; spending?: unknown; fallback?: unknown; globalBoardId?: unknown; secrets?: unknown; profiles?: unknown; reserved?: unknown; takeover?: unknown; decisions?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
@@ -274,7 +279,7 @@ export class RunManager {
     if (standbyIds.some((id) => ids.includes(id))) throw new InputError('An agent is either on the team or on standby, not both.');
     // A new folder is only made once nothing else can refuse the run.
     const ownFolder = input.newFolder === true;
-    const place = ownFolder ? this.folders.forNewRun() : this.folders.check(input.folderId ? this.folders.pathOf(input.folderId) : input.folder);
+    const place = ownFolder ? this.folders.forNewRun(input.workspaceId) : this.folders.check(input.folderId ? this.folders.pathOf(input.folderId) : input.folder);
     this.checkFree(place, ownFolder);
     const capabilityView = input.capabilityView ?? 'hidden';
     if (!isCapabilityView(capabilityView)) throw new InputError('Choose who knows what the agents can do: hidden, own or all.');
@@ -340,16 +345,22 @@ export class RunManager {
       postingOrder = order;
     }
 
+    // Commands run on the machine of the workspace the folder is in. An older form that does not say gets none.
+    const space = this.folders.spaceOf(place);
+    const found = input.commands === true && space?.machineId ? this.machines.get(space.machineId) : null;
+    if (found && !found.info) throw new InputError(`${found.name} has not answered yet. Check it in Settings, under Workspaces, or switch commands off for this run.`);
+    const machine = found && { id: found.id, name: found.name };
+
     // Anything not given falls back to the saved defaults.
     const limits = mergeLimits(limitsFromDefaults(this.defaults()), input);
     const { maxCalls, maxMinutes, turnSteps, ...options } = limits;
     const teamwork = {
-      spending, fallback, privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web), alerts: input.postsAs === 'alerts', ...this.outsideFor(grants),
+      spending, fallback, privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web), alerts: input.postsAs === 'alerts', ...this.outsideFor(grants), ...this.machineFor(machine),
       profiles, reserved, takeover, decisions: { setup: decisions, decider: this.decider } };
 
     const id = newId('run');
     const number = this.db.get<{ next: number }>('SELECT COALESCE(MAX(number), 0) + 1 AS next FROM runs')!.next;
-    const folder = ownFolder ? this.folders.makeForRun(number) : place;
+    const folder = ownFolder ? this.folders.makeForRun(number, input.workspaceId) : place;
     const chosen = <T,>(value: T, any: boolean) => (any ? JSON.stringify(value) : null);
     // The run keeps its own copy of the directive, roster and instructions; later edits to agents do not change it.
     this.db.tx(() => {
@@ -359,6 +370,7 @@ export class RunManager {
         chosen(profiles, Object.values(profiles).some((group) => Object.values(group).some(Boolean))), chosen(reserved, reserved.activate || reserved.handoff || reserved.rules), chosen(takeover, takeover.mode !== 'wait' || Object.keys(takeover.agents).length > 0),
         chosen(decisions, JSON.stringify(decisions) !== JSON.stringify(NO_DECISIONS)),
       );
+      if (machine) this.db.run('UPDATE runs SET machine = ? WHERE id = ?', JSON.stringify(machine), id);
       for (const seed of seeds) {
         this.db.run(
           'INSERT INTO run_agents (run_id, agent_id, position, name, connection_id, connection_name, model, instructions, look, picture, capabilities, facts, secret, standby, profile, agent_version, may_move, kind, lead, settings, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -377,6 +389,12 @@ export class RunManager {
   }
 
   /** The programs a run was given, as they are on the user's list now. One that was taken off it is left out. */
+  private machineFor(machine: { id: string; name: string } | null) {
+    const now = machine && this.machines.get(machine.id);
+    const { outside } = this;
+    return now && outside ? { machine: { id: now.id, name: now.name, info: now.info, machines: this.machines, place: () => outside.place() } } : {};
+  }
+
   private outsideFor(grants: Grant[]) {
     const tools = this.outside;
     if (!tools || !grants.length) return {};
@@ -493,6 +511,7 @@ export class RunManager {
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
       { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.number ?? null },
       row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)), alerts: row.posts_as === 'alerts', spending: row.spending ?? 'as_set', fallback: parseJson<Fallback | null>(row.fallback, null), ...this.outsideFor(parseJson<Grant[]>(row.outside, [])),
+        ...this.machineFor(parseJson<{ id: string; name: string } | null>(row.machine, null)),
         profiles: storedProfiles(row.profiles), reserved: storedReserved(row.reserved), takeover: storedTakeover(row.takeover), decisions: { setup: storedDecisions(row.decisions), decider: this.decider } });
     const { maxCalls: _calls, maxMinutes: _minutes, turnSteps: _steps, ...options } = limits;
     // A message the board refuses leaves the run as it was.
@@ -692,6 +711,7 @@ export class RunManager {
         diary: row.diary === 1,
         sharedSpace: row.shared_space === 1,
         runCode: row.run_code === 1,
+        machine: parseJson<{ id: string; name: string } | null>(row.machine, null),
         privateMessages: row.private_messages === 1,
         leaders: row.leaders === 1,
         postsAs: row.posts_as === 'alerts' ? 'alerts' : 'full',

@@ -24,7 +24,7 @@ export interface RunForm {
   directive: string;
   /** In the order of first posts, if that is chosen. */
   agentIds: string[];
-  /** 'new', 'other' for the path in `folder`, or the id of a named folder. */
+  /** 'new' for a new folder in the main workspace, 'in:' and its id for one in another, 'other' for the path in `folder`, or the id of a named folder. */
   place: string;
   folder: string;
   ordering: 'random' | 'chosen';
@@ -33,6 +33,8 @@ export interface RunForm {
   diary: boolean;
   sharedSpace: boolean;
   runCode: boolean;
+  /** Agents may run commands on the machine of the workspace, if it has one. */
+  commands: boolean;
   privateMessages: boolean;
   leaders: boolean;
   postsAs: 'alerts' | 'full';
@@ -92,6 +94,7 @@ export function cleanForm(input: unknown): RunForm {
     diary: from.diary === true,
     sharedSpace: from.sharedSpace === true,
     runCode: from.runCode === true,
+    commands: from.commands !== false,
     privateMessages: from.privateMessages === true,
     leaders: from.leaders === true,
     postsAs: from.postsAs === 'full' ? 'full' : 'alerts',
@@ -165,7 +168,11 @@ export class Setups {
       if (form.decisions.model?.connectionId === id) users.push('its decision model');
       if (users.length) notes.push(`${connection.name} reached a program on the computer this was moved from, and has not been tested here. ${users.join(', ')} ${users.length === 1 ? 'needs' : 'need'} a model from it. Test it under Providers.`);
     }
-    if (!['new', 'other'].includes(form.place) && !this.db.get('SELECT 1 FROM folders WHERE id = ?', form.place)) {
+    if (form.place.startsWith('in:') && !this.db.get('SELECT 1 FROM workspaces WHERE id = ?', form.place.slice(3))) {
+      form.place = 'new';
+      notes.push('Its workspace is no longer on the list, so a new folder in the first one is chosen.');
+    }
+    if (!['new', 'other'].includes(form.place) && !form.place.startsWith('in:') && !this.db.get('SELECT 1 FROM folders WHERE id = ?', form.place)) {
       form.place = 'new';
       notes.push('Its folder is not on your list any more, so a new one is chosen.');
     }
@@ -220,7 +227,7 @@ export class Setups {
     const run = this.db.get<{
       directive: string; folder: string; max_calls: number; max_minutes: number; turn_steps: number; options: string | null; capability_view: string | null; report_cards: number; diary: number; shared_space: number;
       run_code: number; private_messages: number; leaders: number; web: string | null; global_board_id: string | null; own_folder: number; cleared_at: number | null; posts_as: string | null; posting_order: string | null; outside: string | null; spending: string | null; fallback: string | null;
-      profiles: string | null; reserved: string | null; takeover: string | null; decisions: string | null;
+      profiles: string | null; reserved: string | null; takeover: string | null; decisions: string | null; machine: string | null;
     }>('SELECT * FROM runs WHERE id = ? AND deleted_at IS NULL', runId);
     if (!run) throw new InputError('Unknown run.');
     const everyone = this.db.all<{ agent_id: string; name: string; connection_id: string; model: string; instructions: string; standby: number }>('SELECT * FROM run_agents WHERE run_id = ? ORDER BY position', runId);
@@ -229,15 +236,16 @@ export class Setups {
     const order = parseJson<string[] | 'random' | null>(run.posting_order, null);
     const web = storedWebAccess(run.web);
     const named = run.cleared_at === null ? this.folders.at(run.folder) : null;
+    const space = this.folders.spaceOf(run.folder);
     const { form, notes } = this.usable(cleanForm({
       directive: run.directive,
       agentIds: Array.isArray(order) ? [...order, ...team.map((agent) => agent.agent_id).filter((id) => !order.includes(id))] : team.map((agent) => agent.agent_id),
       standbyIds: everyone.filter((agent) => agent.standby === 1).map((agent) => agent.agent_id),
       profiles: storedProfiles(run.profiles), reserved: storedReserved(run.reserved), takeover: storedTakeover(run.takeover), decisions: storedDecisions(run.decisions),
-      place: named ? named.id : run.own_folder === 1 || run.cleared_at !== null ? 'new' : 'other',
+      place: named ? named.id : run.own_folder === 1 || run.cleared_at !== null ? (space && space.id !== 'main' ? `in:${space.id}` : 'new') : 'other',
       folder: named || run.own_folder === 1 ? '' : run.folder,
       ordering: Array.isArray(order) ? 'chosen' : 'random',
-      capabilityView: run.capability_view, reportCards: run.report_cards === 1, diary: run.diary === 1, sharedSpace: run.shared_space === 1, runCode: run.run_code === 1, privateMessages: run.private_messages === 1, leaders: run.leaders === 1,
+      capabilityView: run.capability_view, reportCards: run.report_cards === 1, diary: run.diary === 1, sharedSpace: run.shared_space === 1, runCode: run.run_code === 1, commands: run.machine !== null || !space?.machineId, privateMessages: run.private_messages === 1, leaders: run.leaders === 1,
       postsAs: run.posts_as === 'alerts' ? 'alerts' : 'full',
       spending: run.spending ?? 'as_set', fallback: run.fallback ?? '',
       webLevel: web?.level ?? 'off', webSites: web?.sites.join('\n') ?? '',

@@ -4,6 +4,7 @@ import type { AgentView } from './Agents';
 import { api, count, money, useAction, useLive } from './api';
 import { DEFAULT_KEYS, LimitFields, RUN_LIMIT_KEYS, filled, type DefaultValues } from './Limits';
 import type { GlobalBoardSummary } from './GlobalBoard';
+import type { MachineView } from './Workspaces';
 import { siteList, STARTER_SITES, WEB_LEVELS, type WebLevel } from './Internet';
 import type { LibrariesState } from './Libraries';
 import { Place, placeReady, type FoldersState } from './Folders';
@@ -39,8 +40,9 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const { directive, folder, ordering, capabilityView, reportCards, diary, sharedSpace, privateMessages, leaders, runCode, postsAs, webLevel, webSites, tools, limits, board } = form;
   const folders = useLive<FoldersState>('/folders', ['folders', 'runs']);
   // A remembered designated folder may have been taken off the list since.
-  const place = ['new', 'other'].includes(form.place) || !folders.data || folders.data.folders.some((candidate) => candidate.id === form.place) ? form.place : 'new';
+  const place = ['new', 'other'].includes(form.place) || !folders.data || folders.data.workspaces.some((space) => `in:${space.id}` === form.place) || folders.data.folders.some((candidate) => candidate.id === form.place) ? form.place : 'new';
   const boards = useLive<GlobalBoardSummary[]>('/global-boards', ['global-boards']);
+  const machines = useLive<MachineView[]>('/machines', ['folders']);
   const missingSites = STARTER_SITES.filter((site) => !siteList(webSites).includes(site));
   const libraries = useLive<LibrariesState>('/libraries', ['libraries']);
   const outside = useLive<ToolsState>('/tools', ['outside-tools']);
@@ -78,6 +80,12 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const kept = <T extends { mode: 'wait' | 'team' | 'agent'; to: string | null; then: string | null }>(choice: T): T => (choice.mode !== 'agent' ? choice : still(choice.to) ? { ...choice, then: still(choice.then) } : { ...choice, mode: 'team', to: null, then: null });
   const takeoverSent = { ...kept(takeover), agents: Object.fromEntries(Object.entries(takeover.agents).filter(([id]) => chosen.includes(id)).map(([id, choice]) => [id, kept(choice)])) };
   const decisionsSent = { ...decisions, model: decisionModel?.ref ?? null, ...(decisionModel ? {} : { ask: false, routing: 'off' as const, circles: 'off' as const, help: 'off' as const, opinion: 'off' as const }) };
+  // Which workspace the folder is in decides which machine there is. For a folder by its path, the server knows best; here its beginning does.
+  const spaces = folders.data?.workspaces ?? [];
+  const space = place === 'new' ? spaces.find((one) => one.main) : place.startsWith('in:') ? spaces.find((one) => `in:${one.id}` === place)
+    : place === 'other' ? [...spaces].filter((one) => one.path && (folder === one.path || folder.startsWith(`${one.path}/`) || folder.startsWith(`${one.path}\\`))).sort((a, b) => b.path!.length - a.path!.length)[0]
+      : spaces.find((one) => one.id === folders.data?.folders.find((candidate) => candidate.id === place)?.workspaceId);
+  const machine = machines.data?.find((one) => one.id === space?.machineId) ?? null;
   const keepers = team.filter((agent) => secrets[agent.id]?.trim());
 
   const placeholders = defaults ? { ...defaults, maxCalls: defaultCalls, maxMinutes: defaults.minutes } : {};
@@ -96,13 +104,14 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     const result = await api<{ id: string }>('POST', '/runs', {
       directive,
       agentIds: chosen,
-      ...(place === 'new' ? { newFolder: true } : place === 'other' ? { folder } : { folderId: place }),
+      ...(place === 'new' ? { newFolder: true } : place.startsWith('in:') ? { newFolder: true, workspaceId: place.slice(3) } : place === 'other' ? { folder } : { folderId: place }),
       postingOrder: ordering === 'chosen' ? chosen : 'random',
       capabilityView,
       reportCards,
       diary,
       sharedSpace,
       runCode,
+      commands: !!machine && form.commands,
       privateMessages,
       leaders,
       postsAs,
@@ -126,6 +135,14 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
 
   const abilities = (
     <>
+      {machine ? (
+        <Choice title={`Run commands on ${machine.name}`} on={form.commands} onToggle={(on) => changeForm({ commands: on })} hint={<>Builds, tests and any other command, in each agent's own copy of the folder on that machine. What a command changes in files of the folder is saved here as the agent's change, with the usual checks; new files only if the agent asks for them. You see every command and its output under Files on the run. <a href="#/settings/workspaces">Machines in Settings</a></>}>
+          {machine.problem ? <p className="small error">{machine.problem}</p> : <p className="small muted">{Object.keys(machine.info?.tools ?? {}).join(', ') || 'No development tools were found on it.'}</p>}
+        </Choice>
+      ) : (
+        <div className="run-choice"><span className="choice-title">Run commands</span><Hint about="running commands">Builds, tests, Go, Rust and anything else that needs a real computer. They run on a machine set apart for it: a virtual machine, or a PC next to this one.</Hint>
+          <p className="small muted">This folder's workspace has no machine. <a href="#/settings/workspaces">Add one in Settings</a>.</p></div>
+      )}
       <Choice title="Check and run code" on={runCode} onToggle={(on) => changeForm({ runCode: on })} hint={meta.data?.browser === null
         ? `Only checking works here: running needs Edge or Chrome, and neither was found on ${host}.`
         : <>Programs run in a hidden browser on a copy of the folder, without internet. They cannot change your files. {libraries.data ? <>{libraries.data.python.have ? 'JavaScript and Python are ready' : 'JavaScript is ready; Python is not fetched yet'}, with {libraries.data.items.filter((item) => item.have).length} libraries to import. <a href="#/settings/libraries">Change that in Settings</a>.</> : null}</>} />
@@ -220,7 +237,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const tabs: Array<TabItem<Part>> = [
     { key: 'limits', title: 'Limits', marked: Object.keys(filled(limits)).some((key) => (MAIN_LIMITS as readonly string[]).includes(key)) || form.spending !== 'as_set' },
     { key: 'standby', title: 'Standby', ...(waiting.length ? { count: waiting.length } : {}), marked: takeoverSent.mode !== 'wait' || Object.keys(takeoverSent.agents).length > 0 },
-    { key: 'abilities', title: 'Abilities', marked: !runCode || given.length > 0 || webLevel !== 'off' || sharedSpace || capabilityView !== 'hidden' || Object.values(profiles).some((group) => Object.values(group).some(Boolean)) },
+    { key: 'abilities', title: 'Abilities', marked: !runCode || (!!machine && !form.commands) || given.length > 0 || webLevel !== 'off' || sharedSpace || capabilityView !== 'hidden' || Object.values(profiles).some((group) => Object.values(group).some(Boolean)) },
     { key: 'talk', title: 'Talking', marked: postsAs !== 'alerts' || privateMessages || diary || leaders || reportCards || !!chosenBoard || keepers.length > 0 },
     { key: 'decisions', title: 'Decisions', ...(uses ? { count: uses } : {}) },
     { key: 'tuning', title: 'Fine-tuning', marked: ordering === 'chosen' || changedLimits > 0 },

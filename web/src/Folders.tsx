@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, count, day, useAction, useLive } from './api';
 import { runName } from './Runs';
+import { WorkspaceSettings } from './Workspaces';
 
 export interface DesignatedFolder {
   id: string;
@@ -8,11 +9,16 @@ export interface DesignatedFolder {
   note: string;
   path: string;
   exists: boolean;
+  /** The workspace it is in, if any. */
+  workspaceId: string | null;
   runs: number;
   lastRunAt: number | null;
 }
 
+export interface WorkspaceView { id: string; name: string; path: string | null; exists: boolean; main: boolean; machineId: string | null; runs: number }
+
 export interface FoldersState {
+  workspaces: WorkspaceView[];
   home: { path: string; exists: boolean } | null;
   folders: DesignatedFolder[];
   /** How many folders made for runs are still there undecided. */
@@ -32,16 +38,22 @@ interface Listing {
 export function placeReady(place: string, folder: string, state: FoldersState | null): boolean {
   if (place === 'other') return !!folder.trim();
   if (place === 'new') return !!state?.home?.exists;
+  if (place.startsWith('in:')) return !!state?.workspaces.some((space) => space.id === place.slice(3) && space.exists);
   return !!state?.folders.some((candidate) => candidate.id === place && candidate.exists);
 }
 
 /** Where a new run works: a new folder, a designated one, or any other. */
 export function Place({ place, onPlace, folder, onFolder, folders }: { place: string; onPlace: (place: string) => void; folder: string; onFolder: (path: string) => void; folders: FoldersState | null }) {
   const designated = folders?.folders.find((candidate) => candidate.id === place);
+  const space = folders?.workspaces.find((candidate) => `in:${candidate.id}` === place);
   return (
     <>
       <select className="place" aria-labelledby="folder-label" value={place} onChange={(event) => onPlace(event.target.value)}>
-        <option value="new">A new folder for this run</option>
+        {folders && folders.workspaces.length > 1 ? (
+          <optgroup label="A new folder in a workspace">
+            {folders.workspaces.map((space) => <option key={space.id} value={space.main ? 'new' : `in:${space.id}`} disabled={!space.exists && !space.main}>New folder in {space.name}{space.exists || space.main ? '' : ' (not found)'}</option>)}
+          </optgroup>
+        ) : <option value="new">A new folder for this run</option>}
         {folders?.folders.length ? (
           <optgroup label="Designated folders">
             {folders.folders.map((candidate) => <option key={candidate.id} value={candidate.id} disabled={!candidate.exists}>{candidate.name}{candidate.exists ? '' : ' (not found)'}</option>)}
@@ -54,9 +66,10 @@ export function Place({ place, onPlace, folder, onFolder, folders }: { place: st
           ? <p className="small muted">Made in <code>{folders.home.path}</code>. When the run has ended you can keep it, designate it for more runs, or clear it.</p>
           : <HomeForm state={folders} />
       ) : null}
+      {space ? <p className="small muted">A new folder in <code>{space.path}</code>.</p> : null}
       {designated ? (
         <>
-          {designated.exists ? null : <p className="error">This folder is not where it was. You can take it off the list in <a href="#/settings/folders">Settings</a>.</p>}
+          {designated.exists ? null : <p className="error">This folder is not where it was. You can take it off the list in <a href="#/settings/workspaces">Settings</a>.</p>}
           {designated.note ? <p className="small">{designated.note}</p> : null}
           <p className="small muted"><code>{designated.path}</code> {designated.runs ? `${count(designated.runs, 'run')} so far. Agents find what earlier runs left there.` : 'No run has worked here yet.'}</p>
         </>
@@ -67,7 +80,7 @@ export function Place({ place, onPlace, folder, onFolder, folders }: { place: st
 }
 
 /** Choosing the folder that new folders are made in. */
-function HomeForm({ state, onDone }: { state: FoldersState; onDone?: () => void }) {
+export function HomeForm({ state, onDone }: { state: FoldersState; onDone?: () => void }) {
   const [path, setPath] = useState(state.home?.path ?? '');
   const action = useAction();
   return (
@@ -84,7 +97,7 @@ function HomeForm({ state, onDone }: { state: FoldersState; onDone?: () => void 
 }
 
 /** A folder's path, typed or picked. */
-function PathField({ labelledBy, value, placeholder, onChange }: { labelledBy: string; value: string; placeholder: string; onChange: (path: string) => void }) {
+export function PathField({ labelledBy, value, placeholder, onChange }: { labelledBy: string; value: string; placeholder: string; onChange: (path: string) => void }) {
   const [browsing, setBrowsing] = useState(false);
   const picking = useAction();
   /** Counts the folder windows opened, so that one replaced by a second press of Browse is ignored. */
@@ -117,19 +130,15 @@ function PathField({ labelledBy, value, placeholder, onChange }: { labelledBy: s
 
 /** The home folder and the list of designated ones, on the Settings page. */
 export function FolderSettings() {
-  const { data } = useLive<FoldersState>('/folders', ['folders', 'runs']);
-  const [moving, setMoving] = useState(false);
+  const { data, error } = useLive<FoldersState>('/folders', ['folders', 'runs']);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const action = useAction();
-  if (!data) return null;
+  if (!data) return error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>;
   return (
-    <section className="your-data">
-      <h2>Folders</h2>
-      {data.home?.exists && !moving
-        ? <p>New folders for runs are made in <code>{data.home.path}</code>. <button className="btn link flush" onClick={() => setMoving(true)}>Change</button> <OpenFolder of="/folders/home" /></p>
-        : <HomeForm state={data} onDone={moving ? () => setMoving(false) : undefined} />}
-      <h3>Designated folders</h3>
+    <section>
+      <WorkspaceSettings folders={data} />
+      <h2>Designated folders</h2>
       <p className="muted">For work that spans many runs, such as a project, a kind of task or a lounge. Pick one on New run. Agents are not told that a folder is designated, but they find what earlier runs left in it.</p>
       {data.folders.length ? (
         <ul className="list">
@@ -194,7 +203,7 @@ function Leftovers({ amount }: { amount: number }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <h3>Folders of finished runs</h3>
+      <h2>Folders of finished runs</h2>
       <p className="muted">{amount ? `${count(amount, 'folder')} made for a run and neither designated nor cleared.` : 'None are waiting to be designated or cleared.'}</p>
       {open && amount ? <LeftoverList /> : null}
       {amount ? <button className="btn" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Close' : 'Look through them'}</button> : null}

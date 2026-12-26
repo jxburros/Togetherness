@@ -134,7 +134,7 @@ function copyDatabase(db: Db, target: string, keys: boolean): void {
   const copy = new sqlite.DatabaseSync(target);
   try {
     copy.exec("DELETE FROM devices; DELETE FROM settings WHERE key LIKE 'access.%'; DELETE FROM outside_tools;");
-    if (!keys) copy.exec('DELETE FROM secrets');
+    if (!keys) copy.exec("DELETE FROM secrets; UPDATE machines SET code = ''");
     // Deleted rows stay in the file until it is rebuilt.
     copy.exec('PRAGMA journal_mode = DELETE; VACUUM');
   } finally { copy.close(); }
@@ -375,6 +375,15 @@ function settle(file: string, manifest: Manifest, targets: string[], into: strin
     }
     const set = (key: string, value: unknown) => run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value));
     set('homeFolder', into);
+    // The first workspace is the folder chosen here. The others get a folder of their own in it, where they were not one that came along.
+    if (known(raw, 'workspaces')) {
+      for (const space of all<{ id: string; name: string; path: string }>('SELECT id, name, path FROM workspaces WHERE path IS NOT NULL')) {
+        const target = there(space.path) ?? path.join(into, space.name.replace(/[\\/:*?"<>|]+/g, '-').replace(/^\.+|\.+$/g, '') || space.id);
+        fs.mkdirSync(target, { recursive: true });
+        run('UPDATE workspaces SET path = ? WHERE id = ?', target, space.id);
+      }
+      run('UPDATE machines SET checked_at = NULL, problem = NULL');
+    }
     // Whoever could sign in here still can, and nobody else.
     run("DELETE FROM settings WHERE key LIKE 'access.%'");
     for (const { key, value } of current.all<{ key: string; value: string }>("SELECT key, value FROM settings WHERE key LIKE 'access.%'")) run('INSERT INTO settings (key, value) VALUES (?, ?)', key, value);

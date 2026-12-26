@@ -26,7 +26,7 @@ import { mergeLimits, RULES, type Limits } from './limits.js';
 import { MAX_BOARD_CHARS, newest, Reader } from './reading.js';
 import { briefing, formatPost, hasBoardNews, midTurnUpdate, NO_BOARD_NEWS, ownProfileLines, systemPrompt, type BoardNews, type OpeningView, type ReviewRequest } from './prompt.js';
 import { narrowAllows, narrowWords, NO_PROFILES, NO_TAKEOVER, passesWork, readNarrow, type Narrow, type ProfileView, type TakeoverChoice, type TakeoverSetup, type Task } from './team.js';
-import { HOLD_MINUTES, MAX_HOLD_MINUTES, MIN_HOLD_MINUTES, outsideArguments, toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
+import { HOLD_MINUTES, MAX_HOLD_MINUTES, MIN_HOLD_MINUTES, outsideArguments, toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest, commandRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
 import { keptOf, type Allowance, type Spending } from '../free.js';
@@ -37,6 +37,7 @@ import { seenBy } from '../seen.js';
 import { extrasLines, MAX_HANDOFF_BYTES, NO_EXTRAS, readExtras, readHandoff, readShown, shownThing, type HandoffExtras } from '../handoff.js';
 import { FOR_REVIEWING, Leadership, listed, ruleText, type Reserved } from '../leadership.js';
 import { outsidePath, type Kit, type OutsideTools } from '../outside-tools.js';
+import { MachineError, machineWords, type CommandResult, type MachineInfo, type Machines } from '../machines.js';
 import { ToolCopy } from '../tool-copy.js';
 import { ToolError, ToolProcess, type ToolResult } from '../tool-process.js';
 import { formatPrivate, privateMessagesOf, sendPrivately, type PrivateMessage } from '../private-messages.js';
@@ -336,6 +337,10 @@ const EXHIBITS_PER_RESPONSE = 4;
 const TOO_MANY = { ok: false, error: `At most ${EXHIBITS_PER_RESPONSE} pictures or files in one response. Continue after you have seen these.` };
 /** Longest difference compare_versions gives. */
 const COMPARE_CHARS = 20_000;
+/** A machine as a run uses it. */
+export interface MachineAccess { id: string; name: string; info: MachineInfo | null; machines: Machines; /** A new empty folder for one agent's copy. */ place: OutsideTools['place'] }
+/** Where an agent's copy for commands is kept, among those of the user's programs. */
+const MACHINE_SESSION = 'machine';
 /** Longest answer of an outside tool. */
 const OUTSIDE_CHARS = 40_000;
 /** How long a page from the internet is kept, for reading on in it or for a teammate. */
@@ -427,6 +432,8 @@ export class RunController {
   private profiles: ProfileView;
   private takeover: TakeoverSetup;
   private outside: OutsideTools | null;
+  /** The computer agents can run commands on. */
+  private machine: MachineAccess | null;
   /** Fixed for the run: providers cache the tool list along with the conversation. */
   private tools: ToolSchema[];
   private waiters: Waiter[] = [];
@@ -502,7 +509,7 @@ export class RunController {
     /** Null when the run does not let agents run code. */
     private code: CodeRunner | null = null,
     options: {
-      privateMessages?: boolean; leaders?: boolean; alerts?: boolean; web?: { access: WebAccess; reader: WebReader } | null; spending?: Spending; fallback?: Fallback | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> };
+      privateMessages?: boolean; leaders?: boolean; alerts?: boolean; machine?: MachineAccess; web?: { access: WebAccess; reader: WebReader } | null; spending?: Spending; fallback?: Fallback | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> };
       /** Which parts of profiles agents are shown. */
       profiles?: ProfileView;
       /** What only leadership can do. */
@@ -523,7 +530,9 @@ export class RunController {
     // Whether there is something to look up about a teammate.
     const lookUp = seeds.length > 1 && (this.profiles.mates.description || this.profiles.mates.skills || capabilityView === 'all');
     this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace, code: languages, privately, leaders, web: options.web?.access ?? null, alerts: options.alerts === true,
-      standby: seeds.some((seed) => seed.standby), profiles: lookUp, passing: passesWork(this.takeover), decisions: !!options.decisions?.setup.ask && !!options.decisions.setup.model });
+      standby: seeds.some((seed) => seed.standby), profiles: lookUp, passing: passesWork(this.takeover), decisions: !!options.decisions?.setup.ask && !!options.decisions.setup.model,
+      machine: options.machine ? { name: options.machine.name, about: machineWords(options.machine.info) } : null });
+    this.machine = options.machine ?? null;
     if (options.decisions) {
       this.decisions = options.decisions.setup;
       this.decider = options.decisions.decider;
@@ -2351,6 +2360,8 @@ export class RunController {
         }
         case 'run_code':
           return await this.runCode(agent, turn, args);
+        case 'run_command':
+          return await this.runCommand(agent, turn, args);
         case 'read_web':
           return await this.readWeb(agent, turn, args);
         case 'post_message':
@@ -2590,6 +2601,73 @@ export class RunController {
     return {
       ok: true, finished: ran.error === null, output: ran.output, ...(ran.error === null ? {} : { error: ran.error.slice(0, 4000) }), seconds: Number((ran.ms / 1000).toFixed(1)),
       ...(ran.notes.length ? { notes: ran.notes } : {}), ...(kept.length ? { files_kept: kept } : {}), ...(notKept.length ? { not_kept: notKept } : {}), ...(thrown.length ? { files_thrown_away: thrown } : {}),
+    };
+  }
+
+  /** Whether agents of this run can run commands on this machine. */
+  usesMachine(id: string): boolean {
+    return this.machine?.id === id;
+  }
+
+  /**
+   * Run a command on the machine of the workspace. The agent has a copy here,
+   * like the one an outside tool works in, and the machine has a copy of that.
+   * What the command changed comes back into the first, and from there into the
+   * working folder with the same checks as an agent's own edits.
+   */
+  private async runCommand(agent: AgentRt, turn: Turn, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (this.opening) return { ok: false, error: 'Nothing was done. Commands can be run once the opening round is over; you will be told when it is.' };
+    const checked = commandRequest(args);
+    if (!checked.ok) return checked;
+    const { command, keep } = checked.request;
+    const { id, name, machines, place: newPlace } = this.machine!;
+    const space = `${this.id}-${agent.id}`;
+    let session = agent.sessions.get(MACHINE_SESSION);
+    if (!session) {
+      const place = newPlace();
+      session = { copy: new ToolCopy(this.workspace, place.copy), dir: place.dir, process: null, clear: async () => { await place.clear(); await machines.clear(id, space); } };
+      agent.sessions.set(MACHINE_SESSION, session);
+    }
+    const { copy } = session;
+    const began = Date.now();
+    const notes = copy.bringIn(this.listedFor(agent));
+    const record = (result: string, failed: boolean, files: string[]) => this.db.run('INSERT INTO outside_calls (run_id, agent_id, agent_name, program, tool, args, result, failed, files, ms, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      this.id, agent.id, agent.name, name, 'run_command', JSON.stringify(checked.request).slice(0, OUTSIDE_CHARS), result.slice(0, OUTSIDE_CHARS), failed ? 1 : 0, JSON.stringify(files), Date.now() - began, Date.now());
+    let ran: CommandResult;
+    try {
+      ran = await machines.run(id, space, copy.root, copy.files(), checked.request, this.stopSignal.signal);
+    } catch (error) {
+      // It may have been cut off while files came back, so the next command starts from a new copy.
+      agent.sessions.delete(MACHINE_SESSION);
+      void session.clear();
+      const canceled = this.canceled(turn);
+      if (canceled) return canceled;
+      if (!(error instanceof MachineError)) throw error;
+      record(error.message, true, []);
+      this.log(agent, 'error', `${agent.name}: ${error.message}`);
+      return { ok: false, error: error.message };
+    }
+    const canceled = this.canceled(turn);
+    if (canceled) {
+      this.endSession(agent, MACHINE_SESSION);
+      return canceled;
+    }
+    const { kept, notKept } = copy.bringBack({ id: agent.id, name: agent.name }, [], (path) => this.refusalFor(agent, 'change', path));
+    for (const file of kept) {
+      if (file.text) this.fileTouched(agent, file.path, file.unchanged);
+      else if (!file.unchanged) this.reopenApprovals(agent, file.path);
+      this.log(agent, 'file', `${agent.name} saved ${file.path} from a command on ${name} (${file.bytes} bytes).`, { path: file.path, revision: file.revision });
+      if (file.insteadOf) notes.push(`${file.insteadOf} was there before the run and is not text, so it was left as it was. Your version of it is ${file.path}.`);
+    }
+    notes.push(...ran.notes);
+    if (ran.gone.length) notes.push(`The command deleted ${ran.gone.slice(0, 20).join(', ')} from your copy. That does not delete files in the working folder; use delete_file for that.`);
+    const failed = ran.timedOut || ran.code !== 0;
+    record(`${ran.timedOut ? `Stopped after ${checked.request.seconds} seconds.` : `Ended with ${ran.code ?? 'no code'}.`}\n${ran.output}`, failed, kept.map((file) => file.path));
+    this.log(agent, 'tool', `${agent.name} ran "${command.replace(/\s+/g, ' ').slice(0, 120)}" on ${name}: ${ran.timedOut ? 'stopped, it took too long' : ran.code === 0 ? 'it worked' : `it ended with ${ran.code ?? 'no code'}`}.`);
+    return {
+      ok: true, exit_code: ran.code, ...(ran.timedOut ? { stopped: `It had not ended after ${checked.request.seconds} seconds.` } : {}), output: ran.output, seconds: Number((ran.ms / 1000).toFixed(1)),
+      ...(kept.length ? { files_saved: kept.map((file) => ({ path: file.path, revision: file.revision, bytes: file.bytes })) } : {}), ...(notKept.length ? { not_saved: notKept } : {}),
+      ...(ran.made.length ? { new_files_left_there: [...ran.made.slice(0, 30).map((file) => file.path), ...(ran.made.length + ran.moreMade > 30 ? [`and ${ran.made.length + ran.moreMade - 30} more`] : [])] } : {}), ...(notes.length ? { notes } : {}),
     };
   }
 

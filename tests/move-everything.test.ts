@@ -38,6 +38,7 @@ const TABLES: Record<string, 'moves' | 'moves, with its paths changed' | 'stays 
   global_boards: 'moves', global_posts: 'moves', global_reads: 'moves', calls: 'moves', context_items: 'moves', marks: 'moves', reading: 'moves',
   notifications: 'moves', activity: 'moves', file_originals: 'moves', file_changes: 'moves', code_runs: 'moves', web_requests: 'moves', web_reads: 'moves', outside_calls: 'moves',
   decisions: 'moves', takeovers: 'moves',
+  workspaces: 'moves, with its paths changed', machines: 'moves, apart from what belongs to the computer',
 };
 
 /** Every page's data, by the route that serves it. `:run` and `:agent` are filled in with each of them. */
@@ -48,7 +49,7 @@ const PAGES = [
 /** Routes that are not compared as pages, and why. */
 const NOT_PAGES: Record<string, string> = {
   '/events': 'a stream', '/meta': 'about the app and the computer', '/updates': 'about the app', '/move': 'what would be moved from here', '/move/here': 'about this computer', '/move/file': 'the move itself',
-  '/libraries': 'on the computer', '/tools': 'stay behind', '/connections/:id/available-models': 'asks the provider', '/connections/:id/price-updates': 'asks the catalog',
+  '/libraries': 'on the computer', '/machines': 'compared as a table', '/machines/runner': 'a file of the app', '/tools': 'stay behind', '/connections/:id/available-models': 'asks the provider', '/connections/:id/price-updates': 'asks the catalog',
   '/fs': 'the disk of the computer', '/folders': 'checked by itself below', '/folders/leftovers': 'the disk of the computer', '/runs/:id/clear': 'the disk of the computer',
   '/agents/:id/export': 'compared as an export', '/runs/:id/export': 'compared as an export',
   '/pictures/:id': 'compared below', '/runs/:id/changes/:change': 'compared below', '/runs/:id/file': 'compared below', '/runs/:id/code/:ran': 'compared below', '/runs/:id/tool-calls/:call': 'compared below',
@@ -131,7 +132,7 @@ describe('moving everything', () => {
 
     // Paths are those of the new place, and nothing else in a record is different.
     const folder = path.join(into, path.basename(made.state.run.folder));
-    const swaps: Array<[string, string]> = [[made.state.run.folder, folder], [made.project, path.join(into, path.basename(made.project))], [made.home, into]];
+    const swaps: Array<[string, string]> = [[made.state.run.folder, folder], [made.project, path.join(into, path.basename(made.project))], [made.lab, path.join(into, 'Lab')], [made.home, into]];
     // A path inside text that is itself JSON is escaped once more for each layer, which shows on Windows.
     const escaped = (text: string, depth: number): string => (depth ? escaped(JSON.stringify(text).slice(1, -1), depth - 1) : text);
     const moved = (value: unknown) => {
@@ -144,6 +145,7 @@ describe('moving everything', () => {
       if (what === 'stays behind') expect(is, table).toEqual([]);
       else if (what === 'moves') expect(is, table).toEqual(was);
       else if (what === 'moves, with its paths changed') expect(is, table).toEqual(moved(was));
+      else if (table === 'machines') expect(is, table).toEqual(was);
       else if (table === 'connections') expect(is, table).toEqual(was.map((row) => ({ ...row, last_test_ok: null, last_test_message: null, last_test_at: null })));
       else {
         // Settings: where files are, who may sign in, and what has not been tested here belong to the computer.
@@ -410,5 +412,10 @@ async function fill() {
   db.run('UPDATE setups SET form = ? WHERE id = ?', JSON.stringify({ ...JSON.parse(usual.form), tools: { t: true } }), usual.id);
 
   const state = await h.api('GET', `/runs/${run}`);
-  return { home, project, named, main, own, model, ids, board, run, runs: [run, alone as string], state, picture: db.get<{ id: string }>('SELECT id FROM pictures')!.id };
+  // A second workspace with a machine of its own. The machine is not there; what is kept about it moves all the same.
+  const lab = path.join(tempDir('lab'), 'Lab');
+  fs.mkdirSync(lab);
+  db.run("INSERT INTO machines (id, name, kind, address, port, code, info, created_at) VALUES ('machine_1', 'Box', 'vm', '192.168.56.10', 47400, 'AAAAAAAAAAAAAAAAAAAAAAAAA', '{}', 1)");
+  await h.api('POST', '/workspaces', { name: 'Lab', path: lab, machineId: 'machine_1' });
+  return { lab, home, project, named, main, own, model, ids, board, run, runs: [run, alone as string], state, picture: db.get<{ id: string }>('SELECT id FROM pictures')!.id };
 }

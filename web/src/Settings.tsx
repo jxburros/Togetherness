@@ -16,13 +16,13 @@ interface AppInfo {
   browser: string | null;
 }
 
-type Section = 'folders' | 'devices' | 'tools' | 'libraries' | 'move' | 'app';
+type Section = 'workspaces' | 'devices' | 'tools' | 'libraries' | 'move' | 'app';
 
 /** Settings for the app as a whole, a section at a time. A provider's, an agent's and a run's own settings are on their pages. */
 export function Settings({ show, updates, activeRuns }: { show: string; updates: UpdateStatus | null; activeRuns: number }) {
   const info = useLive<AppInfo>('/meta', []).data;
   const { server } = useSession();
-  const sections: Array<[Section, string]> = [['folders', 'Folders'], ...(server ? [['devices', 'Your devices'] as [Section, string]] : []), ['tools', 'Your tools'], ['libraries', 'Libraries'], ['move', 'Move to another computer'], ['app', 'App and updates']];
+  const sections: Array<[Section, string]> = [['workspaces', 'Workspaces and folders'], ...(server ? [['devices', 'Your devices'] as [Section, string]] : []), ['tools', 'Your tools'], ['libraries', 'Libraries'], ['move', 'Move to another computer'], ['app', 'App and updates']];
   // What is on the way in is worth seeing first.
   const at = sections.find(([key]) => key === show)?.[0] ?? (updates?.available ? 'app' : sections[0]![0]);
   return (
@@ -31,7 +31,7 @@ export function Settings({ show, updates, activeRuns }: { show: string; updates:
       <div className="panes side">
         <nav className="pane side-nav" aria-label="Settings">{sections.map(([key, title]) => <a key={key} href={`#/settings/${key}`} className={at === key ? 'on' : ''} aria-current={at === key ? 'page' : undefined}>{title}</a>)}</nav>
         <div className="pane">
-          {at === 'devices' ? <DeviceSettings /> : at === 'folders' ? <FolderSettings /> : at === 'tools' ? <ToolSettings /> : at === 'libraries' ? <LibrarySettings canRun={info ? info.browser !== null : true} /> : at === 'move' ? <MoveSettings activeRuns={activeRuns} />
+          {at === 'devices' ? <DeviceSettings /> : at === 'workspaces' ? <FolderSettings /> : at === 'tools' ? <ToolSettings /> : at === 'libraries' ? <LibrarySettings canRun={info ? info.browser !== null : true} /> : at === 'move' ? <MoveSettings activeRuns={activeRuns} />
             : <>{info ? <Running info={info} activeRuns={activeRuns} /> : null}<Updates status={updates} runActive={activeRuns > 0} /></>}
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { DEFAULT_SECONDS, MAX_SECONDS } from '../machines.js';
 import type { ToolCall, ToolSchema } from '@jxburros/ai-nugget';
 import { validateToolArgs, type ToolSpec } from '@jxburros/ai-nugget/agent';
 import type { RunLanguage, RunRequest } from '../code.js';
@@ -332,6 +333,34 @@ export function codeTools(languages: Languages): ToolSchema[] {
   }];
 }
 
+/** Offered when the workspace of the run has a machine and the user lets agents use it. */
+export function commandTool(machine: { name: string; about: string }): ToolSchema {
+  return {
+    name: 'run_command',
+    description: `Run a command in a shell on ${machine.name}, a separate computer for this. ${machine.about} It works in your own copy of the working folder there, which is brought up to date before each command. What a command changes in files of the working folder is saved as your change. New files stay on that computer, where your next command finds them, except those named in keep. No internet, no input, and nothing goes on running once the command has ended.`,
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'For example "go test ./..." or "cargo build && ./target/debug/app --help".' },
+        seconds: { type: 'integer', description: `When to stop it if it has not ended. ${DEFAULT_SECONDS} if left out, ${MAX_SECONDS} at most.` },
+        keep: { type: 'array', items: { type: 'string' }, description: `New files to put in the working folder, by their paths, a folder's path, or with * for any name. Possible kinds: ${KEEPABLE_WORDS}.` },
+      },
+      required: ['command'],
+    },
+  };
+}
+
+export function commandRequest(args: Record<string, unknown>): Checked<{ command: string; seconds: number; keep: string[] }> {
+  const command = String(args.command ?? '');
+  if (!command.trim()) return { ok: false, error: 'There is no command.' };
+  if (command.length > 20_000) return { ok: false, error: 'That command is too long. Put it in a script in the working folder.' };
+  const seconds = args.seconds === undefined ? DEFAULT_SECONDS : Number(args.seconds);
+  if (!Number.isFinite(seconds) || seconds < 1 || seconds > MAX_SECONDS) return { ok: false, error: `seconds goes from 1 to ${MAX_SECONDS}.` };
+  const keep = [...new Set((Array.isArray(args.keep) ? args.keep : []).map(String).filter((one) => one.trim()))];
+  if (keep.length > 20 || keep.some((one) => one.length > 300)) return { ok: false, error: 'keep takes at most 20 paths.' };
+  return { ok: true, request: { command, seconds, keep } };
+}
+
 /** Offered when the run lets agents read on the internet. */
 export function webTool(access: WebAccess): ToolSchema {
   return {
@@ -599,17 +628,17 @@ export const DECISION_TOOL: ToolSchema = {
 };
 
 /** The tools of one run. They are fixed when it starts, because providers cache them. */
-export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean; code?: Languages | null; privately?: boolean; leaders?: boolean; web?: WebAccess | null; alerts?: boolean; /** The run has standby agents. */ standby?: boolean; /** Agents can look up something about their teammates. */ profiles?: boolean; /** Work can be passed on. */ passing?: boolean; /** Agents can ask a decision model. */ decisions?: boolean }): ToolSchema[] {
+export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean; code?: Languages | null; privately?: boolean; leaders?: boolean; web?: WebAccess | null; alerts?: boolean; /** The run has standby agents. */ standby?: boolean; /** Agents can look up something about their teammates. */ profiles?: boolean; /** Work can be passed on. */ passing?: boolean; /** Agents can ask a decision model. */ decisions?: boolean; /** Agents can run commands on it. */ machine?: { name: string; about: string } | null }): ToolSchema[] {
   // With another place to write, posting is no longer the only way to tell anyone anything.
   const base = run.diary || run.globalBoard || run.space || run.privately
     ? TOOL_SCHEMAS.map((tool) => (tool.name === 'post_message' ? { ...tool, description: "Publish a message on your team's message board, for teammates or Jeffrey." } : tool))
     : TOOL_SCHEMAS;
-  return [...base, ...(run.alerts ? BOARD_TOOLS : []), ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.web ? [webTool(run.web)] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : []), ...(run.privately ? [PRIVATE_TOOL] : []), ...(run.leaders ? [leaderTool(run.standby === true)] : []),
+  return [...base, ...(run.alerts ? BOARD_TOOLS : []), ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.machine ? [commandTool(run.machine)] : []), ...(run.web ? [webTool(run.web)] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : []), ...(run.privately ? [PRIVATE_TOOL] : []), ...(run.leaders ? [leaderTool(run.standby === true)] : []),
     ...(run.standby ? [ACTIVATE_TOOL] : []), ...(run.profiles ? [PROFILE_TOOL] : []), ...(run.passing ? [PASS_TOOL] : []), ...(run.decisions ? [DECISION_TOOL] : [])];
 }
 
 /** Every name the app uses itself, so that no outside tool can take one. */
-export const BUILT_IN_NAMES: readonly string[] = toolsFor({ look: true, diary: true, globalBoard: true, space: true, code: { javascript: [], python: [] }, privately: true, leaders: true, web: { level: 'ask', sites: [] }, alerts: true, standby: true, profiles: true, passing: true, decisions: true }).map((tool) => tool.name);
+export const BUILT_IN_NAMES: readonly string[] = toolsFor({ look: true, diary: true, globalBoard: true, space: true, code: { javascript: [], python: [] }, privately: true, leaders: true, web: { level: 'ask', sites: [] }, alerts: true, standby: true, profiles: true, passing: true, decisions: true, machine: { name: '', about: '' } }).map((tool) => tool.name);
 
 /** An outside tool checks its arguments itself, against more than agents are shown. Here they only have to be an object. */
 export function outsideArguments(call: ToolCall): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {

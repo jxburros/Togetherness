@@ -32,7 +32,7 @@ const NEEDS: Record<Restriction, Power> = { change: 'files', read: 'reading', to
 /** Talking, voting, ending a turn, and what belongs to one agent alone. */
 const ALWAYS_ALLOWED = new Set(['finish_turn', 'post_message', 'respond_to_post', 'read_board', 'mark_post', 'send_private_message', 'post_to_global_board', 'read_global_board', 'diary', 'check_clock', 'team_leader', 'pass_work', 'teammate_profile']);
 /** What a reviewer needs to see what it is asked to approve. A tool rule waits while an agent reviews. */
-export const FOR_REVIEWING = new Set(['list_files', 'read_file', 'search_files', 'compare_versions', 'read_media', 'look_at_page', 'watch_page', 'inspect_dom', 'check_code', 'run_code']);
+export const FOR_REVIEWING = new Set(['list_files', 'read_file', 'search_files', 'compare_versions', 'read_media', 'look_at_page', 'watch_page', 'inspect_dom', 'check_code', 'run_code', 'run_command']);
 const MAX_RULES = 50;
 const MAX_TITLE_CHARS = 40;
 const TEAM = 'the team';

@@ -49,6 +49,11 @@ export class ToolCopy {
   /** `root` must be a real path to a folder that is empty. */
   constructor(private workspace: Workspace, readonly root: string) {}
 
+  /** What of the working folder is in the copy now. */
+  files(): string[] {
+    return [...this.known].filter(([, known]) => known.there !== null && known.there !== STALE).map(([rel]) => rel).sort();
+  }
+
   /** Make the copy hold what the agent may see now. Returns what it should know about that. */
   bringIn(listed: ListedFile[]): string[] {
     const present = new Set(listed.map((file) => file.path));

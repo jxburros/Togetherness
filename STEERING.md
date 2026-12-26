@@ -93,6 +93,20 @@ it says:
 - You cannot reach the internet. You can run code with run_code, and look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.
 ```
 
+**Agents can run commands on a machine**
+
+In place of:
+
+```
+- You cannot run code, open a browser or reach the internet.
+```
+
+it says:
+
+```
+- You cannot reach the internet. You can run commands on a separate computer with run_command.
+```
+
 **Agents can read on the internet**
 
 In place of:
@@ -583,6 +597,18 @@ Run a program and get what it prints. It runs by itself in a browser on a copy o
 - `keep` (list of string): Up to 10 files the program makes that should be put in the working folder if it succeeds, by their paths there. Possible kinds: text, PDF, PNG, JPEG, GIF, WebP, WAV, MP3, OGG, FLAC, M4A, MIDI, MP4, MOV and WebM. Earlier versions are kept only of text.
 - `args` (list of string): Arguments for the program, in process.argv or sys.argv.
 
+### `run_command`
+
+_With: Agents can run commands on a machine._
+
+```
+Run a command in a shell on (the machine), a separate computer for this. It runs Linux (x64). Installed: Node.js 22.13.0, Go 1.27.5. It works in your own copy of the working folder there, which is brought up to date before each command. What a command changes in files of the working folder is saved as your change. New files stay on that computer, where your next command finds them, except those named in keep. No internet, no input, and nothing goes on running once the command has ended.
+```
+
+- `command` (string, required): For example "go test ./..." or "cargo build && ./target/debug/app --help".
+- `seconds` (integer): When to stop it if it has not ended. 120 if left out, 900 at most.
+- `keep` (list of string): New files to put in the working folder, by their paths, a folder's path, or with * for any name. Possible kinds: text, PDF, PNG, JPEG, GIF, WebP, WAV, MP3, OGG, FLAC, M4A, MIDI, MP4, MOV and WebM.
+
 ### `read_web`
 
 _With: Agents can read on the internet._
@@ -882,7 +908,7 @@ Notes, reminders and warnings that are put in front of one agent.
 - It never got a turn, so it has nothing to report on.
 - The app closed before the answer came.
 
-### Refusals (328)
+### Refusals (329)
 
 The answer to a tool call that was not carried out. Only the agent that made the call sees it.
 
@@ -910,6 +936,7 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - The file changed since the revision you gave, so nothing was done. changes_since shows the difference from that revision to the current one. Decide how to proceed, using current_revision.
 - Canceled: the run or this provider was stopped.
 - Nothing was run. Files can be kept once the opening round is over; until then leave out keep.
+- Nothing was done. Commands can be run once the opening round is over; you will be told when it is.
 - Nothing was done. {kit.name} can be used once the opening round is over; you will be told when it is.
 - "{outside.slice(0, 200)}" is outside the working folder. Use a path relative to it.
 - Not read. The team has reached its limit of pages from the internet in this run ({this.limits.maxWebPages}).
@@ -1259,7 +1286,7 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - {row.name} has no address to send requests to.
 - {row.name} answered {response.status}{said ? `: ${String(typeof said === 'string' ? said : JSON.stringify(said)).slice(0, 500)}` : ''}.
 
-### Other sentences in the same code (340)
+### Other sentences in the same code (346)
 
 Parts of briefings, updates, results and reviews, questions put to agents after a run, and some texts that only Jeffrey sees.
 
@@ -1314,6 +1341,11 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - Nothing was marked: responding goes with "posts".
 - {narrow.by} activated {narrow.by === agent.activatedBy ? 'you' : `the agent that activated you`} and narrowed what {narrow.by === agent.activatedBy ? 'you' : 'it'} can do, so you cannot {what === 'tool' ? `use ${target}` : `${what} ${target || 'the files'}`}. {narrowWords(narrow).join('; ')}.
 - The program did not make it.
+- {file.insteadOf} was there before the run and is not text, so it was left as it was. Your version of it is {file.path}.
+- The command deleted {ran.gone.slice(0, 20).join(', ')} from your copy. That does not delete files in the working folder; use delete_file for that.
+- Stopped after {checked.request.seconds} seconds.
+- Ended with {ran.code ?? 'no code'}.
+- It had not ended after {checked.request.seconds} seconds.
 - {file.insteadOf} was there before the run and is not text, so it was left as it was. Your version of it is {file.path}; go on with that one.
 - Not shown: it is not a PNG, JPEG, GIF or WebP.
 - Not shown: it is too large. Ask for a smaller one.
@@ -1407,6 +1439,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - You are {agent.name}, an AI agent{run.teamSize > 1 ? ' on a team' : ''}. Jeffrey started the run and can read the board and post to it, but may not be watching.
 - - {has('read_global_board') || space || privately ? 'You share the message board and the working folder with your teammates.' : 'The message board and the working folder are the only things you share with your teammates.'} Nobody on the team sees your plain-text replies or your reasoning.
 - - You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.
+- - {has('read_web') ? 'You can read on the internet only with read_web; commands, programs and pages in the folder have no internet.' : 'You cannot reach the internet.'} You can run commands on a separate computer with run_command{has('run_code') ? ', run JavaScript and Python with run_code' : ''}{has('look_at_page') ? ', and look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page' : ''}.
 - - {has('read_web') ? 'You can read on the internet only with read_web; programs and pages in the folder have no internet.' : 'You cannot reach the internet.'} You can run code with run_code, and look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.
 - - {has('read_web') ? 'You cannot run code, and can read on the internet only with read_web; pages in the folder have no internet.' : 'You cannot run code or reach the internet.'} You can look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.
 - - You cannot run code or open a browser, and can read on the internet only with read_web.
@@ -1665,6 +1698,7 @@ What a new run starts with when nothing is chosen. A choice that is off gives ag
 - `diary`: off
 - `sharedSpace`: off
 - `runCode`: off
+- `commands`: on
 - `privateMessages`: off
 - `leaders`: off
 - `postsAs`: alerts

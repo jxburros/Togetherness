@@ -606,6 +606,31 @@ CREATE TABLE IF NOT EXISTS outside_tools (
   created_at INTEGER NOT NULL
 );
 
+-- Places runs work in: a folder on this computer that new folders are made in, and maybe a machine that commands
+-- are run on. The first has no path of its own; it is the home folder in the settings.
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  path TEXT,
+  machine_id TEXT,
+  created_at INTEGER NOT NULL
+);
+
+-- Computers set apart for running commands; see machines.ts. code is the pairing code, never shown again. info is what
+-- the machine last said about itself, problem why it could not be reached.
+CREATE TABLE IF NOT EXISTS machines (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  address TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  code TEXT NOT NULL,
+  info TEXT,
+  problem TEXT,
+  checked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
 -- What agents did with them.
 CREATE TABLE IF NOT EXISTS outside_calls (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -855,6 +880,9 @@ export class Db {
       ['writes', 'INTEGER NOT NULL DEFAULT 0'],
       // What its provider charges for faster answers. Null when it has no such service, or its price is not known.
       ['fast_input_rate', 'REAL'], ['fast_output_rate', 'REAL']]);
+    // The machine agents can run commands on, as { id, name }. Null for none.
+    add('runs', [['machine', 'TEXT']]);
+    if (!this.get("SELECT 1 FROM workspaces WHERE path IS NULL")) this.run("INSERT INTO workspaces (id, name, path, created_at) VALUES ('main', 'Main', NULL, 0)");
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {
       this.raw.exec("UPDATE models SET max_output_tokens = 50000 WHERE max_output_tokens = 16000 AND connection_id IN (SELECT id FROM connections WHERE kind = 'managed')");

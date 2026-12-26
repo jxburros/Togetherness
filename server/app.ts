@@ -19,7 +19,7 @@ import { archiveBoard, boardState, createBoard, deleteGlobalPost, hideGlobalPost
 import { Libraries } from './libraries.js';
 import { prunePictures, readPicture } from './pictures.js';
 import { instanceId } from './instance.js';
-import { ensureDataDir, resolveDataDir } from './paths.js';
+import { ensureDataDir, resolveDataDir, findAppFile } from './paths.js';
 import { OutsideTools } from './outside-tools.js';
 import { InputError, presets, Providers } from './providers.js';
 import { openPages } from './player.js';
@@ -36,6 +36,7 @@ import { forgetTool, keepEarlierDesigns, savedTools } from './space-tools.js';
 import { deleteTag, renameTag, tagMany } from './tags.js';
 import { RunManager } from './runner/manager.js';
 import { Updater, type UpdateOptions } from './updates.js';
+import { RUNNER_FILE } from './machines.js';
 import { Ledger } from './usage.js';
 import { findBrowser, PageViewer } from './viewer.js';
 
@@ -472,6 +473,17 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.post('/folders/home/open', wrap((req) => open(req, runs.folders.home() ?? '')));
   api.post('/folders/:id/open', wrap((req) => open(req, runs.folders.pathOf(param(req, 'id')))));
   api.post('/runs/:id/open', wrap((req) => open(req, runs.folderOf(param(req, 'id')))));
+  // ---- workspaces and machines ----
+  api.post('/workspaces', wrap((req) => ({ id: runs.folders.addSpace(req.body ?? {}) })));
+  api.patch('/workspaces/:id', wrap((req) => runs.folders.changeSpace(param(req, 'id'), req.body ?? {})));
+  api.delete('/workspaces/:id', wrap((req) => runs.folders.removeSpace(param(req, 'id'))));
+  api.get('/machines', wrap(() => runs.machines.list()));
+  api.get('/machines/runner', wrap((_req, res) => send(res, { file: 'togetherness-runner.mjs', type: 'text/javascript; charset=utf-8', data: fs.readFileSync(findAppFile(RUNNER_FILE)) })));
+  api.post('/machines', wrap((req) => runs.machines.add(req.body ?? {})));
+  api.patch('/machines/:id', wrap((req) => runs.machines.change(param(req, 'id'), req.body ?? {})));
+  api.post('/machines/:id/check', wrap((req) => runs.machines.check(param(req, 'id'))));
+  api.post('/machines/:id/wipe', wrap((req) => runs.machines.wipe(param(req, 'id'))));
+  api.delete('/machines/:id', wrap((req) => runs.machines.remove(param(req, 'id'))));
   api.put('/folders/home', wrap((req) => runs.folders.setHome(req.body?.path)));
   api.post('/folders', wrap((req) => ({ id: runs.folders.add(req.body ?? {}) })));
   api.patch('/folders/:id', wrap((req) => runs.folders.change(param(req, 'id'), req.body ?? {})));
