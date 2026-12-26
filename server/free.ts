@@ -255,7 +255,9 @@ function when(at: number): string {
 }
 
 /** Whatever a provider gives away, as a start for the user's own. Amounts change, so each says where to look. */
-export interface FreePreset { key: string; provider: string; title: string; /** Which models it is for, where their names show it. Otherwise the user ticks them. */ match: 'all' | 'free' | 'none'; name: string; shared: boolean; requests: number | null; tokens: number | null; value: number | null; perMinute: number | null; period: Period; zone: string; note: string; link: string }
+export interface FreePreset { key: string; provider: string; title: string; /** Which models it is for, where their names show it. Otherwise the user ticks them. */ match: 'all' | 'free' | 'none'; name: string; shared: boolean; requests: number | null; tokens: number | null; value: number | null; perMinute: number | null; period: Period; zone: string; note: string; link: string;
+  /** The provider sells none of its models by use, so without this they have no price and cannot run. Models that are added get it by themselves. */
+  always?: true }
 
 export const FREE_AS_OF = '2026-12-24';
 const base = { shared: true, requests: null, tokens: null, value: null, perMinute: null, period: 'day', zone: 'UTC' } as const;
@@ -270,5 +272,5 @@ export const FREE_PRESETS: FreePreset[] = [
   { ...base, key: 'groq', provider: 'groq', match: 'all', title: 'Groq, for each model', name: 'Free plan', shared: false, requests: 100, tokens: 200_000, perMinute: 10, note: 'The amounts differ by model. Groq also limits tokens per minute, which the app waits out.', link: 'https://console.groq.com/docs/rate-limits' },
   { ...base, key: 'google', provider: 'google', match: 'none', title: 'Google Gemini free tier', name: 'Free tier', shared: false, zone: 'America/Los_Angeles', note: 'Google shows your own limits only in your account; enter them here, or leave them empty to go on until Google says no. What you send on the free tier may be used to improve its products and read by people.', link: 'https://aistudio.google.com/rate-limit' },
   { ...base, key: 'cohere', provider: 'cohere', match: 'all', title: 'Cohere trial key', name: 'Trial calls', requests: 1000, perMinute: 20, period: 'month', note: 'For a trial key, not a production one.', link: 'https://docs.cohere.com/docs/rate-limits' },
-  { ...base, key: 'nvidia', provider: 'nvidia', match: 'all', title: 'NVIDIA development endpoints', name: 'Free endpoints', note: 'The limits vary and are not published, so this goes on until NVIDIA says no.', link: 'https://build.nvidia.com/' },
+  { ...base, key: 'nvidia', provider: 'nvidia', match: 'all', title: 'NVIDIA development endpoints', name: 'Free endpoints', perMinute: 40, always: true, note: 'NVIDIA has no price per token for the models it hosts: they are free, for trying things out, up to a number of calls a minute. For most models that is said to be 40; your account there shows your own. Serving customers needs a license from NVIDIA.', link: 'https://build.nvidia.com/' },
 ];

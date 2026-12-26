@@ -5,7 +5,7 @@ import { RESPONSES_SOUND, sendingSound, soundAsFiles } from './responses-sound.j
 import { modelFacts, reportedFacts, toldFacts, type ModelFacts, type ToldFacts } from './facts.js';
 import { newId, type Db } from './db.js';
 import type { EventHub } from './events.js';
-import { FREE_PRESETS, validZone, type Allowance, type FreeState } from './free.js';
+import { FREE_PRESETS, validZone, type Allowance, type FreePreset, type FreeState } from './free.js';
 import { bundledCatalog, findRate, seedRate } from './rates.js';
 import type { Ledger } from './usage.js';
 import { DECISION_FORMS, FORM_OF_PROVIDER, alsoWrites, looksLikeDecision } from './decisions.js';
@@ -336,6 +336,8 @@ export class Providers {
         // One count for all of them, or one for each.
         counts: (allowance.shared ? [''] : allowance.models).map((model) => ({ model, ...allowanceView(this.ledger.free.state(allowance, model || (allowance.models[0] ?? ''))) })),
       })),
+      /** For a provider that has no prices because its models are free: why, and which models still need to be told so. */
+      freeOffer: this.freeOffer(row),
       models: this.models(row.id).map((model) => ({
         model: model.model,
         enabled: !!model.enabled,
@@ -388,6 +390,33 @@ export class Providers {
     }
     if (row.kind === 'local') return { kind: 'local' };
     return model.input_rate === 0 && model.output_rate === 0 && !model.unit_rate ? { kind: 'always' } : null;
+  }
+
+  /** What a provider gives that has no prices. Not for the same programs run elsewhere, which can cost anything. */
+  private alwaysFree(row: ConnectionRow): FreePreset | null {
+    if (row.kind === 'local' || (row.base_url && row.base_url !== HOSTED[row.provider])) return null;
+    return FREE_PRESETS.find((preset) => preset.always && preset.provider === row.provider) ?? null;
+  }
+
+  private freeOffer(row: ConnectionRow): { note: string; link: string; models: string[] } | null {
+    const preset = this.alwaysFree(row);
+    return preset && { note: preset.note, link: preset.link, models: this.models(row.id).filter((model) => model.enabled && this.ledger.ratesFor(row.id, model.model) === null).map((model) => model.model) };
+  }
+
+  /** Put the models that have no price on the provider's free usage. */
+  takeFreeOffer(id: string): void {
+    const row = this.row(id);
+    if (!row) throw new InputError('Unknown connection.');
+    const models = this.freeOffer(row)?.models ?? [];
+    if (!models.length) throw new InputError('There is no model here that this would help.');
+    this.putOnFree(row, this.alwaysFree(row)!, models);
+  }
+
+  private putOnFree(row: ConnectionRow, preset: FreePreset, models: string[]): void {
+    const now = this.ledger.free.on(row.id);
+    // With one amount for the whole account, a second would allow twice the calls a minute.
+    if (now.length === 1) this.changeAllowance(now[0]!.id, { models: [...now[0]!.models, ...models] });
+    else this.saveAllowance(row.id, { ...preset, models });
   }
 
   /** Add an allowance to a connection, or change one. A model can be on one at most. */
@@ -649,6 +678,7 @@ export class Providers {
     const row = this.row(id);
     if (!row) throw new InputError('Unknown connection.');
     const added = new Set(this.models(id).map((model) => model.model));
+    const always = this.alwaysFree(row);
     const catalog = catalogOrNull();
     return [...new Set([...models, ...added])].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((model) => {
       const told = this.reported.get(id)?.get(model);
@@ -656,7 +686,8 @@ export class Providers {
       const entry = catalog && findRate(catalog, row.provider, model);
       const price = told?.price ? { ...told.price, from: 'provider' as const, note: null }
         : entry ? { input: entry.input, output: entry.output, cachedInput: entry.cachedInput ?? null, ...(entry.unit !== undefined ? { unit: entry.unit, per: MAKERS[kindsOf(row.provider, model, capabilities)[0] as 'image']?.unit } : {}), from: 'catalog' as const, note: entry.note ?? null }
-          : row.kind === 'local' ? { input: 0, output: 0, cachedInput: null, from: 'local' as const, note: null } : null;
+          : row.kind === 'local' ? { input: 0, output: 0, cachedInput: null, from: 'local' as const, note: null }
+            : always ? { input: 0, output: 0, cachedInput: null, from: 'catalog' as const, note: always.note } : null;
       return {
         model, added: added.has(model), kinds: kindsOf(row.provider, model, capabilities), capabilities, facts: { ...modelFacts(row.provider, model, null), ...told?.facts }, price,
         fast: !!entry?.fast && fastOption(row.provider, this.responsesApi(row)) !== null, efforts: effortsFor(row.provider, model, capabilities), blocked: reachesInternet(row.provider, model, row.base_url),
@@ -725,6 +756,8 @@ export class Providers {
     const blocked = reachesInternet(row.provider, name, row.base_url);
     if (blocked) throw new InputError(`${blocked} Agents may not reach the internet by themselves, so it cannot be added.`);
     const existing = this.db.get<ModelRow>('SELECT * FROM models WHERE connection_id = ? AND model = ?', id, name);
+    // Not when the user took a model off it: then the next one is theirs to decide about as well.
+    const always = !existing && this.models(id).every((model) => this.ledger.free.of(id, model.model)) ? this.alwaysFree(row) : null;
     if (!existing) {
       const seeded = seedRate(row.provider, name);
       const reported = this.reported.get(id)?.get(name);
@@ -787,6 +820,7 @@ export class Providers {
       if (value !== null && (!Number.isInteger(value) || value < 256)) throw new InputError('Max output tokens must be a whole number of at least 256, or empty.');
       this.db.run('UPDATE models SET max_output_tokens = ? WHERE connection_id = ? AND model = ?', value, id, name);
     }
+    if (always && this.ledger.ratesFor(id, name) === null) this.putOnFree(row, always, [name]);
     this.ledger.notify(id);
     this.hub.emit('providers');
   }

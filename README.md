@@ -1009,6 +1009,7 @@ The app does not fetch account-level usage from providers; it only records what 
 Some providers give away a number of calls or tokens every day or month. Tell the app, under **Free usage** on a connection, and it uses that first.
 
 - **Start from** a known offer (OpenAI, OpenRouter, Cloudflare, Groq, Google, Cohere, NVIDIA) or enter your own: calls, tokens or a worth in money, a day, a month or once, the time zone its day goes by, and calls a minute. The amounts offered are from December 24, 2026 and change often, so compare them with the provider's page.
+- **NVIDIA has no prices**, because the models it hosts are free to try, up to a number of calls a minute. Models you add there are free from the start, at 40 calls a minute together, which is what most accounts are said to have; your account there shows yours. For models you added before 0.23.1, press **Use as free** on the connection. A server of your own that runs NVIDIA's software is not counted as free.
 - **Units of a provider's own**, such as Cloudflare's neurons, are kept as what they are worth at list price: 10,000 neurons are $0.11.
 - **When it is used up**, agents on those models **stop**, or **go on and pay**. An agent that stopped goes on by itself when the free usage starts again, if the run is still open.
 - **Keep back** a part of it, for a margin. The app does not begin a call that is not likely to fit, but a reply can turn out longer than usual. A call that runs past the end counts as paid for in full, as OpenAI bills it.
