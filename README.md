@@ -1097,9 +1097,15 @@ npm run smoke
 
 `packaging/launcher.mjs` is not replaced by updates, so what it shares with the app must stay compatible.
 
-## What has not been verified
+## Tested in real use
 
-- One real run has been made, with agents on OpenAI, Google, Anthropic, Moonshot and Meta. The changes made because of it (append-only conversations, messages during a turn, replacing a handoff under review, quick responses, file-change news and reopened approvals) have so far only been exercised with scripted stand-ins. The Anthropic stand-in checks reasoning signatures the way Anthropic documents them.
+As of December 2026, the maintainer has run many tests of the app up to version 0.22.0 with real accounts at many providers, and has met no errors or mishaps. Those runs are not kept in this repository, and which features each one used is not recorded here. So the list below is narrower than it sounds: it says what the repository's own tests do not show, and some of it has worked in practice.
+
+What 0.23.0 added came after those tests: effort, Fast and other options, agents that do one thing, machines, and searching by meaning.
+
+## What the repository's tests do not show
+
+- An early real run, with agents on OpenAI, Google, Anthropic, Moonshot and Meta, led to append-only conversations, messages during a turn, replacing a handoff under review, quick responses, file-change news and reopened approvals. The automated tests exercise these with scripted stand-ins only. The Anthropic stand-in checks reasoning signatures the way Anthropic documents them.
 - **Alerts with real models.** Whether models open what they should, and use `read_board`, `mark_post` and replies to several posts well, has only been tried with scripted agents.
 - OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) ran about three and a half times too high in the real run; it now allows for cached input, which has not been compared with real usage yet.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
