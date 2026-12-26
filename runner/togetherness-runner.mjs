@@ -365,7 +365,8 @@ export class Runner {
           child.on('close', () => { clearTimeout(done); resolve({ code: exit, signal: by }); });
         });
       });
-      return { code, signal, timedOut, dropped, ms: Date.now() - began, ...this.changes(space) };
+      // One that was stopped has no result of its own. Windows gives it that of whatever stopped it.
+      return { code: timedOut ? null : code, signal, timedOut, dropped, ms: Date.now() - began, ...this.changes(space) };
     } finally {
       clearTimeout(timer);
       stopped.removeEventListener('abort', stop);
