@@ -17,6 +17,8 @@ export interface RunForm {
   diary: boolean;
   sharedSpace: boolean;
   runCode: boolean;
+  /** Agents may run commands on the machine of the workspace, if it has one. */
+  commands: boolean;
   privateMessages: boolean;
   leaders: boolean;
   postsAs: 'alerts' | 'full';
@@ -98,7 +100,7 @@ const sites = (): string => read(SITES_KEY) ?? STARTER_SITES.join('\n');
 
 function emptyForm(): RunForm {
   return {
-    directive: '', agentIds: [], place: 'new', folder: '', ordering: 'random', capabilityView: 'hidden', reportCards: false, diary: false, sharedSpace: false, runCode: true,
+    directive: '', agentIds: [], place: 'new', folder: '', ordering: 'random', capabilityView: 'hidden', reportCards: false, diary: false, sharedSpace: false, runCode: true, commands: true,
     privateMessages: false, leaders: false, postsAs: 'alerts', spending: 'as_set', fallback: '', webLevel: 'off', webSites: sites(), tools: {}, board: '', limits: {},
     standbyIds: [], profiles: NO_PROFILES, reserved: NOTHING_RESERVED, takeover: NO_TAKEOVER, decisions: NO_DECISIONS,
   };

@@ -62,7 +62,9 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     // Diaries, global boards, the shared workspace, private messages and leaders are never mentioned here: agents find them among their tools. The line only has to stay true.
     `- ${has('read_global_board') || space || privately ? 'You share the message board and the working folder with your teammates.' : 'The message board and the working folder are the only things you share with your teammates.'} Nobody on the team sees your plain-text replies or your reasoning.`,
     "- You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.",
-    has('run_code')
+    has('run_command')
+      ? `- ${has('read_web') ? 'You can read on the internet only with read_web; commands, programs and pages in the folder have no internet.' : 'You cannot reach the internet.'} You can run commands on a separate computer with run_command${has('run_code') ? ', run JavaScript and Python with run_code' : ''}${has('look_at_page') ? ', and look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page' : ''}.`
+      : has('run_code')
       ? `- ${has('read_web') ? 'You can read on the internet only with read_web; programs and pages in the folder have no internet.' : 'You cannot reach the internet.'} You can run code with run_code, and look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.`
       : has('look_at_page')
         ? `- ${has('read_web') ? 'You cannot run code, and can read on the internet only with read_web; pages in the folder have no internet.' : 'You cannot run code or reach the internet.'} You can look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.`

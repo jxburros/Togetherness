@@ -1,21 +1,26 @@
 import { parseJson, type Db } from './db.js';
 import { InputError } from './providers.js';
 import type { ReportCards } from './runner/cards.js';
-import { cappedCost, type RequestRow } from './usage.js';
+import { COST_SQL, cappedCost, type RequestRow, type Spent } from './usage.js';
 
 /** What the app has kept about one agent across every run it was on. Only the user sees it. */
 
-export interface AgentTotals { runs: number; lastRunAt: number | null; diaryEntries: number }
+export interface AgentTotals { runs: number; lastRunAt: number | null; diaryEntries: number; /** Everything it ever cost, by currency, runs that were deleted included. */ spent: Spent[] }
 
 /** How much each agent has done, for the lists of agents. */
 export function agentTotals(db: Db): Map<string, AgentTotals> {
   const totals = new Map<string, AgentTotals>();
   for (const row of db.all<{ agent_id: string; runs: number; last: number }>('SELECT ra.agent_id, COUNT(*) AS runs, MAX(r.started_at) AS last FROM run_agents ra JOIN runs r ON r.id = ra.run_id WHERE ra.standby = 0 OR ra.activated_at IS NOT NULL GROUP BY ra.agent_id')) {
-    totals.set(row.agent_id, { runs: row.runs, lastRunAt: row.last, diaryEntries: 0 });
+    totals.set(row.agent_id, { runs: row.runs, lastRunAt: row.last, diaryEntries: 0, spent: [] });
   }
   for (const row of db.all<{ agent_id: string; entries: number }>('SELECT agent_id, COUNT(*) AS entries FROM diary_entries GROUP BY agent_id')) {
     const known = totals.get(row.agent_id);
     if (known) known.diaryEntries = row.entries;
+  }
+  for (const row of db.all<{ agent_id: string; currency: string; cost: number }>(`SELECT agent_id, currency, SUM(${COST_SQL}) AS cost FROM requests WHERE agent_id IS NOT NULL GROUP BY agent_id, currency`)) {
+    const known = totals.get(row.agent_id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0, spent: [] };
+    known.spent.push({ currency: row.currency, cost: row.cost });
+    totals.set(row.agent_id, known);
   }
   return totals;
 }
@@ -26,7 +31,7 @@ export function deletedAgents(db: Db) {
   const noted = new Set(db.all<{ agent_id: string }>('SELECT agent_id FROM agent_notes UNION SELECT agent_id FROM agent_badges').map((row) => row.agent_id));
   return db.all<{ id: string; name: string; model: string; look: number; picture: string | null; deleted_at: number }>('SELECT id, name, model, look, picture, deleted_at FROM agents WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC')
     .filter((row) => totals.has(row.id) || noted.has(row.id))
-    .map((row) => ({ id: row.id, name: row.name, model: row.model, look: row.look, picture: row.picture, deletedAt: row.deleted_at, ...(totals.get(row.id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0 }) }));
+    .map((row) => ({ id: row.id, name: row.name, model: row.model, look: row.look, picture: row.picture, deletedAt: row.deleted_at, ...(totals.get(row.id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0, spent: [] }) }));
 }
 
 interface StintRow {

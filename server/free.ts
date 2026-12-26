@@ -211,7 +211,7 @@ export class FreeUsage {
   /** Whether the next call to a model may be made, and on what. `intoReserve` lets it use what is kept back, for an agent's last turn. */
   next(connectionId: string, model: string, spending: Spending, input = 0, intoReserve = false): Verdict {
     const conn = this.db.get<{ kind: string; name: string }>('SELECT kind, name FROM connections WHERE id = ?', connectionId);
-    const rate = this.db.get<{ input: number | null; output: number | null }>('SELECT input_rate AS input, output_rate AS output FROM models WHERE connection_id = ? AND model = ?', connectionId, model);
+    const rate = this.db.get<{ input: number | null; output: number | null; unit: number | null }>('SELECT input_rate AS input, output_rate AS output, unit_rate AS unit FROM models WHERE connection_id = ? AND model = ?', connectionId, model);
     const priced = !!rate && rate.input !== null && rate.output !== null;
     const allowance = this.of(connectionId, model);
     if (allowance) {
@@ -221,7 +221,7 @@ export class FreeUsage {
       if (mayPay && priced) return { pay: true };
       return { blocked: `The free usage "${allowance.name}" on ${conn?.name ?? 'its connection'} is used up${state.resetsAt ? ` and starts again ${when(state.resetsAt)}` : ''}.${mayPay ? ` ${model} has no price, so it cannot go on as paid.` : ''}`, resetsAt: state.resetsAt };
     }
-    if (conn?.kind === 'local' || (priced && rate.input === 0 && rate.output === 0)) return { pay: false, allowance: null };
+    if (conn?.kind === 'local' || (priced && rate.input === 0 && rate.output === 0 && !rate.unit)) return { pay: false, allowance: null };
     if (spending === 'free_only') return { blocked: `${model} on ${conn?.name ?? 'its connection'} has no free usage, and this run may only use what is free.`, resetsAt: null };
     return { pay: true };
   }

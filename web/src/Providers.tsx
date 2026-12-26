@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { Capabilities } from './Capabilities';
 import { Retiring, factsLine, type Facts } from './ModelFacts';
+import { AddModels, MODEL_KINDS } from './AddModels';
+import { modelLink } from './Models';
 import { api, dateTime, money, tokens, useAction, useLive } from './api';
 import { Allowances, FreeChip, type AllowanceView, type FreeView } from './Free';
 import { useHost } from './session';
+import { Hint } from './ui';
 
 interface Meta {
   presets: Array<{ provider: string; label: string; local: boolean; defaultBaseUrl: string | null; needsBaseUrl: boolean; needsKey: boolean }>;
@@ -41,8 +44,18 @@ interface ModelView {
   speed: number | null;
   runnable: boolean;
   free: FreeView | null;
-  /** It answers from fixed options and writes nothing. */
+  /** It answers from fixed options, and `writes` too if it is an ordinary model as well. */
   decision: boolean;
+  writes: boolean;
+  kinds: string[];
+  efforts: string[];
+  sampling: boolean;
+  /** What faster answers cost, if that is known, and whether the provider has them at all. */
+  fastRates: { input: number; output: number } | null;
+  fastPossible: boolean;
+  /** A price for one picture, minute or page, and which of those, for a model that can have one. */
+  unitRate: number | null;
+  unit: string | null;
 }
 
 export interface ConnectionView {
@@ -71,36 +84,38 @@ export interface ConnectionView {
   allowances: AllowanceView[];
 }
 
-export function Providers() {
+/** The connections on the left, and the one that is chosen beside them. */
+export function Providers({ shown, go }: { shown: string | null; go: (route: string) => void }) {
   const host = useHost();
   const meta = useLive<Meta>('/meta', ['providers']);
   const connections = useLive<ConnectionView[]>('/connections', ['providers', 'usage']);
-  const [adding, setAdding] = useState(false);
-  // One connection is open at a time, so the page stays as long as the list.
-  const [open, setOpen] = useState<string | null>(null);
+  const adding = shown === 'new';
+  const list = connections.data ?? [];
+  const open = adding ? null : list.find((connection) => connection.id === shown) ?? list[0] ?? null;
+  const preset = (connection: ConnectionView) => meta.data?.presets.find((candidate) => candidate.provider === connection.provider);
 
   return (
-    <section>
-      <div className="row between">
+    <section className="fit">
+      <div className="row between page-top">
         <h1>Providers</h1>
-        <button className="btn primary" onClick={() => { setAdding(true); setOpen(null); }}>Add connection</button>
+        <button className="btn primary" onClick={() => go('/providers/new')}>Add connection</button>
       </div>
-      <p className="muted">Each connection is one account or endpoint, with its own models, prices and spending caps.</p>
-      {adding && meta.data ? <ConnectionForm meta={meta.data} onDone={(id) => { setAdding(false); if (id) setOpen(id); }} /> : null}
       {connections.error ? <p className="error">{connections.error}</p> : null}
-      {connections.data?.length === 0 && !adding ? <div className="empty">No connections yet. Add a provider such as OpenAI or Anthropic, or one that runs on your own computer.</div> : null}
-      {connections.data?.length ? (
-        <div className="conns">
-          {connections.data.map((connection) => (
-            <Connection key={connection.id} connection={connection} meta={meta.data} open={open === connection.id} onToggle={() => setOpen(open === connection.id ? null : connection.id)} />
-          ))}
+      {connections.data && !list.length && !adding ? <div className="empty">No connections yet. Add a provider such as OpenAI or Anthropic, or one that runs on your own computer.</div> : null}
+      <div className="panes side wide-side">
+        <div className="pane">
+          <div className="conns">{list.map((connection) => <ConnectionRow key={connection.id} connection={connection} preset={preset(connection)} open={open?.id === connection.id} />)}</div>
+          <details className="page-foot">
+            <summary className="small">Price catalog and where keys are kept</summary>
+            <p className="small muted">API keys are stored on {host} in <code>{meta.data?.dataDir ?? '…'}</code> and are never sent to the browser.</p>
+            {meta.data ? <CatalogSettings url={meta.data.catalogUrl} /> : null}
+          </details>
         </div>
-      ) : null}
-      <details className="page-foot">
-        <summary>Price catalog and where keys are kept</summary>
-        <p className="small muted">API keys are stored on {host} in <code>{meta.data?.dataDir ?? '…'}</code> and are never sent to the browser.</p>
-        {meta.data ? <CatalogSettings url={meta.data.catalogUrl} /> : null}
-      </details>
+        <div className="pane">
+          {adding && meta.data ? <ConnectionForm meta={meta.data} onDone={(id) => go(id ? `/providers/${id}` : '/providers')} /> : null}
+          {open ? <ConnectionBody key={open.id} connection={open} meta={meta.data} label={preset(open)?.label ?? open.provider} noKey={!!preset(open)?.needsKey && !open.hasKey} /> : null}
+        </div>
+      </div>
     </section>
   );
 }
@@ -237,29 +252,19 @@ function problemWith(connection: ConnectionView, needsKey: boolean): string | nu
   return unpriced ? `${unpriced} model${unpriced === 1 ? ' needs' : 's need'} a price` : null;
 }
 
-function Connection({ connection, meta, open, onToggle }: { connection: ConnectionView; meta: Meta | null; open: boolean; onToggle: () => void }) {
-  const preset = meta?.presets.find((candidate) => candidate.provider === connection.provider);
+function ConnectionRow({ connection, preset, open }: { connection: ConnectionView; preset: Meta['presets'][number] | undefined; open: boolean }) {
   const problem = problemWith(connection, preset?.needsKey ?? false);
   const enabled = connection.models.filter((model) => model.enabled).length;
   const label = preset?.label ?? connection.provider;
   const { tally, capStop, stop, noMore } = connection.cap;
   const shortMoney = (value: number) => `${connection.currency === 'USD' ? '$' : `${connection.currency} `}${value.toFixed(2)}`;
   return (
-    <div className={`conn ${open ? 'open' : ''}`}>
-      <button className="conn-row" aria-expanded={open} onClick={onToggle}>
-        <span className="conn-name">
-          <strong>{connection.name}</strong>
-          <span className="small muted">{connection.allowances.length ? <><span className="chip free">{connection.allowances.some((allowance) => allowance.counts.some((one) => !one.out)) ? 'Free usage left' : 'Free used up'}</span> </> : null}{label === connection.name ? '' : `${label} · `}{enabled} model{enabled === 1 ? '' : 's'}{enabled < connection.models.length ? `, ${connection.models.length - enabled} off` : ''}</span>
-        </span>
-        <span className={`small ${problem ? 'error' : 'muted'}`}>{problem ?? 'Ready'}</span>
-        <span className="conn-spend small">
-          <span>{shortMoney(tally)} of {shortMoney(capStop)} cap</span>
-          <span className="meter"><span className={stop ? 'stop' : noMore ? 'nomore' : ''} style={{ width: `${Math.min(100, (tally / (capStop || 1)) * 100)}%` }} /></span>
-        </span>
-        <span className="chevron" aria-hidden="true" />
-      </button>
-      {open ? <ConnectionBody connection={connection} meta={meta} label={label} noKey={!!preset?.needsKey && !connection.hasKey} /> : null}
-    </div>
+    <a className={`conn-row ${open ? 'on' : ''}`} href={`#/providers/${connection.id}`} aria-current={open ? 'true' : undefined}>
+      <span className="row between"><strong>{connection.name}</strong><span className={`small nowrap ${problem ? 'error' : 'muted'}`}>{problem ?? 'Ready'}</span></span>
+      <span className="row between small muted"><span>{label === connection.name ? '' : `${label} · `}{enabled} model{enabled === 1 ? '' : 's'}</span><span className="nowrap">{shortMoney(tally)} of {shortMoney(capStop)}</span></span>
+      <span className="meter"><span className={stop ? 'stop' : noMore ? 'nomore' : ''} style={{ width: `${Math.min(100, (tally / (capStop || 1)) * 100)}%` }} /></span>
+      {connection.allowances.length ? <span><span className="chip free">{connection.allowances.some((allowance) => allowance.counts.some((one) => !one.out)) ? 'Free usage left' : 'Free used up'}</span></span> : null}
+    </a>
   );
 }
 
@@ -273,10 +278,13 @@ function ConnectionBody({ connection, meta, label, noKey }: { connection: Connec
   return (
     <div className="conn-body">
       <div className="row between wrap">
+        <h2>{connection.name}</h2>
+        <button className="btn" disabled={action.busy} onClick={() => action.run(() => api('POST', `/connections/${connection.id}/test`))}>Test connection</button>
+      </div>
+      <div>
         <div className="subtabs" role="group" aria-label={`${connection.name} sections`}>
           {tabs.map(([id, title]) => <button key={id} className={tab === id ? 'on' : ''} aria-pressed={tab === id} onClick={() => setTab(id)}>{title}</button>)}
         </div>
-        <button className="btn chipbtn" disabled={action.busy} onClick={() => action.run(() => api('POST', `/connections/${connection.id}/test`))}>Test connection</button>
       </div>
       {connection.movedHere ? <p className="notice small">This connection came with a move from another computer, where it reached a program on that computer. The connection came along; what the program served did not. Test it to see whether it answers here, and check under Models that each model is installed here too{connection.models.some((model) => model.decision) ? `, also the decision model${connection.models.filter((model) => model.decision).length === 1 ? '' : 's'} ${connection.models.filter((model) => model.decision).map((model) => model.model).join(', ')}` : ''}.</p> : null}
       {connection.lastTest ? (
@@ -381,7 +389,7 @@ export function UsageViews({ usage, currency }: { usage: CycleUsage; currency: s
 }
 
 function Models({ connection }: { connection: ConnectionView }) {
-  const [adding, setAdding] = useState(connection.models.length === 0);
+  const [adding, setAdding] = useState(false);
   const [updates, setUpdates] = useState<any | null>(null);
   const action = useAction();
   const models = [...connection.models].sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.model.localeCompare(b.model, undefined, { numeric: true }));
@@ -396,65 +404,26 @@ function Models({ connection }: { connection: ConnectionView }) {
       ) : <p className="muted small">No models added yet.</p>}
       {models.length ? <p className="small muted">Prices are in {connection.currency} per million tokens.</p> : null}
       <div className="row wrap">
-        <button className="btn" aria-expanded={adding} onClick={() => setAdding(!adding)}>{adding ? 'Done adding' : 'Add models'}</button>
+        <button className={models.length ? 'btn' : 'btn primary'} onClick={() => setAdding(true)}>Add models</button>
         {models.length ? <button className="btn link" disabled={action.busy} onClick={() => action.run(async () => setUpdates(await api('GET', `/connections/${connection.id}/price-updates`)))}>Check for price updates</button> : null}
       </div>
       {action.error ? <p className="error">{action.error}</p> : null}
       {updates ? <PriceUpdates connection={connection} updates={updates} onClose={() => setUpdates(null)} /> : null}
-      {adding ? <AddModels connection={connection} /> : null}
+      {adding ? <AddModels connection={connection} onClose={() => setAdding(false)} /> : null}
     </>
-  );
-}
-
-const SHOWN = 40;
-
-/** One box that searches the provider's list and also takes an id the list does not have. */
-function AddModels({ connection }: { connection: ConnectionView }) {
-  const [available, setAvailable] = useState<string[] | null>(null);
-  const [facts, setFacts] = useState<Record<string, Facts>>({});
-  const [query, setQuery] = useState('');
-  const action = useAction();
-  const listing = useAction();
-  const added = new Set(connection.models.map((model) => model.model));
-  const load = () => listing.run(async () => {
-    const listed = await api<{ models: string[]; facts: Record<string, Facts> }>('GET', `/connections/${connection.id}/available-models`);
-    setAvailable(listed.models);
-    setFacts(listed.facts);
-  });
-  useEffect(() => { void load(); }, [connection.id, connection.hasKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const wanted = query.trim();
-  const words = wanted.toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = (available ?? []).filter((model) => !added.has(model) && words.every((word) => model.toLowerCase().includes(word)));
-  const add = (model: string) => action.run(() => api('PUT', `/connections/${connection.id}/models`, { model }));
-  const exact = added.has(wanted) || (available ?? []).includes(wanted);
-
-  return (
-    <div className="panel">
-      <label>Find a model
-        <input value={query} placeholder="Type part of a name, or a full model id" onChange={(event) => setQuery(event.target.value)} />
-      </label>
-      {listing.busy ? <p className="small muted">Loading the provider's models…</p> : null}
-      {listing.error ? <p className="small error">{listing.error} You can still type a model id. <button className="btn link small" onClick={load}>Try again</button></p> : null}
-      <ul className="found">
-        {matches.slice(0, SHOWN).map((model) => (
-          <li key={model}><span><code>{model}</code> <Retiring facts={facts[model] ?? {}} />{factsLine(facts[model] ?? {}) ? <span className="small muted fact-line">{factsLine(facts[model]!)}</span> : null}</span><button className="btn chipbtn" aria-label={`Add ${model}`} disabled={action.busy} onClick={() => add(model)}>Add</button></li>
-        ))}
-        {wanted && !exact && !/\s/.test(wanted) ? <li><span>Use <code>{wanted}</code> as typed</span><button className="btn chipbtn" aria-label={`Add ${wanted}`} disabled={action.busy} onClick={() => add(wanted)}>Add</button></li> : null}
-      </ul>
-      {matches.length > SHOWN ? <p className="small muted">{matches.length - SHOWN} more. Type to narrow the list.</p> : null}
-      {available && !matches.length && !listing.busy && !wanted ? <p className="small muted">Every model this provider lists has been added.</p> : null}
-      {action.error ? <p className="error small">{action.error}</p> : null}
-    </div>
   );
 }
 
 const RATE_FIELDS: Array<[string, string]> = [
   ['inputRate', 'Input'], ['outputRate', 'Output'], ['cachedInputRate', 'Cached input'], ['cacheWriteRate', 'Cache write'], ['maxOutputTokens', 'Max output tokens'],
 ];
+const FAST_FIELDS: Array<[string, string]> = [['fastInputRate', 'Fast input'], ['fastOutputRate', 'Fast output']];
 
 function ModelRow({ connection, model }: { connection: ConnectionView; model: ModelView }) {
   const [editing, setEditing] = useState(false);
-  const initial = (): Record<string, string> => Object.fromEntries(RATE_FIELDS.map(([key]) => [key, String((model as unknown as Record<string, number | null>)[key] ?? '')]));
+  const fields: Array<[string, string]> = [...(model.unit ? [['unitRate', `For a ${model.unit}`] as [string, string]] : []), ...RATE_FIELDS, ...(model.fastPossible ? FAST_FIELDS : [])];
+  const now: Record<string, unknown> = { ...model, fastInputRate: model.fastRates?.input, fastOutputRate: model.fastRates?.output };
+  const initial = (): Record<string, string> => Object.fromEntries(fields.map(([key]) => [key, String(now[key] ?? '')]));
   const [draft, setDraft] = useState(initial);
   const action = useAction();
   const before = initial();
@@ -469,19 +438,22 @@ function ModelRow({ connection, model }: { connection: ConnectionView; model: Mo
   return (
     <div className={`model ${model.enabled ? '' : 'off'}`}>
       <div className="model-row">
-        <span><code>{model.model}</code>{model.enabled ? null : <span className="small muted"> off</span>}{model.enabled && !model.runnable ? <span className="error small"> needs a price to run</span> : null} {model.decision ? <span className="chip">decision model</span> : null} <FreeChip free={model.free} /> <Retiring facts={model.facts} /></span>
-        <span>{price(model.inputRate)}</span>
-        <span>{price(model.outputRate)}</span>
+        <span><a href={modelLink(model.model)} title="Your history with it"><code>{model.model}</code></a>{model.enabled ? null : <span className="small muted"> off</span>}{model.enabled && !model.runnable ? <span className="error small"> needs a price to run</span> : null} {model.kinds.filter((kind) => kind !== 'full').map((kind) => <span key={kind} className="chip">{MODEL_KINDS[kind]}</span>)} <FreeChip free={model.free} /> <Retiring facts={model.facts} /></span>
+        {model.unitRate !== null && model.unit ? <span className="unit-price">{price(model.unitRate)} a {model.unit}</span> : <><span>{price(model.inputRate)}</span>
+        <span>{price(model.outputRate)}</span></>}
         <button className="btn link small" aria-expanded={editing} aria-label={`${editing ? 'Close' : 'Edit'} ${model.model}`} onClick={() => { setDraft(initial()); setEditing(!editing); }}>{editing ? 'Close' : 'Edit'}</button>
       </div>
       {editing ? (
         <div className="panel">
           {factsLine(model.facts, model) ? <p className="small">{factsLine(model.facts, { maxOutputTokens: model.maxOutputTokens, speed: model.speed })}</p> : null}
           <div className="fields rates">
-            {RATE_FIELDS.map(([key, title]) => <label key={key}>{title}<input inputMode="decimal" value={draft[key]} placeholder="not set" onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /></label>)}
+            {fields.map(([key, title]) => <label key={key}>{title}<input inputMode="decimal" value={draft[key]} placeholder="not set" onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /></label>)}
           </div>
-          <label className="check small"><input type="checkbox" checked={model.decision} disabled={action.busy} onChange={(event) => action.run(() => put({ decision: event.target.checked }))} /> A decision model: it answers a question from fixed options, with a probability for each, and writes nothing</label>
-          {model.decision ? <p className="small muted">It can be asked by a run, be a voting teammate, or lead an agent, as chosen on New run and on the agent. It is billed for what it reads and nothing for its answers, so only <strong>Input</strong> counts. No price for decision models comes with the app: OpenAI and Google were reported at about $0.10 for a million tokens in December 2026, which is worth checking.{connection.decisionForm ? '' : <strong> This connection has not been told how its decision models are asked. Choose it under Settings, More settings.</strong>}</p> : null}
+          <div className="fields"><label>What it is for<select value={model.decision ? 'decision' : model.kinds[0]} disabled={action.busy || model.decision} onChange={(event) => action.run(() => put({ kind: event.target.value }))}>{Object.entries(MODEL_KINDS).filter(([kind]) => kind !== 'decision' || model.decision).map(([kind, title]) => <option key={kind} value={kind}>{title}</option>)}</select>
+            <Hint about="what a model is for">Taken from its name. Full is an ordinary model that reads, writes and uses tools. Agents of the others only stand by: image, speech, transcription and document models each do their one thing when the team asks. The app has no use yet for video, music and other models.</Hint></label></div>
+          <label className="check small"><input type="checkbox" checked={model.decision} disabled={action.busy} onChange={(event) => action.run(() => put({ decision: event.target.checked }))} /> A decision model: it answers a question from fixed options, with a probability for each</label>
+          {model.decision ? <label className="check small"><input type="checkbox" checked={model.writes} disabled={action.busy} onChange={(event) => action.run(() => put({ writes: event.target.checked }))} /> It is an ordinary model as well, so an agent of it can do either</label> : null}
+          {model.decision ? <p className="small muted">It can be asked by a run, be a voting teammate, or lead an agent, as chosen on New run and on the agent. It is billed for what it reads and nothing for its answers, so only <strong>Input</strong> counts. Prices for OpenAI's and Google's come with the app.{connection.decisionForm ? '' : <strong> This connection has not been told how its decision models are asked. Choose it under Settings, More settings.</strong>}</p> : null}
           <div className="row wrap">
             <button className="btn primary" disabled={action.busy || !changed.length} onClick={save}>Save</button>
             <button className="btn" disabled={action.busy} onClick={() => action.run(() => put({ enabled: !model.enabled }))}>{model.enabled ? 'Turn off' : 'Turn on'}</button>

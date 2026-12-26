@@ -9,6 +9,8 @@ import { describeFacts, type ToldFacts } from '../facts.js';
 import type { CodeRunner } from '../code.js';
 import type { Db } from '../db.js';
 import { parseJson } from '../db.js';
+import path from 'node:path';
+import type { ModelSettings } from '../model-settings.js';
 import type { EventHub } from '../events.js';
 import type { Providers } from '../providers.js';
 import { InputError } from '../providers.js';
@@ -25,7 +27,7 @@ import { mergeLimits, RULES, type Limits } from './limits.js';
 import { MAX_BOARD_CHARS, newest, Reader } from './reading.js';
 import { briefing, formatPost, hasBoardNews, midTurnUpdate, NO_BOARD_NEWS, ownProfileLines, systemPrompt, type BoardNews, type OpeningView, type ReviewRequest } from './prompt.js';
 import { narrowAllows, narrowWords, NO_PROFILES, NO_TAKEOVER, passesWork, readNarrow, type Narrow, type ProfileView, type TakeoverChoice, type TakeoverSetup, type Task } from './team.js';
-import { HOLD_MINUTES, MAX_HOLD_MINUTES, MIN_HOLD_MINUTES, outsideArguments, toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest } from './tools.js';
+import { HOLD_MINUTES, MAX_HOLD_MINUTES, MIN_HOLD_MINUTES, outsideArguments, toolsFor, checkArguments, inspectRequest, lookRequest, watchRequest, runRequest, commandRequest } from './tools.js';
 import { DIARY_NOTE, diaryOf, writeDiary } from '../diary.js';
 import { BOARD_NOTE, type GlobalBoard } from '../global-board.js';
 import { keptOf, type Allowance, type Spending } from '../free.js';
@@ -36,6 +38,8 @@ import { seenBy } from '../seen.js';
 import { extrasLines, MAX_HANDOFF_BYTES, NO_EXTRAS, readExtras, readHandoff, readShown, shownThing, type HandoffExtras } from '../handoff.js';
 import { FOR_REVIEWING, Leadership, listed, ruleText, type Reserved } from '../leadership.js';
 import { outsidePath, type Kit, type OutsideTools } from '../outside-tools.js';
+import { MAKERS, MakerError, isMaker, resultName, usualEnding, type MakerFile, type MakerKind, type Makers } from '../makers.js';
+import { MachineError, machineWords, type CommandResult, type MachineInfo, type Machines } from '../machines.js';
 import { ToolCopy } from '../tool-copy.js';
 import { ToolError, ToolProcess, type ToolResult } from '../tool-process.js';
 import { formatPrivate, privateMessagesOf, sendPrivately, type PrivateMessage } from '../private-messages.js';
@@ -72,7 +76,9 @@ export interface AgentSeed {
   /** For a standby agent on a team that is brought back: who had activated it, and for what. */
   activated?: { by: string; task: Task | null } | null;
   /** 'voter': a decision model as a teammate. It answers what posts ask and writes nothing. */
-  kind?: 'voter' | null;
+  kind?: 'voter' | MakerKind | null;
+  /** How it uses its model; see model-settings.ts. */
+  settings?: ModelSettings;
   /** The decision model that picks this agent's steps, for one that is led by one. */
   lead?: { connectionId: string; connectionName: string; model: string } | null;
 }
@@ -177,6 +183,7 @@ interface AgentRt extends AgentSeed {
   compactAt: number;
   /** Ask the provider for readable reasoning; off once it has refused to give any. */
   askReasoning: boolean;
+  settings: ModelSettings;
   /** Whether the model takes pictures, PDFs, sound and video: unknown until it has answered a request that held one. */
   takes: Partial<Record<MediaKind, boolean>>;
   /** Pictures and other files in the conversation, oldest first. */
@@ -229,6 +236,8 @@ interface AgentRt extends AgentSeed {
   activatedBy: string | null;
   task: Task | null;
   voter: boolean;
+  /** What it makes, for a standby agent that does one thing and never joins the team. */
+  maker: MakerKind | null;
   /** Active run time at which it was first found unable to go on because its provider is away. Null while that is not so. */
   awaySince: number | null;
   /** What it is told when it can go on again, if its work went to somebody else meanwhile. */
@@ -332,6 +341,12 @@ const EXHIBITS_PER_RESPONSE = 4;
 const TOO_MANY = { ok: false, error: `At most ${EXHIBITS_PER_RESPONSE} pictures or files in one response. Continue after you have seen these.` };
 /** Longest difference compare_versions gives. */
 const COMPARE_CHARS = 20_000;
+/** A machine as a run uses it. */
+export interface MachineAccess { id: string; name: string; info: MachineInfo | null; machines: Machines; /** A new empty folder for one agent's copy. */ place: OutsideTools['place']; /** Packages it was sent, in words. */ packs: string }
+/** Where an agent's copy for commands is kept, among those of the user's programs. */
+const MACHINE_SESSION = 'machine';
+/** Most of a transcript or a document an agent is told at once. */
+const MAKER_TEXT_CHARS = 30_000;
 /** Longest answer of an outside tool. */
 const OUTSIDE_CHARS = 40_000;
 /** How long a page from the internet is kept, for reading on in it or for a teammate. */
@@ -423,6 +438,9 @@ export class RunController {
   private profiles: ProfileView;
   private takeover: TakeoverSetup;
   private outside: OutsideTools | null;
+  private makers: Makers | null;
+  /** The computer agents can run commands on. */
+  private machine: MachineAccess | null;
   /** Fixed for the run: providers cache the tool list along with the conversation. */
   private tools: ToolSchema[];
   private waiters: Waiter[] = [];
@@ -498,7 +516,7 @@ export class RunController {
     /** Null when the run does not let agents run code. */
     private code: CodeRunner | null = null,
     options: {
-      privateMessages?: boolean; leaders?: boolean; alerts?: boolean; web?: { access: WebAccess; reader: WebReader } | null; spending?: Spending; fallback?: Fallback | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> };
+      privateMessages?: boolean; leaders?: boolean; alerts?: boolean; machine?: MachineAccess; makers?: Makers; web?: { access: WebAccess; reader: WebReader } | null; spending?: Spending; fallback?: Fallback | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> };
       /** Which parts of profiles agents are shown. */
       profiles?: ProfileView;
       /** What only leadership can do. */
@@ -519,7 +537,10 @@ export class RunController {
     // Whether there is something to look up about a teammate.
     const lookUp = seeds.length > 1 && (this.profiles.mates.description || this.profiles.mates.skills || capabilityView === 'all');
     this.tools = toolsFor({ look: !!viewer, diary, globalBoard: !!globalBoard, space: sharedSpace, code: languages, privately, leaders, web: options.web?.access ?? null, alerts: options.alerts === true,
-      standby: seeds.some((seed) => seed.standby), profiles: lookUp, passing: passesWork(this.takeover), decisions: !!options.decisions?.setup.ask && !!options.decisions.setup.model });
+      standby: seeds.some((seed) => seed.standby), makers: seeds.some((seed) => isMaker(seed.kind)), profiles: lookUp, passing: passesWork(this.takeover), decisions: !!options.decisions?.setup.ask && !!options.decisions.setup.model,
+      machine: options.machine ? { name: options.machine.name, about: [machineWords(options.machine.info), options.machine.packs].filter(Boolean).join(' ') } : null });
+    this.machine = options.machine ?? null;
+    this.makers = options.makers ?? null;
     if (options.decisions) {
       this.decisions = options.decisions.setup;
       this.decider = options.decisions.decider;
@@ -566,6 +587,7 @@ export class RunController {
         // Local models are often short on context and cost nothing to re-read, so theirs is trimmed every turn.
         compactAt: row?.kind === 'local' ? 0 : COMPACT_AT_CHARS,
         askReasoning: true,
+        settings: seed.settings ?? {},
         takes: { ...Object.fromEntries(([['image', 'vision'], ['file', 'documents'], ['audio', 'audio'], ['video', 'video']] as const).filter(([, capability]) => seed.capabilities[capability] === false).map(([kind]) => [kind, false])), ...Object.fromEntries((['audio', 'video'] as const).filter((kind) => row && this.providers.cannotSend(row, kind)).map((kind) => [kind, false])) },
         media: [],
         announcedDown: false,
@@ -591,6 +613,7 @@ export class RunController {
         activatedBy: seed.activated?.by ?? null,
         task: seed.activated?.task ?? null,
         voter: seed.kind === 'voter',
+        maker: isMaker(seed.kind) ? seed.kind : null,
         lead: seed.lead ?? null,
         circlesAt: 0,
         awaySince: null,
@@ -601,7 +624,7 @@ export class RunController {
       };
     };
     this.agents = team.map(make);
-    this.bench = seeds.filter((seed) => seed.standby && !seed.activated).map(make);
+    this.bench = seeds.filter((seed) => seed.standby && (!seed.activated || isMaker(seed.kind))).map(make);
     for (const agent of [...this.agents, ...this.bench]) {
       agent.files.onKnow = (path, revision) => agent.arriving.push({ kind: 'file', ref: path, revision, level: 'full', how: 'opened' });
       agent.files.mayRead = (path) => this.mayRead(agent, path);
@@ -1055,6 +1078,8 @@ export class RunController {
     this.dropMedia(agent, () => '(removed: your model was changed; open it again if you need it)', () => true);
     agent.compactAt = row.kind === 'local' ? 0 : COMPACT_AT_CHARS;
     agent.askReasoning = true;
+    // Its options were for the model it had.
+    agent.settings = {};
     agent.system = null;
     agent.blocked = null;
     this.forgetSigned(agent, true);
@@ -1179,7 +1204,7 @@ export class RunController {
     if (agent.blocked && ['context', 'agent', 'absent'].includes(agent.blocked.kind)) return agent.blocked;
     const row = this.providers.row(agent.connectionId);
     if (!row) return { kind: 'unavailable', detail: `Connection ${agent.connectionName} no longer exists.` };
-    if (!this.ledger.ratesFor(agent.connectionId, agent.model)) {
+    if (!this.ledger.ratesFor(agent.connectionId, agent.model, agent.settings.fast)) {
       return { kind: 'rate', detail: `${agent.model} on ${row.name} has no rate set, so it cannot run against the dollar caps.` };
     }
     const cap = this.ledger.capState(agent.connectionId);
@@ -2031,6 +2056,7 @@ export class RunController {
       let providerState: ChatMessage['providerState'];
       const calls: ToolCall[] = [];
       const askReasoning = agent.askReasoning && row ? this.providers.reasoningOptions(row, agent.model) : undefined;
+      const options = row ? this.providers.callOptions(row, agent.model, agent.settings, agent.askReasoning) : { providerOptions: {} };
       try {
         if (!row) throw new Halt('blocked', { kind: 'unavailable', detail: `Connection ${agent.connectionName} no longer exists.` });
         const { tools } = agent;
@@ -2052,6 +2078,7 @@ export class RunController {
           agentId: agent.id,
           agentName: agent.name,
           model: agent.model,
+          fast: agent.settings.fast,
           attempt,
           inputTokens: agent.lastInput,
           forecast: this.providers.responsesApi(row) ? { maxOutput: model?.max_output_tokens ?? null } : undefined,
@@ -2085,7 +2112,8 @@ export class RunController {
           tools: agent.toolMode === 'native' ? tools : undefined,
           ...(turn.step && agent.toolMode === 'native' ? { toolChoice: { name: turn.step } } : {}),
           maxTokens: model?.max_output_tokens ?? undefined,
-          providerOptions: { ...(agent.toolMode === 'native' ? this.providers.toolOptions(row, tools) : undefined), ...askReasoning },
+          ...options,
+          providerOptions: { ...(agent.toolMode === 'native' ? this.providers.toolOptions(row, tools) : undefined), ...options.providerOptions },
           promptCache: { key: `${this.id}:${agent.id}` },
           signal: controller.signal,
         });
@@ -2341,6 +2369,8 @@ export class RunController {
         }
         case 'run_code':
           return await this.runCode(agent, turn, args);
+        case 'run_command':
+          return await this.runCommand(agent, turn, args);
         case 'read_web':
           return await this.readWeb(agent, turn, args);
         case 'post_message':
@@ -2423,6 +2453,8 @@ export class RunController {
           return result;
         }
         case 'activate': {
+          const maker = this.makerCalled(args.agent);
+          if (maker) return await this.callMaker(agent, turn, maker, args);
           if (args.agent === undefined) {
             this.log(agent, 'tool', `${agent.name} opened the list of standby agents.`);
             return this.roster();
@@ -2580,6 +2612,73 @@ export class RunController {
     return {
       ok: true, finished: ran.error === null, output: ran.output, ...(ran.error === null ? {} : { error: ran.error.slice(0, 4000) }), seconds: Number((ran.ms / 1000).toFixed(1)),
       ...(ran.notes.length ? { notes: ran.notes } : {}), ...(kept.length ? { files_kept: kept } : {}), ...(notKept.length ? { not_kept: notKept } : {}), ...(thrown.length ? { files_thrown_away: thrown } : {}),
+    };
+  }
+
+  /** Whether agents of this run can run commands on this machine. */
+  usesMachine(id: string): boolean {
+    return this.machine?.id === id;
+  }
+
+  /**
+   * Run a command on the machine of the workspace. The agent has a copy here,
+   * like the one an outside tool works in, and the machine has a copy of that.
+   * What the command changed comes back into the first, and from there into the
+   * working folder with the same checks as an agent's own edits.
+   */
+  private async runCommand(agent: AgentRt, turn: Turn, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (this.opening) return { ok: false, error: 'Nothing was done. Commands can be run once the opening round is over; you will be told when it is.' };
+    const checked = commandRequest(args);
+    if (!checked.ok) return checked;
+    const { command, keep } = checked.request;
+    const { id, name, machines, place: newPlace } = this.machine!;
+    const space = `${this.id}-${agent.id}`;
+    let session = agent.sessions.get(MACHINE_SESSION);
+    if (!session) {
+      const place = newPlace();
+      session = { copy: new ToolCopy(this.workspace, place.copy), dir: place.dir, process: null, clear: async () => { await place.clear(); await machines.clear(id, space); } };
+      agent.sessions.set(MACHINE_SESSION, session);
+    }
+    const { copy } = session;
+    const began = Date.now();
+    const notes = copy.bringIn(this.listedFor(agent));
+    const record = (result: string, failed: boolean, files: string[]) => this.db.run('INSERT INTO outside_calls (run_id, agent_id, agent_name, program, tool, args, result, failed, files, ms, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      this.id, agent.id, agent.name, name, 'run_command', JSON.stringify(checked.request).slice(0, OUTSIDE_CHARS), result.slice(0, OUTSIDE_CHARS), failed ? 1 : 0, JSON.stringify(files), Date.now() - began, Date.now());
+    let ran: CommandResult;
+    try {
+      ran = await machines.run(id, space, copy.root, copy.files(), checked.request, this.stopSignal.signal);
+    } catch (error) {
+      // It may have been cut off while files came back, so the next command starts from a new copy.
+      agent.sessions.delete(MACHINE_SESSION);
+      void session.clear();
+      const canceled = this.canceled(turn);
+      if (canceled) return canceled;
+      if (!(error instanceof MachineError)) throw error;
+      record(error.message, true, []);
+      this.log(agent, 'error', `${agent.name}: ${error.message}`);
+      return { ok: false, error: error.message };
+    }
+    const canceled = this.canceled(turn);
+    if (canceled) {
+      this.endSession(agent, MACHINE_SESSION);
+      return canceled;
+    }
+    const { kept, notKept } = copy.bringBack({ id: agent.id, name: agent.name }, [], (path) => this.refusalFor(agent, 'change', path));
+    for (const file of kept) {
+      if (file.text) this.fileTouched(agent, file.path, file.unchanged);
+      else if (!file.unchanged) this.reopenApprovals(agent, file.path);
+      this.log(agent, 'file', `${agent.name} saved ${file.path} from a command on ${name} (${file.bytes} bytes).`, { path: file.path, revision: file.revision });
+      if (file.insteadOf) notes.push(`${file.insteadOf} was there before the run and is not text, so it was left as it was. Your version of it is ${file.path}.`);
+    }
+    notes.push(...ran.notes);
+    if (ran.gone.length) notes.push(`The command deleted ${ran.gone.slice(0, 20).join(', ')} from your copy. That does not delete files in the working folder; use delete_file for that.`);
+    const failed = ran.timedOut || ran.code !== 0;
+    record(`${ran.timedOut ? `Stopped after ${checked.request.seconds} seconds.` : `Ended with ${ran.code ?? 'no code'}.`}\n${ran.output}`, failed, kept.map((file) => file.path));
+    this.log(agent, 'tool', `${agent.name} ran "${command.replace(/\s+/g, ' ').slice(0, 120)}" on ${name}: ${ran.timedOut ? 'stopped, it took too long' : ran.code === 0 ? 'it worked' : `it ended with ${ran.code ?? 'no code'}`}.`);
+    return {
+      ok: true, exit_code: ran.code, ...(ran.timedOut ? { stopped: `It had not ended after ${checked.request.seconds} seconds.` } : {}), output: ran.output, seconds: Number((ran.ms / 1000).toFixed(1)),
+      ...(kept.length ? { files_saved: kept.map((file) => ({ path: file.path, revision: file.revision, bytes: file.bytes })) } : {}), ...(notKept.length ? { not_saved: notKept } : {}),
+      ...(ran.made.length ? { new_files_left_there: [...ran.made.slice(0, 30).map((file) => file.path), ...(ran.made.length + ran.moreMade > 30 ? [`and ${ran.made.length + ran.moreMade - 30} more`] : [])] } : {}), ...(notes.length ? { notes } : {}),
     };
   }
 
@@ -2947,6 +3046,7 @@ export class RunController {
       ...(show.description && agent.profile.description.trim() ? { description: agent.profile.description.trim() } : {}),
       ...(show.skills && agent.profile.skills.length ? { skills: agent.profile.skills.map((skill) => `${skill.name}: ${LEVEL_WORDS[skill.level]}${skill.remark ? ` (${skill.remark})` : ''}`) } : {}),
       ...(show.capabilities ? { capabilities: describeCapabilities(agent.capabilities), ...(facts ? { model: facts } : {}) } : {}),
+      ...(agent.maker ? { does_one_thing: `It ${MAKERS[agent.maker].does}.` } : {}),
       ...(agent.voter ? { note: 'It answers posts that ask it to acknowledge, say yes or no or pick a choice. It cannot write.' } : {}),
     };
   }
@@ -3007,6 +3107,84 @@ export class RunController {
     return { ok: true, activated: helper.name, access: this.accessLines(helper) };
   }
 
+  /** The standby agent of that name, if it is one that does one thing. */
+  private makerCalled(name: unknown): AgentRt | null {
+    const wanted = String(name ?? '').trim().replace(/^@/, '').toLowerCase();
+    return this.bench.find((agent) => agent.maker && agent.name.toLowerCase() === wanted) ?? null;
+  }
+
+  /**
+   * Have a standby agent do its one thing: at once, for whoever asks, without
+   * joining the team. `by` is null when Jeffrey asks. It reads only what the one
+   * asking may read, and writes only where that one may write.
+   */
+  private async callMaker(by: AgentRt | null, turn: Turn | null, helper: AgentRt, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const kind = helper.maker!;
+    if (this.opening) return { ok: false, error: `Nothing was done. ${helper.name} can be called on once the opening round is over.` };
+    const refused = by && this.leadership?.refusal(by.name, 'activate');
+    if (refused) return { ok: false, error: refused };
+    const task = typeof args.task === 'string' ? args.task.trim() : '';
+    if (!task && !MAKERS[kind].needsFile) return { ok: false, error: `Say what ${helper.name} is to do, as task. It ${MAKERS[kind].does}.` };
+    const block = this.blockFor(helper);
+    if (block) return { ok: false, error: `${helper.name} cannot be called on now: ${block.detail}` };
+    if (!this.makers) return { ok: false, error: `${helper.name} cannot be called on.` };
+    let saveAs: string | null;
+    const files: MakerFile[] = [];
+    try {
+      saveAs = resultName(kind, args.save_as);
+      for (const raw of Array.isArray(args.files) ? args.files : []) {
+        const file = this.workspace.before(parseFileRef(raw).path);
+        if (by && !this.mayRead(by, file.path)) return { ok: false, error: `You cannot read ${file.path}, so ${helper.name} cannot either.` };
+        if (file.revision === null) return { ok: false, error: `There is no file ${file.path}.` };
+        files.push({ path: file.path, data: this.workspace.bytes(file.path) });
+      }
+      // A picture or a sound has to be somewhere. A text can just be told.
+      if (!saveAs && (kind === 'image' || kind === 'speech')) saveAs = this.freeName(helper.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || kind, usualEnding(kind));
+      if (saveAs) {
+        const before = this.workspace.before(saveAs);
+        saveAs = before.path;
+        const no = by && this.refusalFor(by, 'change', saveAs);
+        if (no) return { ok: false, error: no };
+      }
+    } catch (error) {
+      if (error instanceof MakerError || error instanceof FileError || error instanceof BoundaryError) return { ok: false, error: error.message };
+      throw error;
+    }
+    const before = saveAs ? this.workspace.before(saveAs).revision : null;
+    helper.calls += 1;
+    if (!helper.locked) { helper.locked = true; lockAgent(this.db, helper.id); }
+    // It took part, so the run is one of its runs. It stands by all the same.
+    this.db.run('UPDATE run_agents SET activated_by = COALESCE(activated_by, ?), activated_at = COALESCE(activated_at, ?), calls = ? WHERE run_id = ? AND agent_id = ?', by?.name ?? 'Jeffrey', Date.now(), helper.calls, this.id, helper.id);
+    this.log(by, 'standby', `${by?.name ?? 'Jeffrey'} asked ${helper.name}${files.length ? ` about ${files.map((file) => file.path).join(', ')}` : ''}${task ? `: ${task.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`);
+    try {
+      const instructed = helper.instructions.trim() && kind === 'image' ? `${helper.instructions.trim()}\n\n${task}` : task;
+      const made = await this.makers.make({ ref: { connectionId: helper.connectionId, model: helper.model }, kind, runId: this.id, agent: { id: helper.id, name: helper.name }, task: instructed, files, shape: args.shape === undefined ? undefined : String(args.shape), ending: path.posix.extname(saveAs ?? usualEnding(kind)).toLowerCase(), ...(kind === 'speech' && helper.instructions.trim() ? { voice: helper.instructions.trim().split(/\s+/)[0] } : {}), signal: this.stopSignal.signal });
+      const canceled = turn && this.canceled(turn);
+      if (canceled) return canceled;
+      let saved: { path: string; revision: string; bytes: number } | null = null;
+      if (saveAs) {
+        const kept = this.workspace.keep({ id: helper.id, name: helper.name }, saveAs, made.data ?? Buffer.from(made.text ?? '', 'utf8'), before);
+        if (by && kept.text) this.fileTouched(by, kept.path, kept.unchanged);
+        else if (by && !kept.unchanged) this.reopenApprovals(by, kept.path);
+        saved = { path: kept.path, revision: kept.revision, bytes: kept.bytes };
+        this.log(helper, 'file', `${helper.name} made ${kept.path} (${kept.bytes} bytes).`, { path: kept.path, revision: kept.revision });
+      }
+      if (!by) this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: `**Jeffrey had ${helper.name} make something.** ${saved ? `It is ${saved.path}.` : `It says:\n\n${(made.text ?? '').slice(0, PACKAGE_QUOTE_CHARS)}`}` }, 'system');
+      const text = made.text;
+      return { ok: true, from: helper.name, ...(saved ? { file: saved } : {}), ...(text !== null ? { text: text.slice(0, MAKER_TEXT_CHARS), ...(text.length > MAKER_TEXT_CHARS ? { more: `${text.length - MAKER_TEXT_CHARS} more characters${saved ? ' are in the file' : '. Use save_as to have all of it'}.` } : {}) } : {}) };
+    } catch (error) {
+      if (!(error instanceof MakerError || error instanceof FileError || error instanceof ConflictError || error instanceof BoundaryError)) throw error;
+      this.log(helper, 'error', `${helper.name}: ${error.message}`);
+      return { ok: false, error: error.message };
+    } finally {
+      this.hub.emit(`run:${this.id}`);
+    }
+  }
+
+  private freeName(stem: string, ending: string): string {
+    for (let n = 1; ; n += 1) { const name = `${stem}${n > 1 ? `-${n}` : ''}${ending}`; if (this.workspace.before(name).revision === null) return name; }
+  }
+
   /** Whether a standby agent could read a file once it is activated like this. */
   private wouldRead(helper: AgentRt, by: AgentRt | null, narrow: Narrow | null, path: string): boolean {
     if (this.leadership && !this.leadership.canRead(helper.name, path)) return false;
@@ -3042,8 +3220,9 @@ export class RunController {
       ...(pointed.length ? ['', 'Posts it is about:', ...pointed.map(formatPost)] : []),
       ...(access.length ? ['', 'What holds for you:', ...access.map((line) => `- ${line}`)] : []),
     ].join('\n');
-    helper.wantsTurn = true;
-    this.setState(helper, 'ready', `Activated by ${helper.activatedBy}.`);
+    // One that only answers has no turns. It waits to be asked.
+    helper.wantsTurn = !helper.voter;
+    this.setState(helper, helper.voter ? 'waiting' : 'ready', `Activated by ${helper.activatedBy}.`);
     const said = `**${helper.activatedBy} activated ${helper.name}**, which was on standby and is on the team from now on.${task.takeover ? '' : ` Task: ${task.task.length > PACKAGE_QUOTE_CHARS ? `${task.task.slice(0, PACKAGE_QUOTE_CHARS)}…` : task.task}`}${task.files.length ? `\n\nFiles: ${task.files.join(', ')}` : ''}${task.posts.length ? `\n\nPosts: ${task.posts.map((number) => `#${number}`).join(', ')}` : ''}\n\nAccess: ${access.length ? access.join(' ') : `as Jeffrey set it for ${helper.name}.`}`;
     this.board.post({ id: SYSTEM_ID, name: 'Runner' }, { body: said }, 'system');
     this.log(by, 'standby', `${helper.activatedBy} activated ${helper.name}.`);
@@ -3077,6 +3256,12 @@ export class RunController {
   /** Jeffrey activates a standby agent, or ends what one was narrowed to. */
   userActivate(input: Record<string, unknown>): void {
     if (this.status === 'ended') throw new InputError('This run has ended.');
+    const maker = this.makerCalled(input.agent);
+    if (maker) {
+      // It takes a while, so the answer is on the board and in the log.
+      this.later(async () => { const done = await this.callMaker(null, null, maker, { task: input.task, files: input.files, save_as: input.saveAs }); if (done.ok === false) this.log(null, 'error', `${maker.name}: ${String(done.error)}`); });
+      return;
+    }
     let result: Record<string, unknown>;
     try { result = this.activate(null, { agent: input.agent, task: input.task, files: input.files, posts: input.posts, lift_limits: input.liftLimits === true ? true : undefined }); } catch (error) {
       if (error instanceof BoundaryError || error instanceof BoardError) throw new InputError(error.message);
@@ -3190,7 +3375,7 @@ export class RunController {
       if (!id || id === from.id) continue;
       const mate = this.agents.find((agent) => agent.id === id && !agent.voter);
       if (mate && !mate.blocked && !this.blockFor(mate)) return mate;
-      const standing = this.bench.find((agent) => agent.id === id);
+      const standing = this.bench.find((agent) => agent.id === id && !agent.maker && !agent.voter);
       if (standing && !this.blockFor(standing)) return standing;
     }
     return null;
@@ -3285,7 +3470,7 @@ export class RunController {
     if (!from) throw new InputError('Choose whose work to pass on: an agent on the team.');
     let to: AgentRt | null | undefined;
     if (input.to !== undefined && input.to !== null && input.to !== '') {
-      to = input.to === 'team' ? null : [...this.agents, ...this.bench].find((agent) => agent.name.toLowerCase() === named(input.to) && !agent.voter);
+      to = input.to === 'team' ? null : [...this.agents, ...this.bench].find((agent) => agent.name.toLowerCase() === named(input.to) && !agent.voter && !agent.maker);
       if (to === undefined || to === from) throw new InputError('Choose who gets it: another agent on the team or on standby, or the team.');
       if (to && this.bench.includes(to)) { const block = this.blockFor(to); if (block) throw new InputError(`${to.name} cannot be activated now: ${block.detail}`); }
     }
@@ -3506,7 +3691,7 @@ export class RunController {
   private suggestHelp(from: AgentRt, work: string): void {
     const mode = this.decisions.help;
     const model = this.decisions.model;
-    const candidates = [...this.agents.filter((agent) => agent !== from && !agent.voter && !agent.blocked), ...this.bench];
+    const candidates = [...this.agents.filter((agent) => agent !== from && !agent.voter && !agent.blocked), ...this.bench.filter((agent) => !agent.maker && !agent.voter)];
     if (mode === 'off' || !model || !this.decider || candidates.length < 2) return;
     this.later(async () => {
       const about = (agent: AgentRt) => { const entry = this.profileEntry(agent, { description: true, skills: true, capabilities: true }); return `- ${agent.name}${this.bench.includes(agent) ? ' (on standby)' : ''}: ${[entry.description, ...((entry.skills as string[] | undefined) ?? []), entry.capabilities].filter(Boolean).join('. ') || 'nothing on record'}`; };
@@ -4022,6 +4207,7 @@ export class RunController {
       messages: agent.messages.length ? [{ role: 'system', content: this.systemFor(agent) }, ...(agent.toolMode === 'promptJson' ? agent.messages.map(toPromptJsonMessage) : agent.messages)] : [],
       tools: agent.tools,
       askReasoning: agent.askReasoning,
+      settings: agent.settings,
       teammates: this.agents.filter((other) => other !== agent).map((other) => other.name),
       unable: agent.blocked?.kind === 'absent' || agent.blocked?.kind === 'context' ? agent.blocked.detail : null,
     }));

@@ -14,11 +14,12 @@ import { deleteDiaryEntry, hideDiaryEntry } from './diary.js';
 import { EventHub } from './events.js';
 import { FolderDialog } from './folder-dialog.js';
 import { deletedAgents } from './history.js';
+import { modelHistory, modelsUsed } from './model-history.js';
 import { archiveBoard, boardState, createBoard, deleteGlobalPost, hideGlobalPost, listBoards } from './global-board.js';
 import { Libraries } from './libraries.js';
 import { prunePictures, readPicture } from './pictures.js';
 import { instanceId } from './instance.js';
-import { ensureDataDir, resolveDataDir } from './paths.js';
+import { ensureDataDir, resolveDataDir, findAppFile } from './paths.js';
 import { OutsideTools } from './outside-tools.js';
 import { InputError, presets, Providers } from './providers.js';
 import { openPages } from './player.js';
@@ -35,6 +36,9 @@ import { forgetTool, keepEarlierDesigns, savedTools } from './space-tools.js';
 import { deleteTag, renameTag, tagMany } from './tags.js';
 import { RunManager } from './runner/manager.js';
 import { Updater, type UpdateOptions } from './updates.js';
+import { Search } from './search.js';
+import { MachinePacks } from './machine-packs.js';
+import { RUNNER_FILE } from './machines.js';
 import { Ledger } from './usage.js';
 import { findBrowser, PageViewer } from './viewer.js';
 
@@ -155,6 +159,9 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   const viewer = browser ? new PageViewer(browser) : null;
   const libraries = new Libraries(db, hub, dataDir, () => runs.busy(), options.libraryFetch);
   const runs: RunManager = new RunManager(db, hub, providers, ledger, dataDir, viewer, new CodeRunner(libraries, viewer), new WebReader(options.askSite));
+  const packs = new MachinePacks(db, hub, dataDir, runs.machines, options.libraryFetch);
+  const search = new Search(db, hub, providers, ledger);
+  runs.packsOn = (id) => packs.words(id);
   const outside = new OutsideTools(db, hub, dataDir, (id) => runs.activeRuns().some((run) => run.usesOutside(id)));
   runs.outside = outside;
   const recovered = runs.recover();
@@ -282,6 +289,11 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   }));
 
   // ---- libraries for agents' code ----
+  api.post('/libraries/pack', wrap((req) => libraries.choosePack(req.body ?? {})));
+  api.get('/machine-packs', wrap(() => ({ ...packs.state(), machines: runs.machines.list().map((machine) => ({ id: machine.id, name: machine.name, sent: packs.sent(machine.id) })) })));
+  api.put('/machine-packs/:language', wrap((req) => packs.setList(param(req, 'language'), req.body?.list)));
+  api.post('/machine-packs/:language/fetch', wrap((req) => packs.fetch(param(req, 'language'))));
+  api.post('/machine-packs/:language/send', wrap((req) => packs.send(param(req, 'language'), String(req.body?.machineId ?? ''))));
   api.get('/libraries', wrap(() => libraries.status()));
   api.post('/libraries', wrap((req) => libraries.add(req.body ?? {})));
   api.post('/libraries/remove', wrap((req) => libraries.remove(req.body ?? {})));
@@ -319,7 +331,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.get('/connections/:id/available-models', wrap(async (req) => {
     try {
       const models = await providers.availableModels(param(req, 'id'));
-      return { models, facts: providers.factsAbout(param(req, 'id'), models) };
+      return { models: providers.offered(param(req, 'id'), models) };
     } catch (error) {
       if (error instanceof InputError) throw error;
       throw new InputError(`Could not list models: ${error instanceof Error ? error.message : 'request failed'}`);
@@ -350,6 +362,16 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     res.set({ 'Content-Type': type, 'Content-Disposition': `attachment; filename="${file}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(data);
   };
+
+  // ---- searching everything, for the user ----
+  api.get('/search', wrap((req) => search.find(String(req.query.q ?? ''))));
+  api.get('/search/state', wrap(() => search.state()));
+  api.put('/search/model', wrap((req) => search.choose(req.body?.model ?? null)));
+  api.post('/search/read', wrap(() => search.read()));
+
+  // ---- models, across every connection ----
+  api.get('/models/used', wrap(() => modelsUsed(db)));
+  api.get('/models/history', wrap((req) => modelHistory(db, providers, ledger, String(req.query.model ?? ''))));
 
   // ---- agents ----
   api.get('/agents', wrap(() => agents.list()));
@@ -467,13 +489,24 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.post('/folders/home/open', wrap((req) => open(req, runs.folders.home() ?? '')));
   api.post('/folders/:id/open', wrap((req) => open(req, runs.folders.pathOf(param(req, 'id')))));
   api.post('/runs/:id/open', wrap((req) => open(req, runs.folderOf(param(req, 'id')))));
+  // ---- workspaces and machines ----
+  api.post('/workspaces', wrap((req) => ({ id: runs.folders.addSpace(req.body ?? {}) })));
+  api.patch('/workspaces/:id', wrap((req) => runs.folders.changeSpace(param(req, 'id'), req.body ?? {})));
+  api.delete('/workspaces/:id', wrap((req) => runs.folders.removeSpace(param(req, 'id'))));
+  api.get('/machines', wrap(() => runs.machines.list()));
+  api.get('/machines/runner', wrap((_req, res) => send(res, { file: 'togetherness-runner.mjs', type: 'text/javascript; charset=utf-8', data: fs.readFileSync(findAppFile(RUNNER_FILE)) })));
+  api.post('/machines', wrap((req) => runs.machines.add(req.body ?? {})));
+  api.patch('/machines/:id', wrap((req) => runs.machines.change(param(req, 'id'), req.body ?? {})));
+  api.post('/machines/:id/check', wrap((req) => runs.machines.check(param(req, 'id'))));
+  api.post('/machines/:id/wipe', wrap((req) => runs.machines.wipe(param(req, 'id'))));
+  api.delete('/machines/:id', wrap((req) => runs.machines.remove(param(req, 'id'))));
   api.put('/folders/home', wrap((req) => runs.folders.setHome(req.body?.path)));
   api.post('/folders', wrap((req) => ({ id: runs.folders.add(req.body ?? {}) })));
   api.patch('/folders/:id', wrap((req) => runs.folders.change(param(req, 'id'), req.body ?? {})));
   api.delete('/folders/:id', wrap((req) => runs.folders.remove(param(req, 'id'))));
 
   // ---- saved setups ----
-  const setups = new Setups(db, runs.folders);
+  const setups = new Setups(db, runs.folders, providers);
   const changed = <T>(result: T): T => {
     hub.emit('setups');
     return result;
@@ -659,6 +692,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
       updater.close();
       folderDialog.close();
       await libraries.close();
+    await packs.close();
+    await search.close();
       await runs.close();
       hub.close();
       server.closeAllConnections();

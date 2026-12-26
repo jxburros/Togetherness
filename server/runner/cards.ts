@@ -2,6 +2,7 @@ import type { AIError, ChatMessage, ToolSchema, Usage } from '@jxburros/ai-nugge
 import { parseJson, type Db } from '../db.js';
 import type { EventHub } from '../events.js';
 import { meteredFetch } from '../meter.js';
+import type { ModelSettings } from '../model-settings.js';
 import type { Spending } from '../free.js';
 import { InputError, type Providers } from '../providers.js';
 import { cappedCost, estimateRequestTokens, type Ledger, type RequestRow } from '../usage.js';
@@ -25,6 +26,7 @@ export interface Conversation {
   messages: ChatMessage[];
   tools: ToolSchema[];
   askReasoning: boolean;
+  settings: ModelSettings;
   teammates: string[];
   /** Why asking is pointless, if it is. */
   unable: string | null;
@@ -241,7 +243,7 @@ export class ReportCards {
       if (this.closing.signal.aborted) return 'The app closed before the answer came.';
       const row = this.providers.row(who.connectionId);
       if (!row) return 'Its provider connection no longer exists.';
-      if (!this.ledger.ratesFor(who.connectionId, who.model)) return `${who.model} has no rate on ${row.name}.`;
+      if (!this.ledger.ratesFor(who.connectionId, who.model, who.settings.fast)) return `${who.model} has no rate on ${row.name}.`;
       if (this.ledger.capState(who.connectionId).noMore) return `${row.name} is at its spending cap.`;
       const verdict = this.ledger.free.next(who.connectionId, who.model, this.spending(runId), estimateRequestTokens(who.messages, who.toolMode === 'native' ? who.tools : null));
       if ('blocked' in verdict) return verdict.blocked;
@@ -279,6 +281,7 @@ export class ReportCards {
     this.closing.signal.addEventListener('abort', onClose, { once: true });
     const verdict = this.ledger.free.next(who.connectionId, who.model, this.spending(runId));
     const requestId = this.ledger.begin({
+      fast: who.settings.fast,
       free: 'pay' in verdict && !verdict.pay ? verdict.allowance : null,
       connectionId: who.connectionId, runId, agentId: who.agentId, agentName: who.name, model: who.model, attempt, purpose: 'card',
       inputTokens: estimateRequestTokens(messages, native ? who.tools : null),
@@ -287,6 +290,7 @@ export class ReportCards {
     const checkCap = () => { if (this.ledger.capState(who.connectionId).stop) abort(`${row.name} reached its hard cap.`); };
     const unsubscribe = this.ledger.onUpdate((connectionId) => { if (connectionId === who.connectionId) checkCap(); });
     checkCap();
+    const options = this.providers.callOptions(row, who.model, who.settings, who.askReasoning);
     let text = '';
     let failure: AIError | null = null;
     let explanation: string | null = null;
@@ -304,7 +308,8 @@ export class ReportCards {
         messages: this.providers.sendable(row, messages),
         tools: native ? who.tools : undefined,
         maxTokens: model?.max_output_tokens ?? undefined,
-        providerOptions: { ...(native ? this.providers.toolOptions(row, who.tools) : undefined), ...(who.askReasoning ? this.providers.reasoningOptions(row, who.model) : undefined) },
+        ...options,
+        providerOptions: { ...(native ? this.providers.toolOptions(row, who.tools) : undefined), ...options.providerOptions },
         promptCache: { key: `${runId}:${who.agentId}` },
         signal: controller.signal,
       });

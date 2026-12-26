@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import { api, useAction, useLive } from './api';
+import { MachinePackSettings } from './MachinePacks';
 import { useHost } from './session';
 
 type Language = 'javascript' | 'python';
 
 export interface LibrariesState {
   items: Array<{ language: Language; name: string; version: string | null; builtIn: boolean; have: string | null; error: string | null }>;
+  packs: Array<{ key: string; title: string; about: string; javascript: string[]; python: string[]; on: boolean }>;
   python: { have: string | null; language: string | null; newer: boolean; error: string | null };
   /** How many things on the list are not here, Python itself included. */
   missing: number;
@@ -31,7 +33,7 @@ export function LibrarySettings({ canRun }: { canRun: boolean }) {
   return (
     <section className="library-settings">
       <h2>Libraries for agents' code</h2>
-      <p>Agents can run programs, but never download anything. They can use the libraries on this list once you have fetched them. The whole starting list takes about 850 MB of disk; remove what you do not want first if that is too much.{canRun ? '' : ` Running code needs Edge or Chrome, and neither was found on ${host}.`}</p>
+      <p>Agents can run programs, but never download anything. They can use the libraries in the packs you take, once you have fetched them. All packs together take about 850 MB of disk.{canRun ? '' : ` Running code needs Edge or Chrome, and neither was found on ${host}.`}</p>
       <div className="row wrap">
         <button className="btn primary" disabled={busy || data.missing === 0} onClick={() => action.run(() => api('POST', '/libraries/fetch'))}>{data.missing ? `Fetch what is missing (${data.missing})` : 'Everything is fetched'}</button>
         <button className="btn" disabled={busy || data.bytes === 0} onClick={() => action.run(() => api('POST', '/libraries/fetch', { newer: true }))}>Get newer versions</button>
@@ -39,6 +41,20 @@ export function LibrarySettings({ canRun }: { canRun: boolean }) {
       </div>
       {action.error ? <p className="error">{action.error}</p> : null}
       {errors.length ? <ul className="plain error">{errors.map((entry) => <li key={entry.name}><strong>{entry.name}</strong>: {entry.error}</li>)}</ul> : null}
+
+      <ul className="packs">
+        {data.packs.map((pack) => {
+          const names = [...pack.javascript, ...pack.python];
+          const have = data.items.filter((item) => item.have && names.includes(item.name)).length;
+          return (
+            <li key={pack.key}>
+              <label className="check"><input type="checkbox" checked={pack.on} disabled={busy} onChange={(event) => action.run(() => api('POST', '/libraries/pack', { key: pack.key, on: event.target.checked }))} /> <strong>{pack.title}</strong></label>
+              <p className="small">{pack.about}</p>
+              <p className="small muted">{pack.javascript.length} for JavaScript, {pack.python.length} for Python{pack.on && have ? `, ${have} fetched` : ''}</p>
+            </li>
+          );
+        })}
+      </ul>
 
       <div className="halves">
         {SECTIONS.map(([id, title]) => (
@@ -69,6 +85,7 @@ export function LibrarySettings({ canRun }: { canRun: boolean }) {
         <button className="btn" disabled={busy || !name.trim()}>Add to the list</button>
       </form>
       <p className="small muted">Check the spelling: anyone can publish under a name that looks like a well-known one. Versions less than a week old are skipped unless you name one. Libraries come from npm, PyPI and Pyodide, are compared with the published checksums, and nothing in them runs while they are fetched. Python libraries must be written in Python alone or be built for Pyodide. A run that is going keeps its own list, so agents hear of new ones on the next run.</p>
+      <MachinePackSettings />
     </section>
   );
 }

@@ -1,49 +1,107 @@
 {
-  "note": "What Settings > Libraries starts with. Users add to it and take from it there. Python itself is Pyodide, pinned by its checksum on npm; its lock file pins the packages built for it. Every name on it has been fetched and imported once; do the same for one you add.",
+  "note": "What Settings > Libraries starts with, in packs the user takes or leaves. Users add to it and take from it there. Python itself is Pyodide, pinned by its checksum on npm; its lock file pins the packages built for it. Every name on it has been fetched and imported once; do the same for one you add. Under machine are Go modules and Rust crates, with features after a plus, for commands on a machine.",
   "pyodide": {
     "version": "314.0.8",
     "integrity": "sha512-74Wq1kXOC+CCEzAfxuRAO701nAcCMLjf8NrwvWpu8S41dVMXwXmLQ05dYB+F4e46AdnGo0oq7YHSVUpHsoarLQ=="
   },
-  "javascript": [
-    "@dagrejs/dagre", "@reduxjs/toolkit", "@svgdotjs/svg.js", "@tanstack/react-query",
-    "@tanstack/react-table", "@turf/turf", "acorn", "ajv", "algebrite", "alpinejs", "animejs",
-    "astronomy-engine", "axios", "big.js", "bignumber.js", "cannon-es", "chai", "chance", "chart.js",
-    "cheerio", "chess.js", "chroma-js", "clsx", "color", "compromise", "crypto-js", "cytoscape", "d3",
-    "dagre", "date-fns", "dayjs", "decimal.js", "deepmerge", "diff", "docx", "dompurify", "echarts", "ejs",
-    "elkjs", "eventemitter3", "fabric", "fast-check", "fast-xml-parser", "fflate", "fraction.js",
-    "framer-motion", "franc-min", "fuse.js", "geolib", "gl-matrix", "graphology", "gsap", "handlebars",
-    "highlight.js", "howler", "htm", "html-to-text", "hyperapp", "i18next", "idb", "immer", "immutable",
-    "jotai", "jquery", "js-yaml", "jsonpath-plus", "jspdf", "jszip", "katex", "konva", "leaflet", "lil-gui",
-    "lit", "lodash", "long", "lunr", "luxon", "markdown-it", "marked", "mathjs", "matter-js", "mermaid",
-    "mitt", "ml-matrix", "mobx", "moment", "mustache", "nanoid", "nerdamer", "numeral", "nunjucks", "p5",
-    "pako", "papaparse", "paper", "pathfinding", "pdf-lib", "peggy", "pixi.js", "planck", "pluralize",
-    "preact", "prettier", "prismjs", "qrcode", "ramda", "random-js", "react", "react-dom", "react-hook-form",
-    "react-router", "recharts", "redux", "regression", "rot-js", "roughjs", "rrule", "rxjs", "seedrandom",
-    "semver", "simple-statistics", "simplex-noise", "sinon", "slugify", "solid-js", "sql.js", "stats.js",
-    "svelte", "three", "tinycolor2", "tonal", "tone", "topojson-client", "turndown", "tweakpane",
-    "typescript", "underscore", "uuid", "validator", "vue", "wavesurfer.js", "xstate", "yaml", "yup", "zod",
-    "zrender", "zustand"
+  "packs": [
+    {
+      "key": "core", "title": "Everyday code", "about": "Text, dates, data formats, validation and testing. Most programs want some of these.",
+      "javascript": [
+        "acorn", "ajv", "chai", "chance", "clsx", "compromise", "crypto-js", "date-fns", "dayjs", "deepmerge",
+        "diff", "eventemitter3", "fast-check", "fast-xml-parser", "franc-min", "fuse.js", "immer", "immutable",
+        "js-yaml", "jsonpath-plus", "lodash", "lunr", "luxon", "mitt", "moment", "nanoid", "numeral", "peggy",
+        "pluralize", "prettier", "ramda", "random-js", "rrule", "rxjs", "seedrandom", "semver", "sinon",
+        "slugify", "typescript", "underscore", "uuid", "validator", "xstate", "yaml", "yup", "zod"
+      ],
+      "python": [
+        "arrow", "attrs", "babel", "bitarray", "black", "boltons", "cachetools", "cattrs", "charset-normalizer",
+        "click", "cloudpickle", "colorama", "coverage", "cryptography", "deepdiff", "emoji", "faker",
+        "holidays", "humanize", "hypothesis", "inflect", "iniconfig", "isort", "joblib", "jsonpatch",
+        "jsonpointer", "jsonschema", "lark", "marshmallow", "more-itertools", "msgpack", "msgspec", "mypy",
+        "orjson", "packaging", "parso", "peewee", "pendulum", "phonenumbers", "platformdirs", "pluggy", "ply",
+        "prettytable", "protobuf", "pycodestyle", "pycryptodome", "pydantic", "pyflakes", "pygments",
+        "pyparsing", "pyrsistent", "pytest", "pytest-asyncio", "pytest-mock", "python-dateutil",
+        "python-slugify", "pytz", "pyyaml", "regex", "rich", "ruamel-yaml", "shortuuid", "simplejson",
+        "sortedcontainers", "sqlalchemy", "sqlparse", "tabulate", "tenacity", "termcolor", "textdistance",
+        "textstat", "texttable", "tiktoken", "tinydb", "tomli-w", "toolz", "tqdm", "traitlets", "transitions",
+        "tree-sitter", "tree-sitter-python", "typer", "typing-extensions", "ujson", "unidecode", "validators",
+        "wcwidth", "wrapt", "zstandard"
+      ]
+    },
+    {
+      "key": "data", "title": "Data, maths and science", "about": "Tables, statistics, machine learning, algebra and units.",
+      "javascript": [
+        "@turf/turf", "algebrite", "astronomy-engine", "big.js", "bignumber.js", "decimal.js", "fraction.js",
+        "geolib", "graphology", "long", "mathjs", "ml-matrix", "nerdamer", "papaparse", "regression",
+        "simple-statistics", "sql.js", "topojson-client"
+      ],
+      "python": [
+        "altair", "astropy", "biopython", "cvxpy-base", "cytoolz", "duckdb", "geopandas", "gmpy2", "h5py",
+        "igraph", "lightgbm", "mpmath", "narwhals", "networkx", "nltk", "numpy", "optlang", "pandas", "patsy",
+        "pint", "polars", "pulp", "pyarrow", "pyproj", "python-sat", "pywavelets", "scikit-learn", "scipy",
+        "shapely", "simpy", "statsmodels", "sympy", "trimesh", "uncertainties", "xarray", "xgboost"
+      ]
+    },
+    {
+      "key": "charts", "title": "Charts and diagrams", "about": "Drawing data, graphs and diagrams.",
+      "javascript": [
+        "@dagrejs/dagre", "@svgdotjs/svg.js", "chart.js", "cytoscape", "d3", "dagre", "echarts", "elkjs",
+        "leaflet", "mermaid", "recharts", "roughjs", "zrender"
+      ],
+      "python": [
+        "bokeh", "cycler", "matplotlib", "plotly", "pydot", "seaborn", "svgwrite", "wordcloud"
+      ]
+    },
+    {
+      "key": "documents", "title": "Documents and office files", "about": "PDF, Word, Excel, PowerPoint, Markdown and barcodes.",
+      "javascript": [
+        "docx", "fflate", "html-to-text", "jspdf", "jszip", "katex", "markdown-it", "marked", "pako", "pdf-lib",
+        "qrcode", "turndown"
+      ],
+      "python": [
+        "docutils", "fonttools", "fpdf2", "icalendar", "markdown", "markdown-it-py", "mistune", "nbformat",
+        "openpyxl", "pypdf", "python-docx", "python-pptx", "qrcode", "segno", "xlrd", "xlsxwriter"
+      ]
+    },
+    {
+      "key": "web", "title": "Web pages and apps", "about": "Frameworks, state, forms and parsing for the browser.",
+      "javascript": [
+        "@reduxjs/toolkit", "@tanstack/react-query", "@tanstack/react-table", "alpinejs", "axios", "cheerio",
+        "dompurify", "ejs", "framer-motion", "handlebars", "highlight.js", "htm", "hyperapp", "i18next", "idb",
+        "jotai", "jquery", "lit", "mobx", "mustache", "nunjucks", "preact", "prismjs", "react", "react-dom",
+        "react-hook-form", "react-router", "redux", "solid-js", "svelte", "vue", "zustand"
+      ],
+      "python": [
+        "beautifulsoup4", "bleach", "cssselect", "html5lib", "jinja2", "lxml", "mako", "requests"
+      ]
+    },
+    {
+      "key": "games", "title": "Games, graphics and sound", "about": "Drawing, physics, 3D, animation, music and pictures.",
+      "javascript": [
+        "animejs", "cannon-es", "chess.js", "chroma-js", "color", "fabric", "gl-matrix", "gsap", "howler",
+        "konva", "lil-gui", "matter-js", "p5", "paper", "pathfinding", "pixi.js", "planck", "rot-js",
+        "simplex-noise", "stats.js", "three", "tinycolor2", "tonal", "tone", "tweakpane", "wavesurfer.js"
+      ],
+      "python": [
+        "art", "chess", "imageio", "mido", "music21", "opensimplex", "pillow", "pronouncing", "pyfiglet",
+        "scikit-image"
+      ]
+    }
   ],
-  "python": [
-    "altair", "arrow", "art", "astropy", "attrs", "babel", "beautifulsoup4", "biopython", "bitarray", "black",
-    "bleach", "bokeh", "boltons", "cachetools", "cattrs", "charset-normalizer", "chess", "click",
-    "cloudpickle", "colorama", "coverage", "cryptography", "cssselect", "cvxpy-base", "cycler", "cytoolz",
-    "deepdiff", "docutils", "duckdb", "emoji", "faker", "fonttools", "fpdf2", "geopandas", "gmpy2", "h5py",
-    "holidays", "html5lib", "humanize", "hypothesis", "icalendar", "igraph", "imageio", "inflect",
-    "iniconfig", "isort", "jinja2", "joblib", "jsonpatch", "jsonpointer", "jsonschema", "lark", "lightgbm",
-    "lxml", "mako", "markdown", "markdown-it-py", "marshmallow", "matplotlib", "mido", "mistune",
-    "more-itertools", "mpmath", "msgpack", "msgspec", "music21", "mypy", "narwhals", "nbformat", "networkx",
-    "nltk", "numpy", "openpyxl", "opensimplex", "optlang", "orjson", "packaging", "pandas", "parso", "patsy",
-    "peewee", "pendulum", "phonenumbers", "pillow", "pint", "platformdirs", "plotly", "pluggy", "ply",
-    "polars", "prettytable", "pronouncing", "protobuf", "pulp", "pyarrow", "pycodestyle", "pycryptodome",
-    "pydantic", "pydot", "pyfiglet", "pyflakes", "pygments", "pyparsing", "pypdf", "pyproj", "pyrsistent",
-    "pytest", "pytest-asyncio", "pytest-mock", "python-dateutil", "python-docx", "python-pptx", "python-sat",
-    "python-slugify", "pytz", "pywavelets", "pyyaml", "qrcode", "regex", "requests", "rich", "ruamel-yaml",
-    "scikit-image", "scikit-learn", "scipy", "seaborn", "segno", "shapely", "shortuuid", "simplejson",
-    "simpy", "sortedcontainers", "sqlalchemy", "sqlparse", "statsmodels", "svgwrite", "sympy", "tabulate",
-    "tenacity", "termcolor", "textdistance", "textstat", "texttable", "tiktoken", "tinydb", "tomli-w",
-    "toolz", "tqdm", "traitlets", "transitions", "tree-sitter", "tree-sitter-python", "trimesh", "typer",
-    "typing-extensions", "ujson", "uncertainties", "unidecode", "validators", "wcwidth", "wordcloud", "wrapt",
-    "xarray", "xgboost", "xlrd", "xlsxwriter", "zstandard"
-  ]
+  "machine": {
+    "go": [
+      "github.com/BurntSushi/toml", "github.com/charmbracelet/bubbletea", "github.com/charmbracelet/lipgloss",
+      "github.com/go-chi/chi/v5", "github.com/google/go-cmp", "github.com/google/uuid",
+      "github.com/gorilla/websocket", "github.com/jmoiron/sqlx", "github.com/spf13/cobra",
+      "github.com/stretchr/testify", "go.uber.org/zap", "golang.org/x/crypto", "golang.org/x/net",
+      "golang.org/x/sync", "golang.org/x/text", "gopkg.in/yaml.v3", "modernc.org/sqlite"
+    ],
+    "rust": [
+      "anyhow", "axum", "bytes", "chrono +serde", "clap +derive", "crossterm", "csv", "env_logger", "futures",
+      "indexmap +serde", "itertools", "log", "once_cell", "proptest", "rand", "ratatui", "rayon", "regex",
+      "serde +derive", "serde_json", "tempfile", "thiserror", "tokio +full", "toml", "tower", "tracing",
+      "tracing-subscriber +env-filter", "uuid +v4 +serde"
+    ]
+  }
 }

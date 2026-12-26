@@ -13,7 +13,7 @@ const app = path.join(stage, 'versions', version);
 
 fs.rmSync(at('release'), { recursive: true, force: true });
 fs.mkdirSync(app, { recursive: true });
-for (const name of ['package.json', 'package-lock.json', 'README.md', 'LICENSE', 'catalog', 'dist']) fs.cpSync(at(name), path.join(app, name), { recursive: true });
+for (const name of ['package.json', 'package-lock.json', 'README.md', 'LICENSE', 'catalog', 'runner', 'dist']) fs.cpSync(at(name), path.join(app, name), { recursive: true });
 execFileSync('npm', ['ci', '--omit=dev', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: app, stdio: 'inherit', shell: process.platform === 'win32' });
 for (const name of ['launcher.mjs', 'Togetherness.cmd', 'Togetherness-Server.cmd']) fs.copyFileSync(at('packaging', name), path.join(stage, name));
 fs.writeFileSync(path.join(stage, 'current.json'), `${JSON.stringify({ version })}\n`);

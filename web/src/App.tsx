@@ -4,12 +4,14 @@ import { Agents } from './Agents';
 import { useDraftBegun } from './draft';
 import { useConnected, useHashRoute, useLive } from './api';
 import { GlobalBoardPage } from './GlobalBoard';
+import { Models } from './Models';
 import { NewRun } from './NewRun';
 import { Providers } from './Providers';
 import { Records } from './Records';
 import { Run } from './Run';
 import { Runs, runName, type RunList } from './Runs';
 import { useSession } from './session';
+import { Search } from './Search';
 import { Settings } from './Settings';
 import { useUpdates } from './Updates';
 
@@ -35,8 +37,10 @@ export function App() {
     ...(live ? [['run', live, `/run/${active}`] as [string, string, string]] : []),
     ['runs', 'Runs', '/runs'],
     ['agents', 'Agents', '/agents'],
+    ['models', 'Models', '/models'],
     ['global', 'Global board', '/global'],
     ['records', 'Records', '/records'],
+    ['search', 'Search', '/search'],
     ['providers', 'Providers', '/providers'],
     ['settings', 'Settings', '/settings'],
   ];
@@ -45,14 +49,16 @@ export function App() {
   const current = section === 'run' && !activeRuns.some((run) => run.id === id) ? 'runs' : section;
 
   let page;
-  if (section === 'providers') page = <Providers />;
+  if (section === 'providers') page = <Providers shown={route.split('/')[2] ?? null} go={go} />;
+  else if (section === 'models') page = <Models model={decodeURIComponent(route.split('/').slice(2).join('/')) || null} />;
   else if (section === 'agents') page = route.split('/')[2] ? <AgentPage key={route.split('/')[2]} id={route.split('/')[2]!} show={route.split('/')[3] ?? ''} go={go} /> : <Agents go={go} />;
   else if (section === 'new') page = <NewRun activeRuns={activeRuns.length} onStarted={(id) => go(`/run/${id}`)} />;
   else if (section === 'run') {
     page = id ? <>{activeRuns.length > 1 ? <Going runs={activeRuns} shown={id} /> : null}<Run key={id} runId={id} tab={route.split('/')[3] ?? ''} /></> : <Runs runs={runs.data} />;
   } else if (section === 'global') page = <GlobalBoardPage id={route.split('/')[2] || null} go={go} />;
+  else if (section === 'search') page = <Search />;
   else if (section === 'records') page = <Records show={route.split('/')[2] ?? ''} />;
-  else if (section === 'settings') page = <Settings updates={updates} activeRuns={activeRuns.length} />;
+  else if (section === 'settings') page = <Settings show={route.split('/')[2] ?? ''} updates={updates} activeRuns={activeRuns.length} />;
   else page = <Runs runs={runs.data} />;
 
   return (
@@ -79,7 +85,7 @@ export function App() {
         <AttentionBar attention={attention} open={id} />
         {page}
       </main>
-      {updates ? <footer className="foot small"><a href="#/settings">Version {updates.current}{updateReady ? `, ${updateReady} available` : ''}</a></footer> : null}
+      {updates ? <footer className="foot small"><a href="#/settings/app">Version {updates.current}{updateReady ? `, ${updateReady} available` : ''}</a></footer> : null}
     </div>
   );
 }

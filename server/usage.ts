@@ -9,6 +9,8 @@ export interface RateSnapshot {
   output: number;
   cached: number | null;
   cacheWrite: number | null;
+  /** For one picture, minute or page, where a model is priced by those. */
+  unit?: number;
   currency: string;
 }
 
@@ -36,6 +38,9 @@ export interface RequestRow {
   /** The allowance it was made on, and 1 if that covered it, 0 if it ran past the end. */
   free: string | null;
   free_share: number;
+  /** Pictures, minutes or pages, and the price of one. */
+  units: number;
+  rate_unit: number;
 }
 
 interface LiveRequest {
@@ -64,7 +69,7 @@ export function appCost(row: RequestRow): number {
 }
 
 function appWorth(row: RequestRow): number {
-  return ((row.app_input - row.app_cached) * row.rate_input + row.app_cached * (row.rate_cached ?? row.rate_input) + row.app_output * row.rate_output) / PER_MILLION;
+  return ((row.app_input - row.app_cached) * row.rate_input + row.app_cached * (row.rate_cached ?? row.rate_input) + row.app_output * row.rate_output) / PER_MILLION + row.units * row.rate_unit;
 }
 
 /** Cost of the provider-reported usage for a request, or null when the provider has not reported it. */
@@ -84,7 +89,7 @@ function providerWorth(row: RequestRow): number | null {
     cached * (row.rate_cached ?? row.rate_input) +
     written * (row.rate_cache_write ?? row.rate_input) +
     (row.prov_output ?? 0) * row.rate_output
-  ) / PER_MILLION;
+  ) / PER_MILLION + row.units * row.rate_unit;
 }
 
 /**
@@ -99,6 +104,14 @@ export function cappedCost(row: RequestRow): number {
 /** Tokens and list price, as an allowance counts them. */
 const tokensOf = (row: RequestRow) => (row.prov_input === null && row.prov_output === null ? row.app_input + row.app_output : (row.prov_input ?? 0) + (row.prov_output ?? 0));
 const worthOf = (row: RequestRow) => providerWorth(row) ?? appWorth(row);
+
+/** cappedCost, for sums the database works out itself. */
+export const COST_SQL = `(1 - free_share) * (units * rate_unit + (CASE WHEN prov_input IS NULL AND prov_output IS NULL
+  THEN (app_input - app_cached) * rate_input + app_cached * COALESCE(rate_cached, rate_input) + app_output * rate_output
+  ELSE (COALESCE(prov_input, 0) - MIN(COALESCE(prov_cached, 0), COALESCE(prov_input, 0)) - MIN(COALESCE(prov_cache_write, 0), COALESCE(prov_input, 0) - MIN(COALESCE(prov_cached, 0), COALESCE(prov_input, 0)))) * rate_input
+    + MIN(COALESCE(prov_cached, 0), COALESCE(prov_input, 0)) * COALESCE(rate_cached, rate_input)
+    + MIN(COALESCE(prov_cache_write, 0), COALESCE(prov_input, 0) - MIN(COALESCE(prov_cached, 0), COALESCE(prov_input, 0))) * COALESCE(rate_cache_write, rate_input)
+    + COALESCE(prov_output, 0) * rate_output END) / 1000000.0)`;
 
 export interface CycleUsage {
   cycleId: string;
@@ -168,15 +181,24 @@ export class Ledger {
     this.changed(connectionId);
   }
 
-  ratesFor(connectionId: string, model: string): RateSnapshot | null {
+  /** `fast` for the provider's faster and dearer service. */
+  ratesFor(connectionId: string, model: string, fast = false): RateSnapshot | null {
     const conn = this.db.get<{ kind: string; currency: string }>('SELECT kind, currency FROM connections WHERE id = ?', connectionId);
     if (!conn) return null;
-    const row = this.db.get<{ input_rate: number | null; output_rate: number | null; cached_input_rate: number | null; cache_write_rate: number | null }>(
-      'SELECT input_rate, output_rate, cached_input_rate, cache_write_rate FROM models WHERE connection_id = ? AND model = ?', connectionId, model,
+    const row = this.db.get<{ input_rate: number | null; output_rate: number | null; cached_input_rate: number | null; cache_write_rate: number | null; fast_input_rate: number | null; fast_output_rate: number | null; unit_rate: number | null }>(
+      'SELECT input_rate, output_rate, cached_input_rate, cache_write_rate, fast_input_rate, fast_output_rate, unit_rate FROM models WHERE connection_id = ? AND model = ?', connectionId, model,
     );
-    if (row && row.input_rate !== null && row.output_rate !== null) {
-      return { input: row.input_rate, output: row.output_rate, cached: row.cached_input_rate, cacheWrite: row.cache_write_rate, currency: conn.currency };
+    if (fast) {
+      if (!row || row.fast_input_rate === null || row.fast_output_rate === null) return null;
+      // Cached input costs the same share of a fresh token's price as it does at the usual speed.
+      const times = row.input_rate ? row.fast_input_rate / row.input_rate : null;
+      const scaled = (rate: number | null) => (rate === null || times === null ? null : rate * times);
+      return { input: row.fast_input_rate, output: row.fast_output_rate, cached: scaled(row.cached_input_rate), cacheWrite: scaled(row.cache_write_rate), currency: conn.currency };
     }
+    if (row && row.input_rate !== null && row.output_rate !== null) {
+      return { input: row.input_rate, output: row.output_rate, cached: row.cached_input_rate, cacheWrite: row.cache_write_rate, ...(row.unit_rate !== null ? { unit: row.unit_rate } : {}), currency: conn.currency };
+    }
+    if (row && row.unit_rate !== null) return { input: row.input_rate ?? 0, output: row.output_rate ?? 0, cached: null, cacheWrite: null, unit: row.unit_rate, currency: conn.currency };
     // A local connection may run at a zero API rate. A managed model has to
     // have a rate before it can be measured against a dollar cap.
     if (conn.kind === 'local') return { input: row?.input_rate ?? 0, output: row?.output_rate ?? 0, cached: null, cacheWrite: null, currency: conn.currency };
@@ -193,11 +215,13 @@ export class Ledger {
    * then follows a forecast learned from what the provider reported for earlier
    * requests, instead of only what could be seen, until this one is reported.
    */
-  begin(info: { connectionId: string; runId?: string; agentId?: string; agentName?: string; model: string; attempt?: number; /** 'card' for report cards and 'decision' for decision models: neither counts towards a run's call limit. */ purpose?: 'card' | 'decision'; inputTokens: number; free?: Allowance | null; forecast?: { maxOutput: number | null } }): string {
+  begin(info: { connectionId: string; runId?: string; agentId?: string; agentName?: string; model: string; attempt?: number; /** 'card' for report cards and 'decision' for decision models: neither counts towards a run's call limit. */ purpose?: 'card' | 'decision' | 'maker' | 'search'; /** Pictures, minutes or pages, for a model priced by those. */ units?: number; /** Sent for the provider's faster and dearer service. */ fast?: boolean; inputTokens: number; free?: Allowance | null; forecast?: { maxOutput: number | null } }): string {
     const conn = this.db.get<{ cycle_id: string }>('SELECT cycle_id FROM connections WHERE id = ?', info.connectionId);
     if (!conn) throw new Error('Unknown connection');
-    const rates = this.ratesFor(info.connectionId, info.model);
-    if (!rates) throw new Error(`No rate is set for ${info.model}.`);
+    const found = this.ratesFor(info.connectionId, info.model, info.fast);
+    if (!found) throw new Error(`No ${info.fast ? 'fast ' : ''}rate is set for ${info.model}.`);
+    // Decisions are billed for what is read. A model that writes as well has a price for that too.
+    const rates = info.purpose === 'decision' ? { ...found, output: 0 } : found;
     const id = newId('req');
     const now = Date.now();
     const appInput = Math.max(0, Math.round(info.inputTokens));
@@ -223,13 +247,15 @@ export class Ledger {
       currency: rates.currency,
       free: info.free?.id ?? null,
       free_share: info.free ? 1 : 0,
+      units: info.units ?? 0,
+      rate_unit: rates.unit ?? 0,
     };
     this.db.run(
       `INSERT INTO requests (id, connection_id, cycle_id, run_id, agent_id, agent_name, model, attempt, status, started_at, app_input, app_cached, app_output, app_estimated,
-        rate_input, rate_output, rate_cached, rate_cache_write, currency, purpose, free, free_share)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        rate_input, rate_output, rate_cached, rate_cache_write, currency, purpose, free, free_share, units, rate_unit)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'in_flight', ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, row.connection_id, row.cycle_id, row.run_id, info.agentId ?? null, info.agentName ?? null, info.model, info.attempt ?? 1, now, row.app_input, row.app_cached,
-      rates.input, rates.output, rates.cached, rates.cacheWrite, rates.currency, info.purpose ?? null, row.free, row.free_share,
+      rates.input, rates.output, rates.cached, rates.cacheWrite, rates.currency, info.purpose ?? null, row.free, row.free_share, row.units, row.rate_unit,
     );
     this.free.sent(info.connectionId, info.model, now);
     this.live.set(id, { id, connectionId: row.connection_id, cycleId: row.cycle_id, outputChars: 0, startedAt: now, accepted: false, row, dirty: false,
@@ -377,12 +403,22 @@ export class Ledger {
     return true;
   }
 
+  /** How much it really was, once the provider has said so. Before the request is finished. */
+  setUnits(id: string, units: number): void {
+    const live = this.live.get(id);
+    if (!live || !Number.isFinite(units) || units < 0) return;
+    live.row.units = units;
+    this.db.run('UPDATE requests SET units = ? WHERE id = ?', units, id);
+  }
+
   /** `refused` marks a request the provider turned away before running it (a rate limit, an invalid request), which costs nothing. */
   finish(id: string, status: 'done' | 'error' | 'canceled', error?: string, refused = false): void {
     const live = this.live.get(id);
     if (!live) return;
     this.countOutput(live);
-    if (refused && live.outputChars === 0) Object.assign(live.row, { app_input: 0, app_cached: 0, app_output: 0 });
+    // What a maker is expected to write is a guess of the app's, and nothing a refused one did.
+    if (refused && live.row.units > 0) live.outputChars = 0;
+    if (refused && live.outputChars === 0) { Object.assign(live.row, { app_input: 0, app_cached: 0, app_output: 0, units: 0 }); this.db.run('UPDATE requests SET units = 0 WHERE id = ?', id); }
     // One that was turned away took nothing of the free usage either.
     if (refused && live.outputChars === 0) Object.assign(live.row, { free: null, free_share: 0 });
     else this.share(live.row);

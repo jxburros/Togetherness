@@ -30,7 +30,7 @@ const TABLES: Record<string, 'moves' | 'moves, with its paths changed' | 'stays 
   settings: 'moves, apart from what belongs to the computer',
   connections: 'moves, apart from what belongs to the computer',
   secrets: 'moves', models: 'moves', allowances: 'moves', cycles: 'moves', requests: 'moves',
-  devices: 'stays behind', outside_tools: 'stays behind',
+  devices: 'stays behind', outside_tools: 'stays behind', search_vectors: 'stays behind',
   agents: 'moves', agent_notes: 'moves', agent_tags: 'moves', agent_badges: 'moves', agent_changes: 'moves', agent_skills: 'moves', pictures: 'moves',
   runs: 'moves, with its paths changed', folders: 'moves, with its paths changed', setups: 'moves, with its paths changed',
   run_agents: 'moves', posts: 'moves', responses: 'moves', transcript: 'moves', looks: 'moves', made_files: 'moves', private_messages: 'moves', leadership: 'moves',
@@ -38,17 +38,18 @@ const TABLES: Record<string, 'moves' | 'moves, with its paths changed' | 'stays 
   global_boards: 'moves', global_posts: 'moves', global_reads: 'moves', calls: 'moves', context_items: 'moves', marks: 'moves', reading: 'moves',
   notifications: 'moves', activity: 'moves', file_originals: 'moves', file_changes: 'moves', code_runs: 'moves', web_requests: 'moves', web_reads: 'moves', outside_calls: 'moves',
   decisions: 'moves', takeovers: 'moves',
+  workspaces: 'moves, with its paths changed', machines: 'moves, apart from what belongs to the computer',
 };
 
 /** Every page's data, by the route that serves it. `:run` and `:agent` are filled in with each of them. */
 const PAGES = [
-  '/connections', '/free-presets', '/agents', '/agents/deleted', '/skills', '/agents/:agent', '/setups', '/runs/:run/setup', '/runs', '/runs/:run', '/runs/:run/files',
+  '/connections', '/free-presets', '/agents', '/agents/deleted', '/skills', '/models/used', '/models/history?model=fake-team', '/agents/:agent', '/setups', '/runs/:run/setup', '/runs', '/runs/:run', '/runs/:run/files',
   '/runs/:run/decisions', '/labels', '/badges', '/awards', '/space-tools', '/global-boards', '/global-boards/:board', '/runs/:run/export/parts', '/agents/:agent/export/parts',
 ];
 /** Routes that are not compared as pages, and why. */
 const NOT_PAGES: Record<string, string> = {
   '/events': 'a stream', '/meta': 'about the app and the computer', '/updates': 'about the app', '/move': 'what would be moved from here', '/move/here': 'about this computer', '/move/file': 'the move itself',
-  '/libraries': 'on the computer', '/tools': 'stay behind', '/connections/:id/available-models': 'asks the provider', '/connections/:id/price-updates': 'asks the catalog',
+  '/libraries': 'on the computer', '/machines': 'compared as a table', '/machine-packs': 'on the computer', '/search': 'worked out from the tables', '/search/state': 'worked out from the tables', '/machines/runner': 'a file of the app', '/tools': 'stay behind', '/connections/:id/available-models': 'asks the provider', '/connections/:id/price-updates': 'asks the catalog',
   '/fs': 'the disk of the computer', '/folders': 'checked by itself below', '/folders/leftovers': 'the disk of the computer', '/runs/:id/clear': 'the disk of the computer',
   '/agents/:id/export': 'compared as an export', '/runs/:id/export': 'compared as an export',
   '/pictures/:id': 'compared below', '/runs/:id/changes/:change': 'compared below', '/runs/:id/file': 'compared below', '/runs/:id/code/:ran': 'compared below', '/runs/:id/tool-calls/:call': 'compared below',
@@ -72,7 +73,7 @@ describe('moving everything', () => {
   it('knows every table and every page', () => {
     const source = fs.readFileSync(new URL('../server/app.ts', import.meta.url), 'utf8');
     const routes = [...source.matchAll(/api\.get\('([^']+)'/g)].map((match) => match[1]!);
-    const known = new Set([...PAGES.map((route) => route.replace(/:(run|agent|board)\b/g, ':id')), ...Object.keys(NOT_PAGES)]);
+    const known = new Set([...PAGES.map((route) => route.split('?')[0]!.replace(/:(run|agent|board)\b/g, ':id')), ...Object.keys(NOT_PAGES)]);
     expect(routes.filter((route) => !known.has(route)), 'pages this test does not know: say here whether a move has to carry them').toEqual([]);
   });
 
@@ -89,7 +90,7 @@ describe('moving everything', () => {
     const exported = before.exports[`/runs/${made.run}/export`]!;
     const report = exported.get('report.html')!.replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/\s+/g, ' ');
     for (const said of [
-      'Cy Standby, activated by Ada: Check the notes. (can change only notes.md)', 'Vi Answers posts that ask it something, and votes', 'The work of an agent that cannot go on goes to the team, after 5 minutes away.',
+      'Cy Standby, activated by Ada: Check the notes. (can change only notes.md)', 'Vi Answers posts that ask it something, and votes. Activated by Ada', 'The work of an agent that cannot go on goes to the team, after 5 minutes away.',
       'Decision model: fake-decision. Agents could ask it. Also used for: who a post matters to (recorded only).', 'Ada who can activate standby agents, and what those can do everything a team vote no',
       'Bo cannot change docs', "Cy's work went to Ada. Cy passed it on.", 'Are the notes complete? yes (90%) Given to Ada. right: It was.', 'Recorded only. Would have been handed to Bo at once.', 'Humour',
     ]) expect(report).toContain(said);
@@ -131,7 +132,7 @@ describe('moving everything', () => {
 
     // Paths are those of the new place, and nothing else in a record is different.
     const folder = path.join(into, path.basename(made.state.run.folder));
-    const swaps: Array<[string, string]> = [[made.state.run.folder, folder], [made.project, path.join(into, path.basename(made.project))], [made.home, into]];
+    const swaps: Array<[string, string]> = [[made.state.run.folder, folder], [made.project, path.join(into, path.basename(made.project))], [made.lab, path.join(into, 'Lab')], [made.home, into]];
     // A path inside text that is itself JSON is escaped once more for each layer, which shows on Windows.
     const escaped = (text: string, depth: number): string => (depth ? escaped(JSON.stringify(text).slice(1, -1), depth - 1) : text);
     const moved = (value: unknown) => {
@@ -144,6 +145,7 @@ describe('moving everything', () => {
       if (what === 'stays behind') expect(is, table).toEqual([]);
       else if (what === 'moves') expect(is, table).toEqual(was);
       else if (what === 'moves, with its paths changed') expect(is, table).toEqual(moved(was));
+      else if (table === 'machines') expect(is, table).toEqual(was);
       else if (table === 'connections') expect(is, table).toEqual(was.map((row) => ({ ...row, last_test_ok: null, last_test_message: null, last_test_at: null })));
       else {
         // Settings: where files are, who may sign in, and what has not been tested here belong to the computer.
@@ -188,12 +190,12 @@ describe('moving everything', () => {
     expect((await get(to, '/connections')).map((connection: any) => connection.movedHere)).toEqual([false, false]);
     const setup = (await get(to, '/setups')).find((one: any) => one.name === 'Usual');
     expect(setup.notes).toEqual(['A tool it gave agents is not on your list any more and is left out.']);
-    expect(setup.form).toMatchObject({ agentIds: [made.ids.Ada, made.ids.Bo, made.ids.Vi], standbyIds: [made.ids.Cy], takeover: { mode: 'team' }, decisions: { model: made.model, ask: true, routing: 'record' }, leaders: true });
+    expect(setup.form).toMatchObject({ agentIds: [made.ids.Ada, made.ids.Bo], standbyIds: [made.ids.Cy, made.ids.Vi], takeover: { mode: 'team' }, decisions: { model: made.model, ask: true, routing: 'record' }, leaders: true });
 
     // The team comes back with the agent it had activated, and with what it had decided.
     await post(`/runs/${made.run}/reassemble`, { body: 'Go on.' });
     const again = await h!.waitFor(async () => { const state = await get(to, `/runs/${made.run}`); return state.run.status === 'ended' ? state : null; }, 'the team on the new computer');
-    expect(again.agents.map((agent: any) => [agent.name, agent.standby, agent.activatedBy])).toEqual([['Ada', false, null], ['Bo', false, null], ['Vi', false, null], ['Cy', true, 'Ada']]);
+    expect(again.agents.map((agent: any) => [agent.name, agent.standby, agent.activatedBy])).toEqual([['Ada', false, null], ['Bo', false, null], ['Cy', true, 'Ada'], ['Vi', true, 'Ada']]);
     expect(again.leadership.leaders.map((leader: any) => leader.name)).toEqual(['Ada']);
     expect(again.takeovers).toHaveLength(1);
     expect(again.agents.find((agent: any) => agent.name === 'Cy').calls).toBeGreaterThan(made.state.agents.find((agent: any) => agent.name === 'Cy').calls);
@@ -203,7 +205,7 @@ describe('moving everything', () => {
     const { id: next } = await post('/runs', { directive: 'Once more.', agentIds: form.agentIds, standbyIds: form.standbyIds, newFolder: true, leaders: form.leaders, sharedSpace: form.sharedSpace, diary: form.diary, privateMessages: form.privateMessages, profiles: form.profiles, reserved: form.reserved, takeover: form.takeover, decisions: form.decisions });
     const second = await h!.waitFor(async () => { const state = await get(to, `/runs/${next}`); return state.run.status === 'ended' ? state : null; }, 'the run from the setup');
     expect(second.run.folder.startsWith(into)).toBe(true);
-    expect(second.agents.map((agent: any) => [agent.name, agent.standby])).toEqual([['Ada', false], ['Bo', false], ['Vi', false], ['Cy', true]]);
+    expect(second.agents.map((agent: any) => [agent.name, agent.standby])).toEqual([['Ada', false], ['Bo', false], ['Cy', true], ['Vi', true]]);
     expect(second.run.decisionSetup).toMatchObject({ model: made.model, ask: true });
     // The agents are who they were: the move is no change to any of them.
     expect(rows(to, 'agent_changes')).toEqual(before.tables.agent_changes);
@@ -321,6 +323,7 @@ async function fill() {
     brain: script({
       Ada: [
         does(
+          call('activate', { agent: 'Vi', task: 'Answer our questions.' }),
           call('team_leader', { do: 'propose_leader', agent: 'Ada', powers: ['files', 'standby'] }),
           call('shared_workspace', { steps: [{ do: 'make', object: 'words', fields: [{ name: 'word', type: 'text' }] }, { do: 'add', object: 'words', values: [{ field: 'word', value: 'one' }] }] }),
           call('write_file', { path: 'notes.md', content: '# Notes\n\nOne.\n' }),
@@ -339,7 +342,7 @@ async function fill() {
         )),
       ],
       Bo: [
-        when(/Vote please/, does(call('team_leader', { do: 'vote', vote: 'yes' }), call('respond_to_post', { post_id: 2, choice: 'yes' }), call('write_file', { path: 'more.md', content: 'Two.\n' }), finish('wait'))),
+        when(/Vote please/, does(call('team_leader', { do: 'vote', vote: 'yes' }), call('respond_to_post', { post_id: 3, choice: 'yes' }), call('write_file', { path: 'more.md', content: 'Two.\n' }), finish('wait'))),
         when(/Cy here/, does(finish('propose_handoff', { handoff: 'Done. See notes.md.' }))),
       ],
       Cy: [does(call('post_message', { body: 'Cy here.' }), call('pass_work', { done: 'Read the notes.', not_done: 'Nothing.', to: 'Ada' }), finish('wait'))],
@@ -368,7 +371,7 @@ async function fill() {
   const { id: board } = await h.api('POST', '/global-boards', { name: 'Everyone' });
 
   const { id: run } = await h.api('POST', '/runs', {
-    directive: 'Write the notes.', agentIds: [ids.Ada, ids.Bo, ids.Vi], standbyIds: [ids.Cy], newFolder: true, leaders: true, sharedSpace: true, diary: true, privateMessages: true, reportCards: true, globalBoardId: board, web: { level: 'sites', sites: ['example.org'] },
+    directive: 'Write the notes.', agentIds: [ids.Ada, ids.Bo], standbyIds: [ids.Cy, ids.Vi], newFolder: true, leaders: true, sharedSpace: true, diary: true, privateMessages: true, reportCards: true, globalBoardId: board, web: { level: 'sites', sites: ['example.org'] },
     profiles: { own: { description: true, skills: true }, mates: { description: true, skills: true }, standby: { description: true, skills: true, capabilities: true } },
     takeover: { mode: 'team' }, decisions: { model, ask: true, routing: 'record' },
   });
@@ -410,5 +413,11 @@ async function fill() {
   db.run('UPDATE setups SET form = ? WHERE id = ?', JSON.stringify({ ...JSON.parse(usual.form), tools: { t: true } }), usual.id);
 
   const state = await h.api('GET', `/runs/${run}`);
-  return { home, project, named, main, own, model, ids, board, run, runs: [run, alone as string], state, picture: db.get<{ id: string }>('SELECT id FROM pictures')!.id };
+  db.run("INSERT INTO search_vectors (key, hash, vector) VALUES ('run x', 'h', ?)", Buffer.alloc(8));
+  // A second workspace with a machine of its own. The machine is not there; what is kept about it moves all the same.
+  const lab = path.join(tempDir('lab'), 'Lab');
+  fs.mkdirSync(lab);
+  db.run("INSERT INTO machines (id, name, kind, address, port, code, info, created_at) VALUES ('machine_1', 'Box', 'vm', '192.168.56.10', 47400, 'AAAAAAAAAAAAAAAAAAAAAAAAA', '{}', 1)");
+  await h.api('POST', '/workspaces', { name: 'Lab', path: lab, machineId: 'machine_1' });
+  return { lab, home, project, named, main, own, model, ids, board, run, runs: [run, alone as string], state, picture: db.get<{ id: string }>('SELECT id FROM pictures')!.id };
 }

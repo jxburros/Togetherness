@@ -17,6 +17,8 @@ const MAX_NOTE_CHARS = 300;
 /** Most files named one by one before a folder is cleared; the rest are counted. */
 const MAX_NAMED = 100;
 
+interface WorkspaceRow { id: string; name: string; path: string | null; machine_id: string | null; created_at: number }
+
 interface FolderRow {
   id: string;
   name: string;
@@ -80,7 +82,69 @@ export class Folders {
     this.hub.emit('folders');
   }
 
-  private realHome(): string {
+  // ---- workspaces: where new folders are made, and which machine runs commands for them ----
+
+  private spaces(): WorkspaceRow[] {
+    return this.db.all<WorkspaceRow>('SELECT * FROM workspaces ORDER BY path IS NOT NULL, created_at, rowid').map((row) => ({ ...row, path: row.path ?? this.home() }));
+  }
+
+  private space(id: unknown): WorkspaceRow {
+    const row = this.spaces().find((one) => one.id === String(id));
+    if (!row) throw new InputError('That workspace is no longer on the list.');
+    return row;
+  }
+
+  /** The workspace a folder is in: the innermost, if one is inside another. */
+  spaceOf(folder: string): { id: string; name: string; machineId: string | null } | null {
+    const around = this.spaces().filter((one) => one.path && isInside(one.path, folder)).sort((a, b) => b.path!.length - a.path!.length)[0];
+    return around ? { id: around.id, name: around.name, machineId: around.machine_id } : null;
+  }
+
+  private spaceFields(input: { name?: unknown; path?: unknown; machineId?: unknown }, existing?: WorkspaceRow) {
+    const name = String(input.name ?? existing?.name ?? '').replace(/\s+/g, ' ').trim();
+    if (!name || name.length > MAX_NAME_CHARS) throw new InputError(`Give the workspace a name of up to ${MAX_NAME_CHARS} characters.`);
+    const others = this.spaces().filter((one) => one.id !== existing?.id);
+    if (others.some((one) => one.name.toLowerCase() === name.toLowerCase())) throw new InputError(`There is already a workspace called "${name}".`);
+    const machineId = input.machineId === undefined ? existing?.machine_id ?? null : input.machineId ? String(input.machineId) : null;
+    if (machineId && !this.db.get('SELECT 1 FROM machines WHERE id = ?', machineId)) throw new InputError('That machine is not on your list any more.');
+    return { name, machineId, others };
+  }
+
+  addSpace(input: { name?: unknown; path?: unknown; machineId?: unknown }): string {
+    const { name, machineId, others } = this.spaceFields(input);
+    const folder = this.check(input.path, 'folder of the workspace');
+    const same = others.find((one) => one.path && samePath(one.path, folder));
+    if (same) throw new InputError(`That is already the folder of the workspace "${same.name}".`);
+    const inTheWay = this.rows().find((one) => isInside(one.path, folder));
+    if (inTheWay) throw new InputError(`That folder is, or is inside, the designated folder "${inTheWay.name}". Choose one around it.`);
+    const id = newId('space');
+    this.db.run('INSERT INTO workspaces (id, name, path, machine_id, created_at) VALUES (?, ?, ?, ?, ?)', id, name, folder, machineId, Date.now());
+    this.hub.emit('folders');
+    return id;
+  }
+
+  /** Its name and its machine. The main one's folder is changed with setHome; another's stays, since runs are in it. */
+  changeSpace(id: string, input: { name?: unknown; machineId?: unknown }): void {
+    const { name, machineId } = this.spaceFields(input, this.space(id));
+    this.db.run('UPDATE workspaces SET name = ?, machine_id = ? WHERE id = ?', name, machineId, id);
+    this.hub.emit('folders');
+  }
+
+  /** Off the list. Its folder and everything in it stay. */
+  removeSpace(id: string): void {
+    if (this.space(id).id === 'main') throw new InputError('The first workspace stays. You can rename it, or choose another folder for it.');
+    this.db.run('DELETE FROM workspaces WHERE id = ?', id);
+    this.hub.emit('folders');
+  }
+
+  private realHome(spaceId?: unknown): string {
+    if (spaceId !== undefined && spaceId !== 'main') {
+      const space = this.space(spaceId);
+      try { return this.check(space.path, 'folder of the workspace'); } catch (error) {
+        if (error instanceof InputError) throw new InputError(`The workspace "${space.name}" cannot be used. ${error.message}`);
+        throw error;
+      }
+    }
     const home = this.home();
     if (!home) throw new InputError('Choose a home folder first. New folders are made in it.');
     try {
@@ -106,9 +170,13 @@ export class Folders {
     const runs = this.db.all<{ folder: string; started_at: number }>('SELECT folder, started_at FROM runs WHERE deleted_at IS NULL');
     return {
       home: home ? { path: home, exists: isDirectory(home) } : null,
+      workspaces: this.spaces().map((space) => ({
+        id: space.id, name: space.name, path: space.path, exists: space.path !== null && isDirectory(space.path), main: space.id === 'main', machineId: space.machine_id,
+        runs: space.path ? runs.filter((run) => this.spaceOf(run.folder)?.id === space.id).length : 0,
+      })),
       folders: this.rows().map((folder) => {
         const used = runs.filter((run) => samePath(run.folder, folder.path));
-        return { id: folder.id, name: folder.name, note: folder.note, path: folder.path, exists: isDirectory(folder.path), runs: used.length, lastRunAt: used.length ? Math.max(...used.map((run) => run.started_at)) : null };
+        return { id: folder.id, name: folder.name, note: folder.note, path: folder.path, exists: isDirectory(folder.path), workspaceId: this.spaceOf(folder.path)?.id ?? null, runs: used.length, lastRunAt: used.length ? Math.max(...used.map((run) => run.started_at)) : null };
       }),
     };
   }
@@ -187,8 +255,8 @@ export class Folders {
   }
 
   /** Make a new folder for a run in the home folder. */
-  makeForRun(number: number): string {
-    const home = this.realHome();
+  makeForRun(number: number, spaceId?: unknown): string {
+    const home = this.realHome(spaceId);
     for (let copy = 1; copy < 1000; copy += 1) {
       const target = path.join(home, `run-${number}${copy > 1 ? `-${copy}` : ''}`);
       try {
@@ -202,8 +270,8 @@ export class Folders {
   }
 
   /** The home folder's real path, to check before a run gets a folder in it. */
-  forNewRun(): string {
-    return this.realHome();
+  forNewRun(spaceId?: unknown): string {
+    return this.realHome(spaceId);
   }
 
   /** The folder itself is there, and not a link in its place. */
@@ -257,8 +325,8 @@ export class Folders {
     const other = this.db.all<{ id: string; number: number; folder: string; cleared_at: number | null }>('SELECT id, number, folder, cleared_at FROM runs WHERE id != ? AND deleted_at IS NULL', run.id)
       .find((candidate) => !candidate.cleared_at && isInside(run.folder, candidate.folder));
     if (other) return `Run ${other.number} worked in it too.`;
-    const home = this.home();
-    if (home && isInside(run.folder, home)) return 'It is, or contains, your home folder.';
+    const home = this.spaces().find((space) => space.path && isInside(run.folder, space.path));
+    if (home) return `It is, or contains, the folder of the workspace "${home.name}".`;
     return null;
   }
 
@@ -312,8 +380,7 @@ export class Folders {
   private checkNew(folder: string): void {
     const already = this.at(folder);
     if (already) throw new InputError(`That folder is already designated, as "${already.name}".`);
-    const home = this.home();
-    if (home && isInside(folder, home)) throw new InputError('That is, or contains, your home folder. Designate a folder inside it.');
+    if (this.spaces().some((space) => space.path && isInside(folder, space.path))) throw new InputError('That is, or contains, your home folder. Designate a folder inside it.');
   }
 
   private insert(name: string, note: string, folder: string): string {

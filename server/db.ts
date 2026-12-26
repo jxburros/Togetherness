@@ -606,6 +606,34 @@ CREATE TABLE IF NOT EXISTS outside_tools (
   created_at INTEGER NOT NULL
 );
 
+-- What an embedding model made of each text that can be searched, to find it by meaning. Made again when it is gone.
+CREATE TABLE IF NOT EXISTS search_vectors (key TEXT PRIMARY KEY, hash TEXT NOT NULL, vector BLOB NOT NULL);
+
+-- Places runs work in: a folder on this computer that new folders are made in, and maybe a machine that commands
+-- are run on. The first has no path of its own; it is the home folder in the settings.
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  path TEXT,
+  machine_id TEXT,
+  created_at INTEGER NOT NULL
+);
+
+-- Computers set apart for running commands; see machines.ts. code is the pairing code, never shown again. info is what
+-- the machine last said about itself, problem why it could not be reached.
+CREATE TABLE IF NOT EXISTS machines (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  address TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  code TEXT NOT NULL,
+  info TEXT,
+  problem TEXT,
+  checked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
 -- What agents did with them.
 CREATE TABLE IF NOT EXISTS outside_calls (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -844,6 +872,24 @@ export class Db {
     // Which form of request its decision models take: 'openai', 'gemini' or 'systemone'. Null as its provider has it.
     add('connections', [['decision_form', 'TEXT']]);
     add('models', [['decision', 'INTEGER NOT NULL DEFAULT 0']]);
+    // ---- 0.23.0: how agents use their model, models that decide and write, and faster service ----
+    // What the user chose of effort, speed and other options, as JSON; see model-settings.ts. Null for the provider's defaults.
+    add('agents', [['settings', 'TEXT'],
+      // What a limited agent is: 'decision' for one that only answers. Null for one that writes, and for a model that can only be one of them.
+      ['kind', 'TEXT']]);
+    add('run_agents', [['settings', 'TEXT']]);
+    add('models', [
+      // 1 for a decision model that is an ordinary model as well.
+      ['writes', 'INTEGER NOT NULL DEFAULT 0'],
+      // What its provider charges for faster answers. Null when it has no such service, or its price is not known.
+      ['fast_input_rate', 'REAL'], ['fast_output_rate', 'REAL'],
+      // What the user says it is for, over what its name suggests; see kinds.ts. unit_rate is a price by the picture, minute or page.
+      ['kind', 'TEXT'], ['unit_rate', 'REAL']]);
+    // How many pictures, minutes or pages a request was, and the price of one when it was sent.
+    add('requests', [['units', 'REAL NOT NULL DEFAULT 0'], ['rate_unit', 'REAL NOT NULL DEFAULT 0']]);
+    // The machine agents can run commands on, as { id, name }. Null for none.
+    add('runs', [['machine', 'TEXT']]);
+    if (!this.get("SELECT 1 FROM workspaces WHERE path IS NULL")) this.run("INSERT INTO workspaces (id, name, path, created_at) VALUES ('main', 'Main', NULL, 0)");
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {
       this.raw.exec("UPDATE models SET max_output_tokens = 50000 WHERE max_output_tokens = 16000 AND connection_id IN (SELECT id FROM connections WHERE kind = 'managed')");
@@ -863,6 +909,12 @@ export class Db {
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 3) {
       this.raw.exec('UPDATE agents SET locked_at = (SELECT MIN(started_at) FROM requests WHERE requests.agent_id = agents.id AND requests.run_id IS NOT NULL) WHERE locked_at IS NULL');
       this.raw.exec('PRAGMA user_version = 3');
+    }
+    // Once only: GPT-6 Luna was taken for a decision model and nothing else. Agents that were made to answer stay so.
+    if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version === 3) {
+      this.raw.exec(`UPDATE agents SET kind = 'decision' WHERE EXISTS (SELECT 1 FROM models m WHERE m.connection_id = agents.connection_id AND m.model = agents.model AND m.decision = 1 AND m.model LIKE 'gpt-6-luna%')`);
+      this.raw.exec("UPDATE models SET writes = 1 WHERE decision = 1 AND model LIKE 'gpt-6-luna%'");
+      this.raw.exec('PRAGMA user_version = 4');
     }
   }
 

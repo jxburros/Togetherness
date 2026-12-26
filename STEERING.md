@@ -93,6 +93,20 @@ it says:
 - You cannot reach the internet. You can run code with run_code, and look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.
 ```
 
+**Agents can run commands on a machine**
+
+In place of:
+
+```
+- You cannot run code, open a browser or reach the internet.
+```
+
+it says:
+
+```
+- You cannot reach the internet. You can run commands on a separate computer with run_command.
+```
+
 **Agents can read on the internet**
 
 In place of:
@@ -158,6 +172,8 @@ it says:
 **Leaders, on a run with standby agents**: nothing changes in the standing prompt. Agents find it among their tools.
 
 **Standby agents**: nothing changes in the standing prompt. Agents find it among their tools.
+
+**Standby agents, some of which do one thing only (pictures, recordings, documents)**: nothing changes in the standing prompt. Agents find it among their tools.
 
 **Teammates' profiles or capabilities can be looked up**: nothing changes in the standing prompt. Agents find it among their tools.
 
@@ -583,6 +599,18 @@ Run a program and get what it prints. It runs by itself in a browser on a copy o
 - `keep` (list of string): Up to 10 files the program makes that should be put in the working folder if it succeeds, by their paths there. Possible kinds: text, PDF, PNG, JPEG, GIF, WebP, WAV, MP3, OGG, FLAC, M4A, MIDI, MP4, MOV and WebM. Earlier versions are kept only of text.
 - `args` (list of string): Arguments for the program, in process.argv or sys.argv.
 
+### `run_command`
+
+_With: Agents can run commands on a machine._
+
+```
+Run a command in a shell on (the machine), a separate computer for this. It runs Linux (x64). Installed: Node.js 22.13.0, Go 1.27.5. It works in your own copy of the working folder there, which is brought up to date before each command. What a command changes in files of the working folder is saved as your change. New files stay on that computer, where your next command finds them, except those named in keep. No internet, no input, and nothing goes on running once the command has ended.
+```
+
+- `command` (string, required): For example "go test ./..." or "cargo build && ./target/debug/app --help".
+- `seconds` (integer): When to stop it if it has not ended. 120 if left out, 900 at most.
+- `keep` (list of string): New files to put in the working folder, by their paths, a folder's path, or with * for any name. Possible kinds: text, PDF, PNG, JPEG, GIF, WebP, WAV, MP3, OGG, FLAC, M4A, MIDI, MP4, MOV and WebM.
+
 ### `read_web`
 
 _With: Agents can read on the internet._
@@ -720,10 +748,10 @@ Lets the team give one or more agents powers that are enforced, if it wants to. 
 
 ### `activate`
 
-_With: Leaders, on a run with standby agents; Standby agents._
+_With: Leaders, on a run with standby agents; Standby agents; Standby agents, some of which do one thing only (pictures, recordings, documents)._
 
 ```
-Standby agents are not on the team and do nothing until one is activated. With no arguments, lists them. With agent and task, activates one: it joins the team for the rest of the run and starts with what any agent starts with, plus the task. It reads the files and posts you point at itself. What you are blocked from, it is blocked from too.
+Standby agents are not on the team and do nothing until one is activated. With no arguments, lists them. With agent and task, activates one: it joins the team for the rest of the run and starts with what any agent starts with, plus the task. It reads the files and posts you point at itself. What you are blocked from, it is blocked from too. Some standby agents do one thing only, as the list says: they do not join the team, but do the task at once, give you the result and stand by again, as often as they are called on.
 ```
 
 - `agent` (string): Name of the standby agent.
@@ -734,6 +762,8 @@ Standby agents are not on the team and do nothing until one is activated. With n
 - `read_only` (list of string): Narrows it: the only files or folders it may read.
 - `without_tools` (list of string): Narrows it: tools it may not use.
 - `lift_limits` (boolean): With agent, for one you activated: ends what you narrowed it to.
+- `save_as` (string): For one that does one thing: where to put the result in the working folder, e.g. "art/cover.png". Without it a picture or sound gets a name of its own, and text is only given to you.
+- `shape` (string: "square", "wide", "tall"): For a picture. square if left out.
 
 ### `teammate_profile`
 
@@ -882,7 +912,7 @@ Notes, reminders and warnings that are put in front of one agent.
 - It never got a turn, so it has nothing to report on.
 - The app closed before the answer came.
 
-### Refusals (328)
+### Refusals (336)
 
 The answer to a tool call that was not carried out. Only the agent that made the call sees it.
 
@@ -910,6 +940,7 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - The file changed since the revision you gave, so nothing was done. changes_since shows the difference from that revision to the current one. Decide how to proceed, using current_revision.
 - Canceled: the run or this provider was stopped.
 - Nothing was run. Files can be kept once the opening round is over; until then leave out keep.
+- Nothing was done. Commands can be run once the opening round is over; you will be told when it is.
 - Nothing was done. {kit.name} can be used once the opening round is over; you will be told when it is.
 - "{outside.slice(0, 200)}" is outside the working folder. Use a path relative to it.
 - Not read. The team has reached its limit of pages from the internet in this run ({this.limits.maxWebPages}).
@@ -943,6 +974,11 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - A task may be at most {this.limits.maxPostChars} characters. Put more in a file and point at it.
 - There is no post #{missing}.
 - Not activated, and nothing was spent: {helper.name} could not read {kept.join(', ')}{by && kept.some((path) => !this.mayRead(by, path)) ? ', which you cannot read either' : narrow?.read ? ', which is outside what you narrowed it to' : ''}.
+- Nothing was done. {helper.name} can be called on once the opening round is over.
+- Say what {helper.name} is to do, as task. It {MAKERS[kind].does}.
+- {helper.name} cannot be called on.
+- You cannot read {file.path}, so {helper.name} cannot either.
+- There is no file {file.path}.
 - {helper.name} was not narrowed when it was activated.
 - {helper.activatedBy} narrowed what {helper.name} can do. Only {helper.activatedBy}, whoever activated {helper.activatedBy}, or an agent with the power "standby" can end that.
 - Only {helper.activatedBy} or an agent with the power "standby" can end what {helper.name} was narrowed to.
@@ -1142,6 +1178,8 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - {resolved.rel} is {(size / 1024 / 1024).toFixed(1)} MB; the most that can be opened is {most / 1024 / 1024} MB.
 - Nothing at {target.rel}.
 - The search took too long and was stopped at {file.path}. Use a simpler expression, or name a path.
+- There is no file {resolved.rel}.
+- {resolved.rel} is larger than 25 MB.
 - {resolved.rel} is a folder.
 - {resolved.rel} is a folder.
 - {resolved.rel} is not of a kind that can be kept, or its name has another ending than its content. These can: {KEEPABLE_WORDS}.
@@ -1259,7 +1297,7 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - {row.name} has no address to send requests to.
 - {row.name} answered {response.status}{said ? `: ${String(typeof said === 'string' ? said : JSON.stringify(said)).slice(0, 500)}` : ''}.
 
-### Other sentences in the same code (340)
+### Other sentences in the same code (347)
 
 Parts of briefings, updates, results and reviews, questions put to agents after a run, and some texts that only Jeffrey sees.
 
@@ -1314,6 +1352,11 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - Nothing was marked: responding goes with "posts".
 - {narrow.by} activated {narrow.by === agent.activatedBy ? 'you' : `the agent that activated you`} and narrowed what {narrow.by === agent.activatedBy ? 'you' : 'it'} can do, so you cannot {what === 'tool' ? `use ${target}` : `${what} ${target || 'the files'}`}. {narrowWords(narrow).join('; ')}.
 - The program did not make it.
+- {file.insteadOf} was there before the run and is not text, so it was left as it was. Your version of it is {file.path}.
+- The command deleted {ran.gone.slice(0, 20).join(', ')} from your copy. That does not delete files in the working folder; use delete_file for that.
+- Stopped after {checked.request.seconds} seconds.
+- Ended with {ran.code ?? 'no code'}.
+- It had not ended after {checked.request.seconds} seconds.
 - {file.insteadOf} was there before the run and is not text, so it was left as it was. Your version of it is {file.path}; go on with that one.
 - Not shown: it is not a PNG, JPEG, GIF or WebP.
 - Not shown: it is too large. Ask for a smaller one.
@@ -1335,6 +1378,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - Pass from_page {view.to + 1} for more.
 - Everyone has already responded to #{postId}, so this is an ordinary wait.
 - It answers posts that ask it to acknowledge, say yes or no or pick a choice. It cannot write.
+- {text.length - MAKER_TEXT_CHARS} more characters{saved ? ' are in the file' : '. Use save_as to have all of it'}.
 - {helper.name} {words}, as {narrow.by} narrowed it.
 - You were on standby and have been activated by {helper.activatedBy}{task.takeover ? ', to take over work' : ''}. You are on the team from now on.
 - Activated by {helper.activatedBy}.
@@ -1407,6 +1451,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - You are {agent.name}, an AI agent{run.teamSize > 1 ? ' on a team' : ''}. Jeffrey started the run and can read the board and post to it, but may not be watching.
 - - {has('read_global_board') || space || privately ? 'You share the message board and the working folder with your teammates.' : 'The message board and the working folder are the only things you share with your teammates.'} Nobody on the team sees your plain-text replies or your reasoning.
 - - You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.
+- - {has('read_web') ? 'You can read on the internet only with read_web; commands, programs and pages in the folder have no internet.' : 'You cannot reach the internet.'} You can run commands on a separate computer with run_command{has('run_code') ? ', run JavaScript and Python with run_code' : ''}{has('look_at_page') ? ', and look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page' : ''}.
 - - {has('read_web') ? 'You can read on the internet only with read_web; programs and pages in the folder have no internet.' : 'You cannot reach the internet.'} You can run code with run_code, and look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.
 - - {has('read_web') ? 'You cannot run code, and can read on the internet only with read_web; pages in the folder have no internet.' : 'You cannot run code or reach the internet.'} You can look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.
 - - You cannot run code or open a browser, and can read on the internet only with read_web.
@@ -1665,6 +1710,7 @@ What a new run starts with when nothing is chosen. A choice that is off gives ag
 - `diary`: off
 - `sharedSpace`: off
 - `runCode`: off
+- `commands`: on
 - `privateMessages`: off
 - `leaders`: off
 - `postsAs`: alerts

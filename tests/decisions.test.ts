@@ -57,7 +57,7 @@ describe('the three forms of request', () => {
     const { decider } = h!.app.runs;
     const many = Array.from({ length: 150 }, (_unused, index) => ({ text: `Question ${index}?`, options: ['yes', 'no'] }));
     expect((await decider.ask({ ref: model, runId: null, text: 'Short.', questions: many })).answers).toHaveLength(150);
-    expect(h!.fake.decisions.map((request) => request.questions.length)).toEqual([100, 50]);
+    expect(h!.fake.decisions.map((request) => request.questions.length)).toEqual([64, 64, 22]);
     // A question it declines has no answer; the rest do.
     expect((await decider.ask({ ref: model, runId: null, text: 'Short.', questions: [{ text: 'Which?', options: ['a', 'b', 'c'] }, { text: 'Is it?', options: ['yes', 'no'] }] })).answers.map((answer) => answer.choice)).toEqual([null, 'yes']);
     const before = h!.fake.decisions.length;
@@ -302,6 +302,7 @@ describe('what the app decides for itself', () => {
 describe('a decision model as a teammate', () => {
   const asking: Step[] = [
     does(
+      call('activate', { agent: 'Vera', task: 'Answer our questions.' }),
       call('post_message', { body: 'Vera, is the plan about a parser?', mentions: ['Vera'], ask: 'yes_no' }),
       call('post_message', { body: 'Vera, tabs or spaces?', mentions: ['Vera'], ask: 'choice', choices: ['tabs', 'spaces', 'both'], files: ['plan.md'] }),
       call('post_message', { body: 'Vera, please note this.', mentions: ['Vera'], ask: 'acknowledge' }),
@@ -317,7 +318,7 @@ describe('a decision model as a teammate', () => {
   async function withVera(voter: string) {
     const { conn, ids, model } = await setup({ brain: script({ Ada: asking }), decide });
     const vera = (await h!.api('POST', '/agents', { name: 'Vera', connectionId: conn, model: model.model, instructions: 'Prefer what is simple.' })).id;
-    const { id } = await start([ids.Ada!, ids.Bo!, vera], { leaders: true, capabilityView: 'all', decisions: { voter } });
+    const { id } = await start([ids.Ada!, ids.Bo!], { standbyIds: [vera], leaders: true, capabilityView: 'all', decisions: { voter } });
     return { id, vera, view: await runEnded(h!, id) };
   }
 
@@ -331,16 +332,16 @@ describe('a decision model as a teammate', () => {
     expect(noted.responses).toMatchObject([{ author: 'Vera', choice: null, note: null }]);
     // It is given the directive, its instructions, the board and the files a post points at.
     const asked = h!.fake.decisions.find((request) => /tabs or spaces/.test(request.questions[0]!.text))!;
-    expect(asked.text).toMatch(/^The directive of the team:\nBuild a parser\. Write tests for it\.\n\nInstructions for Vera, who answers:\nPrefer what is simple\.\n\nThe message board:\n#1 Ada/);
+    expect(asked.text).toMatch(/^The directive of the team:\nBuild a parser\. Write tests for it\.\n\nInstructions for Vera, who answers:\nPrefer what is simple\.\n\nThe message board:\n#1 Runner[^]*#2 Ada/);
     expect(asked.text).toContain('File plan.md:\nThe parser comes first.');
     // It makes no call of the kind agents make, and acknowledging takes none at all.
     expect(sentTo(h!, 'Vera')).toHaveLength(0);
     expect(h!.fake.decisions).toHaveLength(2);
     const results = await resultsOf(h!, id, 'Ada');
     // Teammates are told that it answers and cannot write.
-    expect(results[3]).toMatchObject({ ok: true, answers_only_what_a_post_asks: ['Vera'] });
-    expect(results[4].teammates.find((mate: any) => mate.name === 'Vera')).toMatchObject({ note: 'It answers posts that ask it to acknowledge, say yes or no or pick a choice. It cannot write.' });
-    expect(results[5]).toMatchObject({ ok: false, error: 'Vera only answers what posts ask and cannot write, so it cannot lead.' });
+    expect(results[4]).toMatchObject({ ok: true, answers_only_what_a_post_asks: ['Vera'] });
+    expect(results[5].teammates.find((mate: any) => mate.name === 'Vera')).toMatchObject({ note: 'It answers posts that ask it to acknowledge, say yes or no or pick a choice. It cannot write.' });
+    expect(results[6]).toMatchObject({ ok: false, error: 'Vera only answers what posts ask and cannot write, so it cannot lead.' });
     expect(textOf(sentTo(h!, 'Bo')[0]!)).toContain('- Vera: answers posts that ask it to acknowledge, say yes or no or pick a choice, and cannot write');
     // Its answers do not count as votes on this run: Ada and Bo are the team that votes.
     expect(view.leadership.vote).toMatchObject({ yes: ['Ada'], no: [] });
@@ -348,8 +349,7 @@ describe('a decision model as a teammate', () => {
     // It is an agent like any other to Jeffrey: with a timeline, and locked once it has been asked.
     expect(await h!.api('GET', `/agents/${vera}`)).toMatchObject({ decider: true, locked: true, history: [{ voter: true, decisions: 2 }] });
     // It takes no part in reviews and makes no first post, but a run needs somebody who can write.
-    await expect(start([vera])).rejects.toThrow(/at least one agent that can write/);
-    await expect(start([(await h!.api<any[]>('GET', '/agents'))[0].id], { standbyIds: [vera] })).rejects.toThrow(/Vera is a decision model.*cannot stand by/);
+    await expect(start([vera])).rejects.toThrow(/Vera does one thing only, so it stands by/);
   });
 
   it('votes about leaders and rules when the run counts its answers as votes', async () => {

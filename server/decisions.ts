@@ -28,15 +28,24 @@ export const FORM_WORDS: Record<DecisionForm, string> = { openai: "OpenAI's Deci
 const LIMITS: Record<DecisionForm, { questions: number; options: number; tokens: number }> = {
   openai: { questions: 400, options: 255, tokens: 200_000 },
   gemini: { questions: 1000, options: 255, tokens: 200_000 },
-  systemone: { questions: 100, options: 26, tokens: 30_000 },
+  systemone: { questions: 64, options: 26, tokens: 30_000 },
 };
+/** Models that take less text than their listing says. */
+const TOKENS_OF: Array<[RegExp, number]> = [[/^nimble(?=$|[-:])/i, 8192]];
+/** Those Ollama offers whose names do not say that they only decide. */
+const OLLAMA_DECIDERS = /^(?:nimble|tev1|laya|kev|clef|d1|d3|strands-decider|pplx-decider|autotrust-jev)(?=$|[-.:])/i;
 
 /** The form a provider's own endpoint takes. Any other connection has to be told. */
 const BY_PROVIDER: Record<string, DecisionForm> = { openai: 'openai', google: 'gemini', ollama: 'systemone' };
 
 /** Whether a model looks like a decision model by its name. The user has the last word, on the connection. */
-export function looksLikeDecision(model: string): boolean {
-  return /(^|[-_/:.])(decision|decisions|systemone|jev|clef)([-_/:.\d]|$)/i.test(model) || /^gpt-6-luna/i.test(model);
+export function looksLikeDecision(model: string, provider = ''): boolean {
+  return /(^|[-_/:.])(decision|decisions|decider|systemone|jev|clef)([-_/:.\d]|$)/i.test(model) || alsoWrites(model) || (provider === 'ollama' && OLLAMA_DECIDERS.test(model.replace(/^.*\//, '')));
+}
+
+/** The model OpenAI's Decisions API takes is an ordinary one as well: an agent of it can do either. */
+export function alsoWrites(model: string): boolean {
+  return /^gpt-6-luna(?:-\d{4}-\d{2}-\d{2})?$/i.test(model);
 }
 
 export interface DecisionRef { connectionId: string; model: string }
@@ -86,7 +95,7 @@ function openaiWire(base: string, key: string | null, model: string, text: strin
     body: {
       model, input: text,
       questions: questions.map((question, index) => (isYesNo(question.options) ? { type: 'predicate', name: `q${index}`, instructions: question.text }
-        : question.ordered ? { type: 'score', name: `q${index}`, instructions: question.text, levels: question.options.map((label) => ({ label })) }
+        : question.ordered && question.options.length <= 10 ? { type: 'score', name: `q${index}`, instructions: question.text, levels: question.options.map((label) => ({ label })) }
           : { type: 'choice', name: `q${index}`, instructions: question.text, choices: question.options.map((value) => ({ value })) })),
     },
     read: (reply) => ({
@@ -176,7 +185,8 @@ export class Decider {
     const form = row ? this.formOf(row) : null;
     const known = storedFacts(this.providers.models(ref.connectionId).find((candidate) => candidate.model === ref.model)?.facts).context;
     const limits = LIMITS[form ?? 'systemone'];
-    return { ...limits, tokens: known ?? limits.tokens };
+    const less = TOKENS_OF.find(([name]) => name.test(ref.model))?.[1];
+    return { ...limits, tokens: Math.min(known ?? limits.tokens, less ?? Infinity) };
   }
 
   /**

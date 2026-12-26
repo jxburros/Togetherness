@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { kindsOf } from '../server/kinds.js';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { detectedCapabilities, reportedCapabilities } from '../server/capabilities.js';
@@ -20,7 +21,8 @@ describe('finding out what a model can do', () => {
     const unknown: string[] = [];
     for (const { provider, model } of entries) {
       // OpenRouter reports what its models can do when they are listed.
-      if (provider === 'openrouter') continue;
+      // Those that do one thing, such as making pictures, use no tools.
+      if (provider === 'openrouter' || !kindsOf(provider, model).includes('full')) continue;
       const { tools } = detectedCapabilities(provider, model, null);
       if (tools === undefined) unknown.push(model);
       else expect(tools, `${provider} ${model}`).toBe(true);
@@ -56,7 +58,7 @@ describe('finding out what a model can do', () => {
     const { id } = await h.api('POST', '/connections', { name: 'Kimi', provider: 'moonshot', apiKey: 'k', capNoMore: 1, capStop: 2 });
     await h.api('PUT', `/connections/${id}/models`, { model: 'one' });
     expect(h.app.providers.capabilitiesOf(id, 'one')).toEqual({ text: true });
-    expect((await h.api('GET', `/connections/${id}/available-models`)).models).toEqual(['one', 'two']);
+    expect((await h.api('GET', `/connections/${id}/available-models`)).models.map((model: any) => model.model)).toEqual(['one', 'two']);
     await h.api('PUT', `/connections/${id}/models`, { model: 'two' });
     const [connection] = await h.api('GET', '/connections');
     expect(connection.models.map((model: any) => model.capabilities)).toEqual(Array(2).fill({ text: true, vision: true, reasoning: false }));

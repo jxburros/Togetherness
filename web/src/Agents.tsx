@@ -1,6 +1,9 @@
 import { useState } from 'react';
-import { FREE_FILTERS, GROUPS, NO_FILTERS, SORTS, USED_FILTERS, badgesIn, groupsOf, listed, matches, sorted, type Filters, type Group, type Listed, type Sort } from './agent-list';
-import { api, count, day, useAction, useLive } from './api';
+import { KIND_DOES, KIND_WORDS, type AgentKind, FREE_FILTERS, GROUPS, NO_FILTERS, SORTS, USED_FILTERS, badgesIn, groupsOf, listed, matches, sorted, type Filters, type Group, type Listed, type Sort } from './agent-list';
+import { api, count, day, spending, useAction, useLive, type Spent } from './api';
+import { SettingsFields, cleaned, settingsLine, type ModelSettings } from './ModelSettings';
+import { Dialog, Hint, Segments } from './ui';
+import { modelLink } from './Models';
 import { BadgeCounts, useBadges, type Badge, type BadgeCount } from './Badges';
 import { AgentIcon, type Look } from './Blocks';
 import { CapabilityFields, type Capabilities } from './Capabilities';
@@ -29,6 +32,11 @@ export interface AgentView extends Look {
   starred: boolean;
   /** Out of the way: not offered on New run. */
   archived: boolean;
+  /** What it does, for one that does a single thing. */
+  kind: Exclude<AgentKind, 'full'> | null;
+  settings: ModelSettings;
+  /** Everything it ever cost, by currency. */
+  spent: Spent[];
   runs: number;
   lastRunAt: number | null;
   diaryEntries: number;
@@ -109,12 +117,13 @@ export function Agents({ go }: { go: (route: string) => void }) {
   const models = [...new Set(mine.map((agent) => agent.model))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const used = (connections.data ?? []).filter((connection) => mine.some((agent) => agent.connectionId === connection.id));
   const had = badgesIn(mine, badges);
+  const kinds = (Object.keys(KIND_WORDS) as AgentKind[]).filter((kind) => mine.some((agent) => (agent.kind ?? 'full') === kind));
   // What is no longer there narrows nothing.
   const filters: Filters = {
-    ...view.filters, tags: view.filters.tags.filter((tag) => mine.some((agent) => agent.tags.includes(tag))), model: models.includes(view.filters.model) ? view.filters.model : '',
+    ...view.filters, kind: view.filters.kind && kinds.includes(view.filters.kind) ? view.filters.kind : '', tags: view.filters.tags.filter((tag) => mine.some((agent) => agent.tags.includes(tag))), model: models.includes(view.filters.model) ? view.filters.model : '',
     connection: used.some((connection) => connection.id === view.filters.connection) ? view.filters.connection : '', badge: had.some((badge) => badge.key === view.filters.badge) ? view.filters.badge : '',
   };
-  const narrowed = [filters.connection, filters.model, filters.free, filters.used, filters.badge].filter(Boolean).length + filters.tags.length + Number(filters.starred);
+  const narrowed = [filters.connection, filters.model, filters.free, filters.used, filters.badge, filters.kind].filter(Boolean).length + filters.tags.length + Number(filters.starred);
   const list = listed(mine, connections.data ?? []);
   const shown = sorted(list.filter((one) => matches(one, filters)), view.sort, view.back);
   const groups = groupsOf(shown, view.group);
@@ -128,7 +137,8 @@ export function Agents({ go }: { go: (route: string) => void }) {
   const props = { badges, tick, onStar: star };
 
   return (
-    <section>
+    <section className="fit">
+      <div className="page-top">
       <div className="row between wrap">
         <h1>Agents</h1>
         <div className="row wrap">
@@ -137,18 +147,19 @@ export function Agents({ go }: { go: (route: string) => void }) {
         </div>
       </div>
       {connections.data && !ready ? <div className="empty">Add a provider connection with at least one model first.</div> : null}
-      {adding && connections.data ? <AgentForm agent={null} agents={everyone} connections={connections.data} onDone={(id) => { setAdding(false); if (id) go(`/agents/${id}`); }} /> : null}
+      {adding && connections.data ? <Dialog wide title="New agent" onClose={() => setAdding(false)}><AgentForm agent={null} agents={everyone} connections={connections.data} onDone={(id) => { setAdding(false); if (id) go(`/agents/${id}`); }} /></Dialog> : null}
       {agents.data?.length === 0 && !adding ? <div className="empty">No agents yet. An agent is a name, a model and instructions.</div> : null}
       {everyone.length > 1 ? (
         <>
           <div className="row wrap list-tools">
-            <input type="search" className="grow" aria-label="Find an agent" placeholder="Find by name, tag, model, connection or instructions" value={filters.search} onChange={(event) => filter({ search: event.target.value })} />
+            <input type="search" className="grow" aria-label="Find an agent" placeholder="Find by name, tag, model, connection or description" value={filters.search} onChange={(event) => filter({ search: event.target.value })} />
             {select('Sort by', view.sort, SORTS, (sort: Sort) => change({ sort, back: false }))}
             <button className="btn icon-btn" aria-label={view.back ? 'Usual order' : 'Reverse the order'} title={view.back ? 'Usual order' : 'Reverse the order'} aria-pressed={view.back} onClick={() => change({ back: !view.back })}>{view.back ? '↑' : '↓'}</button>
             {select('Group by', view.group, GROUPS, (group: Group) => change({ group }))}
             <div className="row segments" role="group" aria-label="Show as">{SHOWS.map(([key, title]) => <button key={key} className={`btn chipbtn ${view.show === key ? 'on' : ''}`} aria-pressed={view.show === key} onClick={() => change({ show: key })}>{title}</button>)}</div>
           </div>
           <div className="row wrap list-tools">
+            {kinds.length > 1 ? <Segments label="Kind of agent" at={filters.kind} onPick={(kind) => filter({ kind })} items={[['', 'All'], ...kinds.map((kind): [AgentKind, string] => [kind, `${KIND_WORDS[kind]} ${mine.filter((agent) => (agent.kind ?? 'full') === kind).length}`])]} /> : null}
             <button className={`btn chipbtn ${filters.starred ? 'on' : ''}`} aria-pressed={filters.starred} onClick={() => filter({ starred: !filters.starred })}>★ Starred</button>
             <button className={`btn chipbtn ${filters.free === 'now' ? 'on' : ''}`} aria-pressed={filters.free === 'now'} onClick={() => filter({ free: filters.free === 'now' ? '' : 'now' })}>Free now</button>
             <TagFilter agents={mine} chosen={filters.tags} onChange={(tags) => filter({ tags })} />
@@ -181,6 +192,8 @@ export function Agents({ go }: { go: (route: string) => void }) {
       ) : null}
       {action.error ? <p className="error">{action.error}</p> : null}
       {archive && archived.length ? <p className="small muted">Archived agents are not offered on New run. Everything else about them stays.</p> : null}
+      </div>
+      <div className="pane">
       {shown.length ? groups.map(([title, members]) => {
         const body = view.show === 'table' ? <AgentTable list={members} sort={view.sort} back={view.back} onSort={(sort) => change({ sort, back: sort === view.sort ? !view.back : false })} {...props} /> : view.show === 'cards' ? <AgentCards list={members} {...props} /> : <AgentRows list={members} {...props} />;
         return title === null ? <div key="">{body}</div> : <details key={`${view.group} ${title}`} open className="agent-group"><summary><h2>{title}</h2> <span className="muted small">{members.length}</span></summary>{body}</details>;
@@ -193,9 +206,20 @@ export function Agents({ go }: { go: (route: string) => void }) {
           <ul className="plain">{deleted.data.map((agent) => <li key={agent.id}><a className="face" href={`#/agents/${agent.id}`}><AgentIcon agent={agent} size={26} /> {agent.name}</a><span className="small muted">{count(agent.runs, 'run')}</span></li>)}</ul>
         </details>
       ) : null}
+      </div>
     </section>
   );
 }
+
+const dollars = (value: number) => (value === 0 ? 'free' : `$${value < 1 && Number(value.toFixed(2)) === value ? value.toFixed(2) : value}`);
+/** What its model costs, in and out, for a million tokens. */
+function Price({ one }: { one: Listed }) {
+  if (one.connection?.kind === 'local') return <>Local</>;
+  if (one.unit) return <span>{dollars(one.unit.rate)} <span className="muted">a {one.unit.per}</span></span>;
+  if (!one.rates) return <span className="muted">No price</span>;
+  return <span title="For a million tokens, read and written">{dollars(one.rates.input)} / {dollars(one.rates.output)}{one.agent.settings.fast && one.rates.input === one.connection?.models.find((model) => model.model === one.agent.model)?.fastRates?.input ? <span className="muted"> fast</span> : null}</span>;
+}
+const Paid = ({ agent }: { agent: AgentView }) => (agent.spent.length ? <>{spending(agent.spent)}</> : <span className="muted">-</span>);
 
 interface ListProps { list: Listed[]; badges: Badge[]; tick: { has: (id: string) => boolean; set: (id: string, on: boolean) => void } | null; onStar: (agent: AgentView) => void }
 
@@ -208,35 +232,36 @@ const lastUsed = (agent: AgentView) => (agent.runs ? <>{count(agent.runs, 'run')
 function AgentRows({ list, badges, tick, onStar }: ListProps) {
   return (
     <ul className="list">
-      {list.map(({ agent, connection, free }) => (
+      {list.map(({ agent, connection, free }, index) => (
         <li key={agent.id} className="list-row agent-row">
           <Tick agent={agent} tick={tick} size={40} />
-          <div><a className="list-name" href={`#/agents/${agent.id}`}>{agent.name}</a> <Star agent={agent} onStar={onStar} />{agent.sunsetAt ? <span className="chip idle">Sunset</span> : null}<div className="small muted">{agent.model}{agent.lead ? `, led by ${agent.lead.model}` : ''} · {connection?.name ?? 'missing connection'}{agent.version > 1 ? ` · version ${agent.version}` : ''}</div></div>
-          <p className="two-lines small">{agent.instructions || <span className="muted">No instructions</span>}</p>
+          <div><a className="list-name" href={`#/agents/${agent.id}`}>{agent.name}</a> <Star agent={agent} onStar={onStar} />{agent.sunsetAt ? <span className="chip idle">Sunset</span> : null}{agent.kind ? <span className="chip">{KIND_WORDS[agent.kind]}</span> : null}<div className="small muted">{agent.model}{agent.lead ? `, led by ${agent.lead.model}` : ''} · {connection?.name ?? 'missing connection'}{agent.version > 1 ? ` · version ${agent.version}` : ''}</div></div>
+          <p className="two-lines small">{agent.description || <span className="muted">No description</span>}</p>
           <div className="marks-cell"><FreeChip free={free} />{agent.tags.map((tag) => <span key={tag} className="chip">{tag}</span>)}<BadgeCounts counts={agent.badges} badges={badges} small /></div>
-          <div className="small">{lastUsed(agent)}</div>
+          <div className="small num"><Price one={list[index]!} />{list[index]!.unit ? null : <div className="muted">in / out</div>}</div>
+          <div className="small num"><strong><Paid agent={agent} /></strong><div className="muted">paid so far</div></div>
+          <div className="small num">{lastUsed(agent)}</div>
         </li>
       ))}
     </ul>
   );
 }
 
-const COLUMNS: Array<[Sort, string]> = [['name', 'Name'], ['model', 'Model'], ['connection', 'Connection'], ['free', 'Free usage'], ['price', 'Price in / out'], ['runs', 'Runs'], ['recent', 'Used last'], ['added', 'Added'], ['badges', 'Badges']];
+const COLUMNS: Array<[Sort, string]> = [['name', 'Name'], ['model', 'Model'], ['connection', 'Connection'], ['free', 'Free usage'], ['price', 'Price in / out'], ['paid', 'Paid so far'], ['runs', 'Runs'], ['recent', 'Used last'], ['added', 'Added'], ['badges', 'Badges']];
 
 /** The most agents on a screen, with every column to sort by. */
 function AgentTable({ list, badges, tick, onStar, sort, back, onSort }: ListProps & { sort: Sort; back: boolean; onSort: (sort: Sort) => void }) {
-  const rate = (value: number | null | undefined) => (value === null || value === undefined ? '-' : String(value));
   // Dates, runs, badges and free usage begin with the most.
-  const down = (key: Sort) => ['recent', 'runs', 'added', 'badges', 'free'].includes(key) !== back;
+  const down = (key: Sort) => ['recent', 'runs', 'added', 'badges', 'free', 'paid'].includes(key) !== back;
   return (
     <div className="scroll"><table className="table dense agent-table">
       <thead><tr>{COLUMNS.map(([key, title]) => <th key={key} scope="col" aria-sort={sort === key ? (down(key) ? 'descending' : 'ascending') : undefined}><button onClick={() => onSort(key)}>{title}{sort === key ? <span aria-hidden="true"> {down(key) ? '↓' : '↑'}</span> : null}</button></th>)}<th scope="col">Tags</th></tr></thead>
-      <tbody>{list.map(({ agent, connection, free }) => {
-        const model = connection?.models.find((candidate) => candidate.model === agent.model);
+      <tbody>{list.map((one) => {
+        const { agent, connection, free } = one;
         return (
           <tr key={agent.id}>
             <td><span className="row name-cell"><Tick agent={agent} tick={tick} size={24} /><a href={`#/agents/${agent.id}`}><strong>{agent.name}</strong></a><Star agent={agent} onStar={onStar} />{agent.sunsetAt ? <span className="chip idle">Sunset</span> : null}</span></td>
-            <td>{agent.model}</td><td>{connection?.name ?? 'missing'}</td><td><FreeChip free={free} /></td><td className="nowrap">{rate(model?.inputRate)} / {rate(model?.outputRate)}</td>
+            <td>{agent.model}</td><td>{connection?.name ?? 'missing'}</td><td><FreeChip free={free} /></td><td className="nowrap"><Price one={one} /></td><td><Paid agent={agent} /></td>
             <td>{agent.runs}</td><td className="nowrap">{agent.lastRunAt ? day(agent.lastRunAt) : <span className="muted">Never</span>}</td><td className="nowrap">{day(agent.createdAt)}</td>
             <td><BadgeCounts counts={agent.badges} badges={badges} small /></td><td>{agent.tags.join(', ')}</td>
           </tr>
@@ -249,11 +274,12 @@ function AgentTable({ list, badges, tick, onStar, sort, back, onSort }: ListProp
 function AgentCards({ list, badges, tick, onStar }: ListProps) {
   return (
     <ul className="agent-cards">
-      {list.map(({ agent, connection, free }) => (
+      {list.map(({ agent, connection, free }, index) => (
         <li key={agent.id}>
           <div className="row"><Tick agent={agent} tick={tick} size={40} /><div className="grow-none"><a className="list-name" href={`#/agents/${agent.id}`}>{agent.name}</a>{agent.sunsetAt ? <span className="chip idle">Sunset</span> : null}<div className="small muted one-line">{agent.model}</div></div><Star agent={agent} onStar={onStar} /></div>
-          <p className="two-lines small">{agent.instructions || <span className="muted">No instructions</span>}</p>
+          <p className="two-lines small">{agent.description || <span className="muted">No description</span>}</p>
           <div className="marks-cell"><FreeChip free={free} />{agent.tags.map((tag) => <span key={tag} className="chip">{tag}</span>)}<BadgeCounts counts={agent.badges} badges={badges} small /></div>
+          <div className="small row between"><span><Price one={list[index]!} /></span><strong><Paid agent={agent} /></strong></div>
           <div className="small muted">{connection?.name ?? 'Missing connection'} · {lastUsed(agent)}</div>
         </li>
       ))}
@@ -278,6 +304,9 @@ export function AgentForm({ agent, agents, connections, onDone, onSuccessor }: {
   // What makes a locked agent who it is can only be changed once it is unlocked.
   const [unlocked, setUnlocked] = useState(false);
   const [unlock, setUnlock] = useState<Unlock>({ kind: '', reason: '' });
+  const [settings, setSettings] = useState<ModelSettings & { extraText?: string }>(agent?.settings ?? {});
+  const [asDecision, setAsDecision] = useState(agent?.kind === 'decision');
+  const [description, setDescription] = useState('');
   const action = useAction();
   // The server gives a new agent the first block nobody has; show the same one here.
   let look = agent?.look ?? 0;
@@ -289,7 +318,11 @@ export function AgentForm({ agent, agents, connections, onDone, onSuccessor }: {
 
   const leaders = decisionModels(connections);
   const chosenLead = leaders.some((one) => one.key === lead) ? lead : '';
-  const isDecider = !!models.find((candidate) => candidate.model === chosenModel)?.decision;
+  const about = models.find((candidate) => candidate.model === chosenModel);
+  // A model that does both is what the agent is made to be.
+  const isDecider = !!about?.decision && (!about.writes || asDecision);
+  // One that does a single thing: what, or null.
+  const maker = about && !about.decision && about.kinds[0] !== 'full' ? about.kinds[0]! : null;
   const locked = !!agent?.locked;
   const frozen = locked && !unlocked;
   const modelWords = (id: string, name: string) => `${name} on ${connections.find((connection) => connection.id === id)?.name ?? 'a missing connection'}`;
@@ -301,28 +334,29 @@ export function AgentForm({ agent, agents, connections, onDone, onSuccessor }: {
     ...(modelChanged ? [{ field: 'model', before: modelWords(agent.connectionId, agent.model), after: modelWords(connectionId, chosenModel) }] : []),
     ...(agent.instructions !== instructions ? [{ field: 'instructions', before: agent.instructions, after: instructions }] : []),
     ...(hand(modelChanged ? {} : agent.capabilitiesByHand) !== hand(capabilitiesByHand) ? [{ field: 'capabilities', before: hand(agent.capabilitiesByHand), after: hand(capabilitiesByHand) }] : []),
+    ...(settingsLine(modelChanged ? {} : { ...agent.settings, fast: undefined }) !== settingsLine({ ...settings, fast: undefined }) ? [{ field: 'settings', before: settingsLine({ ...agent.settings, fast: undefined }) || 'As its provider has it', after: settingsLine({ ...settings, fast: undefined }) || 'As its provider has it' }] : []),
+    ...(!modelChanged && (agent.kind === 'decision') !== isDecider ? [{ field: 'kind', before: agent.kind === 'decision' ? 'Only answers' : 'Reads and writes', after: isDecider ? 'Only answers' : 'Reads and writes' }] : []),
     ...((agent.lead ? JSON.stringify(agent.lead) : '') !== chosenLead ? [{ field: 'lead', before: agent.lead ? leadWords(JSON.stringify(agent.lead)) || agent.lead.model : '', after: leadWords(chosenLead) }] : []),
   ];
 
   const save = () => action.run(async () => {
-    const body = { name, connectionId, model: chosenModel, instructions, picture, capabilitiesByHand, tags, mayMove, lead: chosenLead && !isDecider ? JSON.parse(chosenLead) : null, ...(changes.length ? { unlock } : {}) };
+    const body = { name, connectionId, model: chosenModel, instructions, picture, capabilitiesByHand, tags, mayMove, settings: isDecider || maker ? {} : cleaned(settings), kind: about?.writes && about.decision && asDecision ? 'decision' : null, ...(agent ? {} : { description }), lead: chosenLead && !isDecider && !maker ? JSON.parse(chosenLead) : null, ...(changes.length ? { unlock } : {}) };
     if (agent) await api('PATCH', `/agents/${agent.id}`, body);
     onDone(agent ? undefined : (await api<{ id: string }>('POST', '/agents', body)).id);
   });
 
   return (
-    <div className="card form">
-      <h2>{agent ? `Edit ${agent.name}` : 'New agent'}</h2>
+    <div className={agent ? 'card form agent-form' : 'agent-form'}>
+      {agent ? <h2>Edit {agent.name}</h2> : null}
       <div className="picture-field">
-        <AgentIcon agent={{ look, picture: agent?.picture ?? null }} src={picture} size={88} />
-        <div>
+        <AgentIcon agent={{ look, picture: agent?.picture ?? null }} src={picture} size={56} />
+        <div className="helped">
           <div className="row wrap">
             <label className="btn upload">
               {hasPicture ? 'Change picture' : 'Upload a picture'}
               <input
                 type="file"
                 accept="image/*"
-                aria-describedby="picture-hint"
                 onChange={(event) => {
                   const file = event.target.files?.[0];
                   event.target.value = '';
@@ -332,7 +366,7 @@ export function AgentForm({ agent, agents, connections, onDone, onSuccessor }: {
             </label>
             {hasPicture ? <button className="btn" onClick={() => setPicture(null)}>Use the default block</button> : null}
           </div>
-          <p id="picture-hint" className="hint">Optional. Any image, cropped to a square. The agent keeps its block's colours around the picture. Only you see it; it is never sent to a model.</p>
+          <Hint about="pictures">Optional. Any image, cropped to a square. The agent keeps its block's colours around the picture. Only you see it; it is never sent to a model.</Hint>
         </div>
       </div>
       {locked ? (
@@ -356,30 +390,39 @@ export function AgentForm({ agent, agents, connections, onDone, onSuccessor }: {
             {models.map((candidate) => <option key={candidate.model} value={candidate.model}>{candidate.model}</option>)}
           </select>
         </label>
-        {chosenModel ? <p className="full small muted"><ModelLine connection={connections.find((connection) => connection.id === connectionId)} model={chosenModel} /></p> : null}
-        {isDecider ? <p className="full small">This is a decision model. As a teammate it acknowledges posts, answers yes or no and picks from choices, with its probability shown, and it votes. It cannot post, change files, lead or make the handoff, and it cannot stand by. Instructions are not sent to it.</p> : null}
-        <label className="full">Instructions
-          <textarea rows={6} value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Context, role or personality. Only this agent sees it." />
-        </label>
-        {!isDecider && (leaders.length || chosenLead) ? (
-          <label className="full">Led by a decision model <span className="muted">(an experiment)</span>
+        {chosenModel ? <p className="full small muted"><ModelLine connection={connections.find((connection) => connection.id === connectionId)} model={chosenModel} /> <a href={modelLink(chosenModel)}>Your history with it</a></p> : null}
+        {about?.decision && about.writes ? (
+          <label>What it does here
+            <select value={asDecision ? 'decision' : 'full'} onChange={(event) => setAsDecision(event.target.value === 'decision')}><option value="full">Reads, writes and uses tools</option><option value="decision">Only answers, as a decision model</option></select>
+          </label>
+        ) : null}
+        {isDecider || maker || !about ? null : <SettingsFields model={about} settings={settings} onChange={setSettings} />}
+        {isDecider ? <p className="full small">This is a decision model. It stands by until the team activates it. From then on it acknowledges posts, answers yes or no and picks from choices, with its probability shown, and it votes. It cannot post, change files, lead or make the handoff.</p> : null}
+        {maker ? <p className="full small">{maker in KIND_DOES ? `This one ${KIND_DOES[maker as 'image']}. It stands by, does what the team asks, gives back the result and stands by again. It is no teammate, and reads nothing else.` : 'The app has no use for this model on a run yet.'}</p> : null}
+        {agent ? null : <label className="full">Description<textarea rows={2} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="For you: what it is good at. A run can show it to teammates if you choose so." /></label>}
+        {maker === 'transcribe' || maker === 'document' ? null : <label className="full">{maker === 'speech' ? 'Voice' : 'Instructions'}
+          {maker === 'speech' ? <input value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="A voice your provider has, such as alloy" />
+            : <textarea rows={5} value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder={maker ? 'Added to every task, such as a style that all its pictures share.' : 'Context, role or personality. Only this agent sees it.'} />}
+        </label>}
+        {!isDecider && !maker && (leaders.length || chosenLead) ? (
+          <label className="full">Led by a decision model 
             <select value={chosenLead} onChange={(event) => setLead(event.target.value)}><option value="">No</option>{leaders.map((one) => <option key={one.key} value={one.key}>{one.text}</option>)}</select>
-            <span className="hint">The decision model picks each next step from the tools and teammates there are, and this agent's own model writes what the step needs. The two together are one agent and are locked together. Compare it with the same model working alone.</span>
+            <Hint about="agents led by a decision model">The decision model picks each next step from the tools and teammates there are, and this agent's own model writes what the step needs. The two together are one agent and are locked together. Compare it with the same model working alone.</Hint>
           </label>
         ) : null}
       </div>
-      <CapabilityFields
+      {maker ? null : <CapabilityFields
         detected={models.find((candidate) => candidate.model === chosenModel)?.capabilities ?? {}}
         byHand={capabilitiesByHand}
         onChange={(values) => setByHand({ model: modelKey, values })}
-      />
+      />}
       </fieldset>
       {locked && unlocked ? (changes.length
         ? <UnlockPanel agent={agent!} changes={changes} unlock={unlock} onChange={setUnlock} modelChanged={modelChanged} onSuccessor={onSuccessor} />
         : <p className="notice">Unlocked. Change what needs changing above. You are then asked whether it is a correction or a real change.</p>) : null}
       <div className="fields">
         <TagField tags={tags} known={tagCounts(agents).map(([tag]) => tag)} onChange={setTags} />
-        {isDecider ? null : (
+        {isDecider || maker ? null : (
           <label className="check full"><input type="checkbox" checked={!mayMove} onChange={(event) => setMayMove(!event.target.checked)} /> <span>Never goes on with another model<br /><span className="muted small">A run can let an agent whose free usage is gone go on with another model. That changes who it is for the rest of that run. With this ticked, this agent stops instead, and its work can go to another agent.</span></span></label>
         )}
       </div>
