@@ -7,6 +7,7 @@ import { agentName, type Brain, type FakeReply, type FakeRequest } from '../serv
 import { Leadership } from '../server/leadership.js';
 import { LEADER_TOOL, PRIVATE_TOOL } from '../server/runner/tools.js';
 import { harness, runEnded, type Harness } from './helpers.js';
+import { namesOf } from './script.js';
 
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
@@ -67,14 +68,13 @@ describe('private messages', () => {
   it('are not mentioned unless the run has them, and never in the standing prompt', async () => {
     const plainRun = await run(['Ada', 'Bo'], {}, {});
     await runEnded(h!, plainRun);
-    const plain = JSON.parse(h!.fake.rawBodies[0]!);
-    expect(plain.tools.map((tool: any) => tool.function.name)).not.toContain('send_private_message');
-    expect(plain.tools.map((tool: any) => tool.function.name)).not.toContain('team_leader');
+    expect(namesOf(h!)).not.toContain('send_private_message');
+    expect(namesOf(h!)).not.toContain('team_leader');
     await h!.close();
     const fullRun = await run(['Ada', 'Bo'], {}, { privateMessages: true, leaders: true });
     await runEnded(h!, fullRun);
     const body = JSON.parse(h!.fake.rawBodies[0]!);
-    expect(body.tools.map((tool: any) => tool.function.name)).toEqual(expect.arrayContaining(['send_private_message', 'team_leader']));
+    expect(namesOf(h!)).toEqual(expect.arrayContaining(['send_private_message', 'team_leader']));
     expect(JSON.stringify(body.messages)).not.toMatch(/leader|private message|only things you share/i);
     expect(PRIVATE_TOOL.description).toContain('Jeffrey can see it');
     expect(LEADER_TOOL.description).not.toMatch(/if it wants|should|has to/);

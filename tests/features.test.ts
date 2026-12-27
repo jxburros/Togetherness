@@ -6,9 +6,9 @@ import { agentName, callsMade, lastToolResult, turnStart, type Brain, type FakeR
 import { argumentFragments, createSseTap } from '../server/meter.js';
 import { offlinePolicy, reachesInternet } from '../server/providers.js';
 import { bundledCatalog } from '../server/rates.js';
-import { TOOL_SCHEMAS } from '../server/runner/tools.js';
 import { ConflictError, FileError, Workspace } from '../server/workspace.js';
 import { harness, runEnded, tempDir, type Harness } from './helpers.js';
+import { namesOf } from './script.js';
 
 let h: Harness | undefined;
 afterEach(async () => {
@@ -254,8 +254,8 @@ describe('no internet access for agents', () => {
     const { id } = await h.api('POST', '/runs', { directive: 'Build.', agentIds: [await h.addAgent('Ada', conn), await h.addAgent('Bo', conn)], folder: h.folder });
     await runEnded(h, id);
     const allowedKeys = new Set(['model', 'messages', 'stream', 'stream_options', 'tools', 'tool_choice', 'max_tokens', 'max_completion_tokens', 'prompt_cache_key']);
-    const ours = TOOL_SCHEMAS.map((tool) => tool.name).sort();
-    expect(ours).toEqual(['check_clock', 'compare_versions', 'delete_file', 'edit_file', 'finish_turn', 'list_files', 'move_file', 'post_message', 'read_file', 'read_media', 'respond_to_post', 'search_files', 'write_file']);
+    const ours = ['delete_file', 'edit_file', 'features', 'finish_turn', 'move_file', 'post_message', 'read_folder', 'respond_to_post', 'use_feature', 'write_file'];
+    expect(namesOf(h).filter((name) => !ours.includes(name))).toEqual(['check_clock']);
     expect(h.fake.rawBodies.length).toBeGreaterThan(5);
     for (const raw of h.fake.rawBodies) {
       const body = JSON.parse(raw) as Record<string, any>;

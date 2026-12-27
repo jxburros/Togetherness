@@ -2,6 +2,7 @@ import type { ToolSchema } from '@jxburros/ai-nugget';
 import { formatFileRef, type Notification, type PostView } from '../board.js';
 import { describeCapabilities, type Capabilities, type CapabilityView } from '../capabilities.js';
 import { describeFacts, type ToldFacts } from '../facts.js';
+import { KIT_NOTE } from './features.js';
 import { profileLines, type ShownProfile } from '../agents.js';
 import type { FileNews } from './awareness.js';
 
@@ -45,9 +46,13 @@ export function ownProfileLines(agent: PromptAgent, run: Pick<PromptRun, 'ownPro
  *
  * It holds only how a run works, where no tool description says it. Neither
  * this nor any other text says what an agent should or need not do, or when a
- * tool is of use; see STEERING.md.
+ * tool is of use, but for one line: that there is more, in features. See
+ * STEERING.md.
  */
 export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
+  const more = run.tools.some((tool) => tool.name === 'features');
+  // Behind features, a program is explained there.
+  const kits = more ? [] : run.outside ?? [];
   const lines = [
     `You are ${agent.name}, an AI agent${run.teamSize > 1 ? ' on a team' : ''}. Jeffrey started the run, and can read the board and post on it.`,
     '',
@@ -59,9 +64,11 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     `- ${run.teamSize > 1 ? 'The team shares a message board and a working folder. Nobody on the team sees plain-text replies or reasoning.' : 'There is a message board, which Jeffrey reads, and a working folder. Plain-text replies are not shown on the board.'}`,
     "- Work goes in turns. Each opens with a briefing and ends with finish_turn. One response can include several tool calls, and every response uses the team's shared call budget.",
     '- The run ends when a handoff to Jeffrey passes its review, or when every agent is waiting and nothing is pending.',
-    ...(run.outside?.length ? [`- ${run.outside.map((kit) => `${kit.name} (${kit.schemas.map((tool) => tool.name).join(', ')})`).join(' and ')} ${run.outside.length > 1 ? 'each work' : 'works'} offline, on a copy of the working folder that is brought up to date before each call. Paths are relative to the folder. What ${run.outside.length > 1 ? 'they make or change' : 'it makes or changes'} is saved in the working folder as your change, and the result says which files were.`] : []),
+    // The one thing agents are pointed to. Lightly, and on purpose.
+    ...(more ? ['- There are more tools and surfaces than the ones in front of you, if you need something. features lists them.'] : []),
+    ...(kits.length ? [`- ${kits.map((kit) => `${kit.name} (${kit.schemas.map((tool) => tool.name).join(', ')})`).join(' and ')}: ${KIT_NOTE}`] : []),
   ];
-  for (const kit of run.outside ?? []) if (kit.instructions) lines.push('', `## What ${kit.name} says about itself`, kit.instructions);
+  for (const kit of kits) if (kit.instructions) lines.push('', `## What ${kit.name} says about itself`, kit.instructions);
   if (run.capabilityView !== 'hidden') lines.push(...capabilityLines(agent, run));
   const about = ownProfileLines(agent, run);
   if (about.length) lines.push('', '## About you', ...about);
@@ -90,7 +97,7 @@ function capabilityLines(agent: PromptAgent, run: PromptRun): string[] {
   if (agent.facts.context) lines.push(`- Whatever your context limit, long tool results from your earlier turns are removed ${agent.compactAt > 0 ? `once your conversation passes about ${agent.compactAt.toLocaleString('en-US')} characters` : 'when a new turn starts'}.`);
   if (run.teammates.length && run.capabilityView === 'own') lines.push('- Each agent has been told only its own capabilities.');
   // What teammates can do is looked up, not handed out: it is in their profiles.
-  if (run.teammates.length && run.capabilityView === 'all') lines.push("- teammate_profile shows what every teammate's model can do.");
+  if (run.teammates.length && run.capabilityView === 'all') lines.push("- teammate_profile, under teammates in features, shows what every teammate's model can do.");
   return lines;
 }
 

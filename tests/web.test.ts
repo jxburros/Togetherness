@@ -11,6 +11,7 @@ import { TOOL_SCHEMAS, toolsFor } from '../server/runner/tools.js';
 import { askSite, isPublic, readWebAccess, requestText, webAddress, WebReader, type Answer, type Ask } from '../server/web.js';
 import { unzipTo } from '../server/zip.js';
 import { harness, runEnded, tempDir, type Harness } from './helpers.js';
+import { toolsOf } from './script.js';
 
 const answer = (body: string | Buffer, headers: Record<string, string> = { 'content-type': 'text/html; charset=utf-8' }, status = 200): Answer => ({ status, headers, body: Readable.from([Buffer.from(body)]) });
 const never = new AbortController().signal;
@@ -152,7 +153,7 @@ describe('agents on the internet', () => {
     const { id } = await h.api('POST', '/runs', { directive: 'Build.', agentIds: [await h.addAgent('Ada', connection)], folder: h.folder, web, ...more });
     return id as string;
   };
-  const tools = () => JSON.parse(h!.fake.rawBodies[0]!).tools as any[];
+  const tools = () => toolsOf(h!);
   const prompt = () => JSON.parse(h!.fake.rawBodies[0]!).messages[0].content as string;
   const results = () => h!.fake.requests.at(-1)!.messages.filter((message) => message.role === 'tool').map((message) => JSON.parse(String(message.content)));
   const paused = (id: string) => h!.waitFor(async () => { const state = await h!.api('GET', `/runs/${id}`); return state.run.status === 'paused' ? state : null; }, 'the run to pause');
@@ -160,7 +161,7 @@ describe('agents on the internet', () => {
 
   it('have no way there unless the run gives them one', async () => {
     const state = await runEnded(await (async () => { await begin([[page('https://docs.example.org/')], [wait]], undefined); return h!; })(), (await h!.api('GET', '/runs')).runs[0].id);
-    expect(tools().map((tool) => tool.function.name)).not.toContain('read_web');
+    expect(tools().map((tool) => tool.name)).not.toContain('read_web');
     expect(results()[0].error).toContain('Unknown tool: read_web');
     expect(prompt()).not.toMatch(/internet/);
     expect(state.web).toBeNull();

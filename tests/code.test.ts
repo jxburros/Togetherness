@@ -14,6 +14,7 @@ import { findBrowser, PageViewer } from '../server/viewer.js';
 import { listFiles } from '../server/workspace.js';
 import { zip } from '../server/zip.js';
 import { harness, runEnded, tempDir, type Harness } from './helpers.js';
+import { namesOf } from './script.js';
 
 const signal = new AbortController().signal;
 const browser = findBrowser();
@@ -336,7 +337,7 @@ describe('agents with code', () => {
     const { id } = await h.api('POST', '/runs', { directive: 'Build.', agentIds: [await h.addAgent('Ada', connection)], folder: h.folder, ...options });
     return runEnded(h, id);
   };
-  const tools = () => JSON.parse(h!.fake.rawBodies[0]!).tools.map((tool: any) => tool.function.name) as string[];
+  const tools = () => namesOf(h!);
   const results = () => h!.fake.requests.at(-1)!.messages.filter((message) => message.role === 'tool').map((message) => JSON.parse(String(message.content)));
 
   it('are offered it only when the run says so, and only checking without a browser', async () => {
@@ -363,6 +364,6 @@ describe('agents with code', () => {
     expect(neither.error).toContain('either path or code');
     expect(ended.codeRuns).toMatchObject([{ agent: 'Ada', path: 'a.js', failed: true }]);
     expect(await h!.api('GET', `/runs/${ended.run.id}/code/${ended.codeRuns[0].id}`)).toMatchObject({ output: '2\n' });
-    expect(JSON.parse(h!.fake.rawBodies[0]!).tools.map((tool: any) => tool.function.name)).toContain('run_code');
+    expect(namesOf(h!)).toContain('run_code');
   });
 });

@@ -6,6 +6,7 @@ import { agentName, type Brain, type FakeRequest } from '../server/fake-provider
 import { SPACE_TOOL, TOOL_SCHEMAS, toolsFor } from '../server/runner/tools.js';
 import { GUIDE, MAX_WAKES, Space, spaceMarkdown, spaceOf } from '../server/space.js';
 import { harness, runEnded, tempDir, type Harness } from './helpers.js';
+import { namesOf } from './script.js';
 
 /** A workspace on its own, with what it told whom. */
 function make(...agents: string[]) {
@@ -253,7 +254,7 @@ describe('on a run', () => {
     for (const request of h!.fake.requests) expect(said(request)).not.toMatch(/shared.workspace/i);
     const system = String(by('Ada')[0]!.messages[0]!.content);
     expect(system).not.toMatch(/workspace|only things you share/i);
-    expect((by('Ada')[0]!.tools as any[]).map((tool) => tool.function.name)).toContain('shared_workspace');
+    expect(namesOf(h!)).toContain('shared_workspace');
   });
 
   it('is not there when it is off', async () => {
@@ -261,7 +262,7 @@ describe('on a run', () => {
     const ended = await runEnded(h!, id);
     expect(ended.run.sharedSpace).toBe(false);
     expect(ended.space).toBeNull();
-    expect((by('Ada')[0]!.tools as any[]).map((tool) => tool.function.name)).toEqual(TOOL_SCHEMAS.map((tool) => tool.name));
+    expect(namesOf(h!)).not.toContain('shared_workspace');
   });
 
   it('stays shut during the opening round, wakes a waiting agent, and reaches the user, the export and a team brought back', async () => {

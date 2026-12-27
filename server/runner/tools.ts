@@ -50,7 +50,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       properties: {
         path: { type: 'string', description: 'Path relative to the working folder.' },
         content: { type: 'string', description: 'The complete new content of the file.' },
-        base_revision: { type: 'string', description: 'Revision from read_file. Required when the file already exists.' },
+        base_revision: { type: 'string', description: 'Revision from read_folder. Required when the file already exists.' },
       },
       required: ['path', 'content'],
     },
@@ -62,7 +62,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Path relative to the working folder.' },
-        base_revision: { type: 'string', description: 'Revision from read_file.' },
+        base_revision: { type: 'string', description: 'Revision from read_folder.' },
         edits: {
           type: 'array',
           description: 'Replacements applied in order.',
@@ -87,7 +87,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Path relative to the working folder.' },
-        base_revision: { type: 'string', description: 'Revision from read_file or list_files.' },
+        base_revision: { type: 'string', description: 'Revision from read_folder.' },
       },
       required: ['path', 'base_revision'],
     },
@@ -100,7 +100,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       properties: {
         path: { type: 'string', description: 'Path relative to the working folder.' },
         to: { type: 'string', description: 'New path, relative to the working folder.' },
-        base_revision: { type: 'string', description: 'Revision from read_file or list_files. A stale revision moves nothing.' },
+        base_revision: { type: 'string', description: 'Revision from read_folder. A stale revision moves nothing.' },
       },
       required: ['path', 'to', 'base_revision'],
     },
@@ -189,7 +189,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         note: { type: 'string', description: 'One short line, shown in the activity log.' },
         until_answered: { type: 'integer', description: 'For wait: the number of a post of yours that asks for responses. Teammates\' posts and messages then do not wake you one by one; you get them all together once everyone you asked has responded, or when "minutes" are over.' },
         minutes: { type: 'number', description: `For until_answered: the longest to wait, ${MIN_HOLD_MINUTES} to ${MAX_HOLD_MINUTES} minutes. Default ${HOLD_MINUTES}.` },
-        handoff: { type: 'string', description: 'For propose_handoff: the text of the handoff, in Markdown. It can show pictures, sound, video and PDFs from the working folder as ![caption](path), and charts as a code block of the language "chart" with JSON: {"type":"bar","title":"...","unit":"...","x":["A","B"],"series":[{"name":"...","values":[1,2]}]}. Types: bar, stacked_bar, line.' },
+        handoff: { type: 'string', description: 'For propose_handoff: what Jeffrey gets at the end of the run, in Markdown: the outcome, and what is unfinished or unchecked. It can show pictures, sound, video and PDFs from the working folder as ![caption](path), and charts as a code block of the language "chart" with JSON: {"type":"bar","title":"...","unit":"...","x":["A","B"],"series":[{"name":"...","values":[1,2]}]}. Types: bar, stacked_bar, line.' },
         start: {
           type: 'array',
           description: `For propose_handoff: up to ${MAX_START} buttons that let Jeffrey start what you made. Each opens an .html page from the working folder, or runs a JavaScript, TypeScript or Python program there and shows what it prints. Neither has internet access.`,
@@ -223,7 +223,7 @@ const STEPS = {
 /** Offered only when this computer has a browser to show pages with; see viewer.ts. */
 export const LOOK_TOOL: ToolSchema = {
   name: 'look_at_page',
-  description: 'See a web page from the working folder as a browser shows it. Returns a picture, script errors, files that did not load and layout problems such as sideways scrolling. The page opens fresh each time, with nothing saved from earlier looks and no internet. Steps are carried out before the picture is taken.',
+  description: 'See a web page from the working folder as a browser shows it. Returns a picture, script errors, files that did not load and layout problems such as sideways scrolling. The page opens fresh each time, with nothing saved from earlier looks and no internet. Steps are carried out before the picture is taken. A handoff shows the picture as ![caption](look:12), with the number from the result.',
   parameters: {
     type: 'object',
     properties: {
@@ -642,23 +642,14 @@ export const DECISION_TOOL: ToolSchema = {
   },
 };
 
-/** finish_turn, on a run where agents can look at pages. */
-function withLooks(tool: ToolSchema): ToolSchema {
-  const parameters = tool.parameters as { properties: Record<string, { description?: string }> };
-  const { handoff } = parameters.properties;
-  return { ...tool, parameters: { ...parameters, properties: { ...parameters.properties, handoff: { ...handoff, description: `${handoff!.description} A picture from look_at_page is ![caption](look:12), with the number from its result.` } } } };
-}
-
-/** The tools of one run. They are fixed when it starts, because providers cache them. */
+/** All tools of one run. What an agent is sent of them is in features.ts. They are fixed when the run starts, because providers cache them. */
 export function toolsFor(run: { look: boolean; diary: boolean; globalBoard: boolean; space?: boolean; code?: Languages | null; privately?: boolean; leaders?: boolean; web?: WebAccess | null; alerts?: boolean; /** The run has standby agents. */ standby?: boolean; /** Some of them do one thing only. */ makers?: boolean; /** Agents can look up something about their teammates. */ profiles?: boolean; /** Work can be passed on. */ passing?: boolean; /** Agents can ask a decision model. */ decisions?: boolean; /** Agents can run commands on it. */ machine?: { name: string; about: string } | null }): ToolSchema[] {
-  // Only a run with a browser has pictures of pages to show.
-  const base = run.look ? TOOL_SCHEMAS.map((tool) => (tool.name === 'finish_turn' ? withLooks(tool) : tool)) : TOOL_SCHEMAS;
-  return [...base, ...(run.alerts ? BOARD_TOOLS : []), ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.machine ? [commandTool(run.machine)] : []), ...(run.web ? [webTool(run.web)] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : []), ...(run.privately ? [PRIVATE_TOOL] : []), ...(run.leaders ? [leaderTool(run.standby === true)] : []),
+  return [...TOOL_SCHEMAS, ...(run.alerts ? BOARD_TOOLS : []), ...(run.look ? [LOOK_TOOL, WATCH_TOOL, INSPECT_TOOL] : []), ...(run.code ? codeTools(run.code) : []), ...(run.machine ? [commandTool(run.machine)] : []), ...(run.web ? [webTool(run.web)] : []), ...(run.diary ? [DIARY_TOOL] : []), ...(run.globalBoard ? GLOBAL_BOARD_TOOLS : []), ...(run.space ? [SPACE_TOOL] : []), ...(run.privately ? [PRIVATE_TOOL] : []), ...(run.leaders ? [leaderTool(run.standby === true)] : []),
     ...(run.standby ? [run.makers ? ACTIVATE_WITH_MAKERS : ACTIVATE_TOOL] : []), ...(run.profiles ? [PROFILE_TOOL] : []), ...(run.passing ? [PASS_TOOL] : []), ...(run.decisions ? [DECISION_TOOL] : [])];
 }
 
 /** Every name the app uses itself, so that no outside tool can take one. */
-export const BUILT_IN_NAMES: readonly string[] = toolsFor({ look: true, diary: true, globalBoard: true, space: true, code: { javascript: [], python: [] }, privately: true, leaders: true, web: { level: 'ask', sites: [] }, alerts: true, standby: true, profiles: true, passing: true, decisions: true, machine: { name: '', about: '' } }).map((tool) => tool.name);
+export const BUILT_IN_NAMES: readonly string[] = toolsFor({ look: true, diary: true, globalBoard: true, space: true, code: { javascript: [], python: [] }, privately: true, leaders: true, web: { level: 'ask', sites: [] }, alerts: true, standby: true, profiles: true, passing: true, decisions: true, machine: { name: '', about: '' } }).map((tool) => tool.name).concat('read_folder', 'features', 'use_feature');
 
 /** An outside tool checks its arguments itself, against more than agents are shown. Here they only have to be an object. */
 export function outsideArguments(call: ToolCall): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {

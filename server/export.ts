@@ -197,6 +197,8 @@ export function transcriptMarkdown(name: string, model: string, rows: Transcript
       for (const call of reply.calls ?? []) parts.push(`**Tool call: ${call.name}**`, fence(typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments, null, 2), 'json'));
     } else if (row.kind === 'results') {
       for (const result of content as Array<{ name: string; result: string }>) parts.push(`**Result: ${result.name}**`, fence(result.result));
+    } else if (row.kind === 'features') {
+      parts.push(`### ${clock(row.ts)} What features held, whether or not it looked`, ...(content as Array<{ name: string; about: string; note?: string; tools: Array<{ name: string; description: string; parameters: unknown }> }>).flatMap((feature) => [`**${feature.name}**: ${feature.about}`, ...(feature.note ? [fence(feature.note)] : []), ...feature.tools.flatMap((tool) => [`**${tool.name}**`, fence(tool.description), fence(JSON.stringify(tool.parameters), 'json')])]));
     } else if (row.kind === 'tools') {
       parts.push(`### ${clock(row.ts)} Tools it was given, in this order`, ...(content as Array<{ name: string; description: string; parameters: unknown }>).flatMap((tool) => [`**${tool.name}**`, fence(tool.description), fence(JSON.stringify(tool.parameters), 'json')]));
     } else {

@@ -1,3 +1,4 @@
+import { MERGED } from './runner/features.js';
 import { parseJson, type Db } from './db.js';
 import type { EventHub } from './events.js';
 import { BoundaryError, normalizeRelative } from './workspace.js';
@@ -30,7 +31,7 @@ export const LEADER_VERBS = ['propose_leader', 'propose_removal', 'propose_rule'
 
 const NEEDS: Record<Restriction, Power> = { change: 'files', read: 'reading', tool: 'tools', handoff: 'handoff', activate: 'standby' };
 /** Talking, voting, ending a turn, and what belongs to one agent alone. */
-const ALWAYS_ALLOWED = new Set(['finish_turn', 'post_message', 'respond_to_post', 'read_board', 'mark_post', 'send_private_message', 'post_to_global_board', 'read_global_board', 'diary', 'check_clock', 'team_leader', 'pass_work', 'teammate_profile']);
+const ALWAYS_ALLOWED = new Set(['features', 'use_feature', 'finish_turn', 'post_message', 'respond_to_post', 'read_board', 'mark_post', 'send_private_message', 'post_to_global_board', 'read_global_board', 'diary', 'check_clock', 'team_leader', 'pass_work', 'teammate_profile']);
 /** What a reviewer needs to see what it is asked to approve. A tool rule waits while an agent reviews. */
 export const FOR_REVIEWING = new Set(['list_files', 'read_file', 'search_files', 'compare_versions', 'read_media', 'look_at_page', 'watch_page', 'inspect_dom', 'check_code', 'run_code', 'run_command']);
 const MAX_RULES = 50;
@@ -485,7 +486,7 @@ export class Leadership {
     const others = this.voters(vote).filter((name) => name !== vote.by);
     // When one voice is enough there is nothing to ask.
     if (!this.settled(vote)) {
-      this.hooks.announce(`${vote.by} asks for a vote: ${this.question(vote)} Vote with team_leader (do: vote, vote: yes or no).`, others);
+      this.hooks.announce(`${vote.by} asks for a vote: ${this.question(vote)} The votes are cast with team_leader (do: vote, vote: yes or no), under leaders in features.`, others);
       this.hooks.voteOpened?.(this.question(vote));
     }
     return { ok: true, vote: this.state.vote === vote ? this.count() ?? 'open' : 'open' };
@@ -619,7 +620,7 @@ export class Leadership {
     let target = '';
     if (what === 'tool') {
       target = String(args.tool ?? '').trim();
-      if (!this.hooks.tools.includes(target)) throw new Refusal(`Name a tool: ${this.hooks.tools.filter((name) => !ALWAYS_ALLOWED.has(name)).join(', ')}.`);
+      if (!this.hooks.tools.includes(target)) throw new Refusal(`Name a tool: ${this.hooks.tools.filter((name) => !ALWAYS_ALLOWED.has(name) && !MERGED.has(name)).join(', ')}.`);
       if (ALWAYS_ALLOWED.has(target)) throw new Refusal(`${target} cannot be restricted.`);
     } else if (what !== 'handoff' && what !== 'activate') {
       if (args.path === undefined) throw new Refusal('Name a path, or "." for everything.');

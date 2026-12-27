@@ -38,3 +38,11 @@ export async function resultsOf(h: Harness, runId: string, name: string): Promis
 
 /** Everything that went to a provider as an agent's conversation, as one text. */
 export const everythingSent = (h: Harness) => [...h.fake.rawBodies, ...h.fake.decisionBodies].join('\n');
+
+/** The tools an agent had in the latest run it was in: those it was sent, and those behind `features`. */
+export function toolsOf(h: Harness, name = 'Ada'): Array<{ name: string; description: string }> {
+  const agent = h.app.db.get<{ run_id: string; agent_id: string }>('SELECT run_id, agent_id FROM run_agents AS a WHERE name = ? AND EXISTS (SELECT 1 FROM transcript t WHERE t.run_id = a.run_id AND t.agent_id = a.agent_id AND t.kind = \'tools\') ORDER BY a.rowid DESC LIMIT 1', name)!;
+  const kept = (kind: string) => h.app.db.all<{ content: string }>('SELECT content FROM transcript WHERE run_id = ? AND agent_id = ? AND kind = ? ORDER BY id LIMIT 1', agent.run_id, agent.agent_id, kind).flatMap((row) => JSON.parse(row.content));
+  return [...kept('tools'), ...kept('features').flatMap((feature: any) => feature.tools)];
+}
+export const namesOf = (h: Harness, name = 'Ada') => toolsOf(h, name).map((tool) => tool.name);

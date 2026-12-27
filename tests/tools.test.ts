@@ -121,7 +121,7 @@ describe('the working folder', () => {
     expect(mediaType(Buffer.from('\0\0\0\x20ftypheic', 'latin1'))).toBeNull();
     for (const text of ['', 'hello', '<svg/>', 'RIFF raff']) expect(mediaType(Buffer.from(text)), text).toBeNull();
     fs.writeFileSync(path.join(root, 'doc.pdf'), makePdf(['x']));
-    expect(() => ws.read('doc.pdf')).toThrow(/not a text file\. Use read_media/);
+    expect(() => ws.read('doc.pdf')).toThrow(/not a text file\. read_folder opens it/);
     fs.writeFileSync(path.join(root, 'big.png'), Buffer.concat([PNG, Buffer.alloc(4 * 1024 * 1024)]));
     expect(() => ws.media('big.png')).toThrow(/4\.0 MB; the most that can be opened is 3\.5 MB/);
     expect(() => ws.media('../x.pdf')).toThrow(BoundaryError);
@@ -168,7 +168,7 @@ describe('the tools in a run', () => {
     const errors = results(h!.fake.requests[1]!).map((result) => result.error);
     expect(errors[0]).toBe('a.wav (audio/wav, 1 KB) was not opened: your model does not take audio.');
     expect(errors[1]).toMatch(/no browser to read the file with/);
-    expect(errors[2]).toMatch(/Use read_file for text/);
+    expect(errors[2]).toMatch(/Text opens with do "read"/);
     expect(h!.fake.rawBodies.flatMap(parts)).toEqual([]);
   });
 

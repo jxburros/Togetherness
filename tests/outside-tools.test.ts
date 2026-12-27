@@ -9,6 +9,7 @@ import { Db } from '../server/db.js';
 import { ToolCopy } from '../server/tool-copy.js';
 import { Workspace } from '../server/workspace.js';
 import { harness, runEnded, tempDir, type Harness } from './helpers.js';
+import { namesOf } from './script.js';
 
 const STAND_IN = path.join(import.meta.dirname, 'fake-tool.mjs');
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -121,8 +122,9 @@ describe('an agent with a tool', () => {
     expect(ended.outsideCalls[0]).toMatchObject({ agent: 'Ada', program: 'Maker', tool: 'maker_save', failed: false, files: ['out/a.txt'] });
     expect(JSON.parse((await h!.api('GET', `/runs/${ended.run.id}/tool-calls/${ended.outsideCalls[0].id}`)).args)).toEqual({ path: 'out/a.txt', text: 'one' });
     const first = JSON.parse(h!.fake.rawBodies[0]!);
-    expect(first.messages[0].content).toContain('- Maker (maker_save,');
-    expect(first.messages[0].content).toContain('Use maker_save to save.');
+    // It is explained to whoever opens it, and not before.
+    expect(first.messages[0].content).not.toContain('Maker');
+    expect(h!.app.db.get<{ content: string }>("SELECT content FROM transcript WHERE kind = 'features'")!.content).toContain('Use maker_save to save.');
     // The text can be put back like any other change.
     await h!.api('POST', `/runs/${ended.run.id}/restore`, {});
     expect(fs.readFileSync(path.join(folder, 'note.txt'), 'utf8')).toBe('before');
@@ -212,7 +214,7 @@ describe('who gets a tool', () => {
     const started = await h.api('POST', '/runs', body);
     const ended = await runEnded(h, started.id);
     const about = (name: string) => JSON.parse(h!.fake.rawBodies.find((raw) => raw.includes(`You are ${name},`))!);
-    const names = (name: string) => about(name).tools.map((tool: any) => tool.function.name);
+    const names = (name: string) => namesOf(h!, name);
     expect(names('Ada')).toContain('maker_look');
     expect(names('Ada')).not.toContain('maker_hang');
     expect(names('Bo')).not.toContain('maker_look');

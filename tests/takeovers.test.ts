@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentName, type Brain, type FakeReply, type FakeRequest } from '../server/fake-provider.js';
 import { harness, runEnded, type Harness } from './helpers.js';
-import { call, does, everythingSent, finish, resultsOf, sentTo, textOf } from './script.js';
+import { call, does, everythingSent, finish, resultsOf, sentTo, textOf, namesOf } from './script.js';
 
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; vi.unstubAllEnvs(); });
@@ -98,7 +98,7 @@ describe('an agent that stops without warning', () => {
     const plain = await settled((await start([ids.Ada!, ids.Bo!, ids.Cy!], {})).id);
     expect(plain.takeovers).toEqual([]);
     expect(board(plain)).toMatch(/What Ada was doing waits for Ada: this run passes no work on\./);
-    expect(JSON.parse(h!.fake.rawBodies.at(-1)!).tools.map((tool: any) => tool.function.name)).not.toContain('pass_work');
+    expect(namesOf(h!)).not.toContain('pass_work');
 
     // The first choice cannot go on either, so it goes to the second: a standby agent, limited as if Ada had activated it.
     down.add('Bo');

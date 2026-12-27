@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Brain } from '../server/fake-provider.js';
 import { commandRequest, commandTool } from '../server/runner/tools.js';
 import { harness, runEnded, tempDir, type Harness } from './helpers.js';
+import { namesOf } from './script.js';
 
 /** The runner is one plain file without types, so that it can be copied to a machine as it is. */
 let Runner: any;
@@ -156,13 +157,12 @@ describe('running commands', () => {
 
   it('is offered only where a machine is, and says when it is gone', async () => {
     const seen: any[] = [];
-    let tools: string[] = [];
+    const tools = () => namesOf(h!);
     let asked = false;
     const brain: Brain = (request) => {
-      tools = (request.tools as any[]).map((tool) => tool.function.name);
       const last = request.messages.at(-1)!;
       if (last.role === 'tool') seen.push(JSON.parse(last.content!));
-      if (!tools.includes('run_command') || asked) return { toolCalls: [waits] };
+      if (!tools().includes('run_command') || asked) return { toolCalls: [waits] };
       asked = true;
       return { toolCalls: [{ name: 'run_command', arguments: { command: 'ls' } }] };
     };
@@ -172,13 +172,13 @@ describe('running commands', () => {
     const ada = await h.addAgent('Ada', await h.addConnection('Fake'));
     const go = async (commands: boolean) => runEnded(h!, (await h!.api('POST', '/runs', { directive: 'Go.', agentIds: [ada], folder: h!.folder, commands })).id);
     await go(true);
-    expect(tools).not.toContain('run_command');
+    expect(tools()).not.toContain('run_command');
     await h.api('POST', '/workspaces', { name: 'Lab', path: h.folder, machineId: box });
     await go(false);
-    expect(tools).not.toContain('run_command');
+    expect(tools()).not.toContain('run_command');
     await new Promise((resolve) => { server.close(resolve); });
     await go(true);
-    expect(tools).toContain('run_command');
+    expect(tools()).toContain('run_command');
     expect(seen.find((one) => /no runner is listening/.test(one.error ?? ''))).toBeTruthy();
     await h.api('POST', `/machines/${box}/check`);
     expect((await h.api('GET', '/machines'))[0].problem).toMatch(/no runner is listening/);

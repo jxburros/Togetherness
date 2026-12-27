@@ -1,6 +1,7 @@
 import { parseJson } from '../db.js';
 import { InputError } from '../providers.js';
 import { normalizeRelative } from '../workspace.js';
+import { MERGED } from './features.js';
 
 /**
  * What a run can have besides its team: agents that stand by, parts of
@@ -68,7 +69,7 @@ export function readNarrow(args: Record<string, unknown>, tools: string[]): Narr
   };
   const without = Array.isArray(args.without_tools) ? [...new Set(args.without_tools.map(String))] : [];
   const unknown = without.find((name) => !tools.includes(name));
-  if (unknown) throw new InputError(`"${unknown}" is not a tool it has. Its tools: ${tools.join(', ')}.`);
+  if (unknown) throw new InputError(`"${unknown}" is not a tool it has. Its tools: ${[...new Set(tools)].filter((name) => !MERGED.has(name)).join(', ')}.`);
   const narrow: Narrow = { change: paths(args.change_only), read: paths(args.read_only), tools: without };
   return narrow.change || narrow.read || narrow.tools.length ? narrow : null;
 }

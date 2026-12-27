@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FakeReply } from '../server/fake-provider.js';
 import { harness, runEnded, type Harness } from './helpers.js';
-import { call, does, finish, resultsOf, script, sentTo, textOf, when, type Step } from './script.js';
+import { call, does, finish, resultsOf, script, sentTo, textOf, when, type Step, namesOf, toolsOf } from './script.js';
 
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
@@ -74,11 +74,11 @@ describe('a standby agent that nobody activates', () => {
     await expect(start({ standbyIds: [paid], spending: 'free_only' })).rejects.toThrow(/Pat cannot stand by: .*no free usage/);
     // Without standby agents there is no tool for them.
     await runEnded(h, (await start({})).id);
-    expect(JSON.parse(h.fake.rawBodies[0]!).tools.map((tool: any) => tool.function.name)).not.toContain('activate');
+    expect(namesOf(h)).not.toContain('activate');
     await runEnded(h, (await start({ standbyIds: [ed] })).id);
-    const tool = JSON.parse(h.fake.rawBodies.at(-1)!).tools.find((one: any) => one.function.name === 'activate');
+    const tool = toolsOf(h).find((one) => one.name === 'activate')!;
     // It says what activating does, and not when to do it.
-    expect(tool.function.description).not.toMatch(/should|when you|if you need|help/i);
+    expect(tool.description).not.toMatch(/should|when you|if you need|help/i);
     expect(JSON.stringify(JSON.parse(h.fake.rawBodies.at(-1)!).messages)).not.toMatch(/standby|Ed\b/);
   });
 });

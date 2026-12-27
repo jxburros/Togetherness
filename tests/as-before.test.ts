@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { briefing, midTurnUpdate, systemPrompt } from '../server/runner/prompt.js';
+import { offered } from '../server/runner/features.js';
 import { toolsFor } from '../server/runner/tools.js';
 import { BRIEFING, DIRECTIVE, MATES, PROMPTS, TOOL_SETS } from './fixtures/as-before-sample.js';
 import { harness, runEnded, type Harness } from './helpers.js';
@@ -24,7 +25,7 @@ describe('a run with none of this chosen', () => {
   });
 
   it('sends the same standing prompts, briefings and updates as before', () => {
-    const prompts = PROMPTS.map((sample) => systemPrompt(sample.agent as any, { directive: DIRECTIVE, teamSize: 2, toolMode: sample.mode, tools: toolsFor(TOOL_SETS[sample.tools] as any), capabilityView: sample.view as any, teammates: MATES as any }));
+    const prompts = PROMPTS.map((sample) => systemPrompt(sample.agent as any, { directive: DIRECTIVE, teamSize: 2, toolMode: sample.mode, tools: offered(toolsFor(TOOL_SETS[sample.tools] as any)), capabilityView: sample.view as any, teammates: MATES as any }));
     expect(prompts).toEqual(before.prompts);
     expect(briefing(BRIEFING as any)).toBe(before.briefing);
     expect(midTurnUpdate([], null, 'A note.', [], ['Cy may be slow.'])).toBe(before.update);
@@ -42,9 +43,9 @@ describe('a run with none of this chosen', () => {
     const state = await runEnded(h, id);
     expect(state.run.outcome).toBe('handoff');
     const names = new Set(h.fake.rawBodies.flatMap((raw) => JSON.parse(raw).tools.map((tool: any) => tool.function.name)));
-    expect([...names].sort()).toEqual((before.tools.plain as Array<{ name: string }>).map((tool) => tool.name).sort());
+    expect([...names].sort()).toEqual(offered(before.tools.plain as any).map((tool) => tool.name).sort());
     // The tools are word for word the ones of before.
-    expect(JSON.parse(h.fake.rawBodies[0]!).tools.map((tool: any) => tool.function)).toEqual(before.tools.plain);
+    expect(JSON.parse(h.fake.rawBodies[0]!).tools.map((tool: any) => tool.function)).toEqual(offered(before.tools.plain as any));
     const sent = h.fake.rawBodies.join('\n');
     expect(sent).not.toMatch(/PROFILE-OF|standby|activate|pass_work|teammate_profile|ask_decision|decision model|About you|Skills:/i);
     expect(h.fake.decisions).toEqual([]);

@@ -94,6 +94,8 @@ After `edit_file` the file has a new revision, so reading it sends the text. Tha
 
 ## 3. Tools whose descriptions open on demand
 
+**Built in 0.24.0, and for more than this plans.** The two tools are called `features` and `use_feature`. They hold the app's own optional tools as well as yours, on every run, so there is no choice for it on New run. What follows is the plan as it was.
+
 For tools added under **Your tools**, and later the catalog. The app's own tools stay as they are: agents need most of them in every run.
 
 Two fixed tools stand in for all of them:

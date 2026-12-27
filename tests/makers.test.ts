@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Brain } from '../server/fake-provider.js';
 import { resultName, secondsOf } from '../server/makers.js';
 import { harness, runEnded, type Harness } from './helpers.js';
+import { toolsOf } from './script.js';
 
 let h: Harness | undefined;
 afterEach(async () => {
@@ -38,14 +39,12 @@ function standIn(answer: (url: string, body: any) => unknown) {
 }
 
 /** Ada does these calls one after the other, and hears what came of each. */
-function plan(calls: Array<Record<string, unknown>>): { brain: Brain; heard: any[]; tools: Set<string> } {
+function plan(calls: Array<Record<string, unknown>>): { brain: Brain; heard: any[] } {
   const heard: any[] = [];
-  const tools = new Set<string>();
   let next = 0;
   return {
-    heard, tools,
+    heard,
     brain: (request) => {
-      for (const tool of request.tools as any[]) tools.add(JSON.stringify(tool.function));
       // What a teammate changed may be told after a result, so the last message need not be one.
       const results = request.messages.filter((message) => message.role === 'tool');
       heard.splice(0, heard.length, ...results.map((message) => JSON.parse(message.content!)));
@@ -66,14 +65,14 @@ async function setUp(brain: Brain, provider: string, model: string, instructions
 describe('agents that do one thing', () => {
   it('stand by, make a picture when called on, and stand by again', async () => {
     const seen = standIn(() => ({ data: [{ b64_json: PNG.toString('base64') }], usage: { input_tokens: 1000, output_tokens: 2000 } }));
-    const { brain, heard, tools } = plan([{}, { agent: 'Pip', task: 'A red fox', save_as: 'art/fox.png', shape: 'wide' }, { agent: '@pip', task: 'The same, at night', files: ['art/fox.png'] }, { agent: 'Pip', task: 'x', save_as: 'fox.exe' }, { agent: 'Pip', task: 'x', files: ['gone.png'] }]);
+    const { brain, heard } = plan([{}, { agent: 'Pip', task: 'A red fox', save_as: 'art/fox.png', shape: 'wide' }, { agent: '@pip', task: 'The same, at night', files: ['art/fox.png'] }, { agent: 'Pip', task: 'x', save_as: 'fox.exe' }, { agent: 'Pip', task: 'x', files: ['gone.png'] }]);
     const { ada, pip } = await setUp(brain, 'openai', 'gpt-image-2', 'Flat colours only.');
     expect((await h!.api('GET', '/agents')).find((agent: any) => agent.name === 'Pip')).toMatchObject({ kind: 'image', decider: false });
     // It is no teammate, whoever asks.
     await expect(h!.api('POST', '/runs', { directive: 'Draw.', agentIds: [ada, pip], folder: h!.folder })).rejects.toThrow(/does one thing only.*standby/);
     const state = await runEnded(h!, (await h!.api('POST', '/runs', { directive: 'Draw.', agentIds: [ada], standbyIds: [pip], folder: h!.folder })).id);
 
-    expect([...tools].join()).toContain('save_as');
+    expect(JSON.stringify(toolsOf(h!))).toContain('save_as');
     expect(heard[0].standby).toEqual([{ name: 'Pip', does_one_thing: 'It makes a picture from a description, or changes pictures it is pointed at.' }]);
     expect(heard[1]).toMatchObject({ ok: true, from: 'Pip', file: { path: 'art/fox.png', bytes: PNG.length } });
     expect(heard[2]).toMatchObject({ ok: true, file: { path: 'pip.png' } });

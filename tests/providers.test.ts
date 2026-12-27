@@ -6,6 +6,7 @@ import { isQuotaExhausted } from '../server/meter.js';
 import { usesResponsesApi } from '../server/providers.js';
 import { TOOL_SCHEMAS } from '../server/runner/tools.js';
 import { harness, runEnded, type Harness } from './helpers.js';
+import { offered } from '../server/runner/features.js';
 
 let h: Harness | undefined;
 afterEach(async () => {
@@ -168,7 +169,7 @@ describe('OpenAI connections', () => {
       expect(body.store).toBe(false);
       // Only a readable summary is asked for; how hard the model thinks stays its own default.
       expect(body.reasoning).toEqual({ summary: 'auto' });
-      expect(body.tools).toHaveLength(TOOL_SCHEMAS.length);
+      expect(body.tools).toHaveLength(offered(TOOL_SCHEMAS).length);
       expect(body.tools.every((tool: any) => tool.type === 'function' && tool.strict === false)).toBe(true);
     }
     const write = calls[0]!.body.tools.find((tool: any) => tool.name === 'write_file');

@@ -2,6 +2,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Db } from '../server/db.js';
 import { agentName, callsMade, type Brain, type FakeRequest } from '../server/fake-provider.js';
+import { offered } from '../server/runner/features.js';
+import { namesOf, toolsOf } from './script.js';
 import { TOOL_SCHEMAS, checkArguments, toolsFor } from '../server/runner/tools.js';
 import { harness, runEnded, tempDir, type Harness } from './helpers.js';
 
@@ -16,7 +18,6 @@ const call = (name: string, args: Record<string, unknown> = {}): Call => ({ name
 const wait = call('finish_turn', { action: 'wait' });
 const said = (request: FakeRequest) => JSON.stringify(request.messages);
 const by = (name: string) => h!.fake.requests.filter((request) => agentName(request) === name);
-const toolNames = (request: FakeRequest) => (request.tools as Array<{ function: { name: string } }>).map((tool) => tool.function.name);
 const state = (id: string) => h!.api('GET', `/runs/${id}`);
 
 /** Each agent sends its responses in turn, then waits. Set `script` before each run. */
@@ -55,7 +56,7 @@ describe('with both off', () => {
     expect(ended.run).toMatchObject({ diary: false, globalBoard: null });
     expect(ended.diary).toEqual([]);
     expect(String(by('Ada')[0]!.messages[0]!.content)).not.toMatch(/diary|global/i);
-    expect(toolNames(by('Ada')[0]!)).toEqual(TOOL_SCHEMAS.map((tool) => tool.name));
+    expect(namesOf(h!)).toEqual([...offered(TOOL_SCHEMAS).map((tool) => tool.name), 'check_clock']);
     expect(results('Ada', 'diary')[0].error).toMatch(/Unknown tool/);
   });
 
@@ -81,9 +82,9 @@ describe('with both on', () => {
     // Neither the standing prompt nor the opening message names them.
     expect(said(first!)).not.toMatch(/diary|global/i);
     expect(said(first!)).not.toContain('only things you share');
-    expect(toolNames(first!)).toEqual(expect.arrayContaining(['diary', 'read_global_board', 'post_to_global_board']));
+    expect(namesOf(h!)).toEqual(expect.arrayContaining(['diary', 'read_global_board', 'post_to_global_board']));
     // The descriptions say how to call them; the rest comes with the results.
-    expect(JSON.stringify(first!.tools)).not.toMatch(/persist|teammates can|private|only way to tell/);
+    expect(JSON.stringify(toolsOf(h!).filter((tool) => /diary|global/.test(tool.name)))).not.toMatch(/persist|teammates can|private|only way to tell/);
   });
 });
 
@@ -115,7 +116,7 @@ describe('diaries', () => {
     expect(ada).toContain('KEEP this');
     expect(ada).not.toContain('HIDE this');
     expect(after.filter((request) => agentName(request) === 'Bo').map(said).join()).not.toContain('KEEP');
-    expect(toolNames(after[0]!)).toContain('diary');
+    expect(namesOf(h!)).toContain('diary');
   });
 
   it('lets the user hide, show and delete entries', async () => {

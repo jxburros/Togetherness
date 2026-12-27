@@ -4,6 +4,7 @@ import { parseJson, type Db } from '../db.js';
 import type { Workspace } from '../workspace.js';
 import { describeMade } from './awareness.js';
 import { formatPost } from './prompt.js';
+import { offeredAs, unwrap } from './features.js';
 import { MAX_BOARD_CHARS, newest } from './reading.js';
 
 const MAX_OWN_CHARS = 8000;
@@ -24,10 +25,10 @@ function ownActions(db: Db, runId: string, agentId: string): string[] {
   for (const row of rows) {
     const reply = parseJson<{ failed?: string; truncated?: boolean; calls?: Array<{ name: string; arguments: unknown }> }>(row.content, {});
     if (reply.failed || reply.truncated) continue;
-    for (const call of reply.calls ?? []) {
+    for (const call of (reply.calls ?? []).map((one) => unwrap(one as Parameters<typeof unwrap>[0]))) {
       const args = (typeof call.arguments === 'string' ? parseJson<Record<string, unknown>>(call.arguments, {}) : call.arguments ?? {}) as Record<string, unknown>;
-      if (call.name === 'post_message' || call.name === 'send_private_message' || call.name === 'respond_to_post' || call.name === 'list_files') continue;
-      const line = `- Turn ${row.turn}: ${call.name}${args.path ?? args.url ? ` ${String(args.path ?? args.url)}` : ''}${call.name === 'finish_turn' ? ` ${String(args.action ?? '')}${args.note ? ` (${String(args.note)})` : ''}` : ''}`;
+      if (call.name === 'post_message' || call.name === 'send_private_message' || call.name === 'respond_to_post' || call.name === 'features' || call.name === 'list_files') continue;
+      const line = `- Turn ${row.turn}: ${offeredAs(call.name)}${args.path ?? args.url ? ` ${String(args.path ?? args.url)}` : ''}${call.name === 'finish_turn' ? ` ${String(args.action ?? '')}${args.note ? ` (${String(args.note)})` : ''}` : ''}`;
       if (lines.at(-1) !== line) lines.push(line);
     }
   }

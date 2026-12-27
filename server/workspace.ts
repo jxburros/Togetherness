@@ -214,9 +214,9 @@ export function listFiles(root: string, limits: WorkspaceLimits = { maxFileBytes
 export function readText(root: string, input: unknown, maxBytes = DEFAULT_MAX_FILE_BYTES): { path: string; content: string; revision: string; bytes: number } {
   const resolved = resolveInside(root, input);
   if (!resolved.exists) throw new FileError(`No file at ${resolved.rel}.`);
-  if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder; use list_files.`);
+  if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder.`);
   const size = fs.statSync(resolved.abs).size;
-  const hint = () => (mediaType(head(resolved.abs)) ? ' Use read_media to open it.' : '');
+  const hint = () => (mediaType(head(resolved.abs)) ? ' read_folder opens it with do "media".' : '');
   if (size > maxBytes) throw new FileError(`${resolved.rel} is ${size} bytes; files over ${maxBytes} bytes cannot be read.${hint()}`);
   const bytes = fs.readFileSync(resolved.abs);
   if (!isText(bytes)) throw new FileError(`${resolved.rel} is not a text file.${hint()}`);
@@ -243,9 +243,9 @@ function isText(bytes: Buffer): boolean {
 export function readMedia(root: string, input: unknown): { path: string; type: MediaType; data: Buffer } {
   const resolved = resolveInside(root, input);
   if (!resolved.exists) throw new FileError(`No file at ${resolved.rel}.`);
-  if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder; use list_files.`);
+  if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder.`);
   const type = mediaType(head(resolved.abs));
-  if (!type) throw new FileError(`${resolved.rel} is not a PDF, picture, sound or video of a kind that can be opened: PDF, PNG, JPEG, GIF, WebP, MP3, WAV, OGG, FLAC, M4A, MP4, MOV or WebM. Use read_file for text.`);
+  if (!type) throw new FileError(`${resolved.rel} is not a PDF, picture, sound or video of a kind that can be opened: PDF, PNG, JPEG, GIF, WebP, MP3, WAV, OGG, FLAC, M4A, MP4, MOV or WebM. Text opens with do "read".`);
   const size = fs.statSync(resolved.abs).size;
   const most = MAX_MEDIA_BYTES[type.kind];
   if (size > most) throw new FileError(`${resolved.rel} is ${(size / 1024 / 1024).toFixed(1)} MB; the most that can be opened is ${most / 1024 / 1024} MB.`);
@@ -289,7 +289,7 @@ export function searchFiles(root: string, request: SearchRequest, limits: Worksp
     within = target.rel;
   }
   const result: SearchResult = { matches: [], files: 0, more: false, notSearched: [] };
-  if (listing.truncated) result.notSearched.push('files past the most that list_files shows');
+  if (listing.truncated) result.notSearched.push('files past the most that are listed');
   const deadline = Date.now() + SEARCH_MS;
   for (const file of listing.files) {
     if (within !== null && file.path !== within && !file.path.startsWith(`${within}/`)) continue;
@@ -486,7 +486,7 @@ export class Workspace {
    */
   delete(author: Author, input: unknown, baseRevision: unknown): { path: string; deleted: true } {
     const base = typeof baseRevision === 'string' && baseRevision.trim() ? baseRevision.trim() : null;
-    if (!base) throw new FileError('base_revision is required. read_file and list_files give it.');
+    if (!base) throw new FileError('base_revision is required. read_folder gives it.');
     const resolved = resolveInside(this.root, input);
     if (!resolved.exists) throw new ConflictError(`${resolved.rel} no longer exists.`, null);
     if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder; only files can be deleted.`);
@@ -534,7 +534,7 @@ export class Workspace {
    */
   move(author: Author, input: unknown, destination: unknown, baseRevision: unknown): { from: string; to: string; revision: string } {
     const base = typeof baseRevision === 'string' && baseRevision.trim() ? baseRevision.trim() : null;
-    if (!base) throw new FileError('base_revision is required: pass the revision from read_file or list_files.');
+    if (!base) throw new FileError('base_revision is required. read_folder gives it.');
     const source = resolveInside(this.root, input);
     if (!source.exists) throw new ConflictError(`${source.rel} no longer exists.`, null);
     if (source.isDirectory) throw new FileError(`${source.rel} is a folder; only files can be moved.`);
@@ -597,7 +597,7 @@ export class Workspace {
 
   edit(author: Author, input: unknown, baseRevision: unknown, edits: unknown): WriteResult {
     if (!Array.isArray(edits) || edits.length === 0) throw new FileError('edits must be a non-empty list.');
-    if (typeof baseRevision !== 'string' || !baseRevision) throw new FileError('base_revision is required. read_file gives it.');
+    if (typeof baseRevision !== 'string' || !baseRevision) throw new FileError('base_revision is required. read_folder gives it.');
     return this.commit(author, input, 'edit', baseRevision, (current) => {
       if (current === null) throw new FileError('edit_file needs an existing file; use write_file to create one.');
       let text = current;

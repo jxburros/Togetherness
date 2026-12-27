@@ -9,6 +9,7 @@ import { estimateRequestTokens } from '../server/usage.js';
 import { findBrowser, PageViewer, type InspectRequest, type LookRequest } from '../server/viewer.js';
 import { unzipTo } from '../server/zip.js';
 import { harness, runEnded, tempDir, type Harness } from './helpers.js';
+import { namesOf } from './script.js';
 
 let h: Harness | undefined;
 afterEach(async () => {
@@ -50,7 +51,7 @@ describe('offering the page viewer', () => {
   it('leaves the tool out, and says so, when there is no browser', async () => {
     const ended = await run((request) => ({ toolCalls: [callsMade(request).length ? finish('wait') : call('look_at_page', { path: 'index.html' })] }), ['Ada'], null);
     const first = JSON.parse(h!.fake.rawBodies[0]!);
-    expect(first.tools.map((tool: any) => tool.function.name)).not.toContain('look_at_page');
+    expect(namesOf(h!)).not.toContain('look_at_page');
     // Nor is it named where it is not.
     expect(JSON.stringify(first)).not.toContain('look_at_page');
     expect(lastResult(h!.fake.requests[1]!).error).toMatch(/Unknown tool: look_at_page/);
