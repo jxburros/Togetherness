@@ -45,8 +45,8 @@ describe('opening round', () => {
     expect(text(by('Ada')[0]!)).toContain('Bo first');
     for (const name of ['Ada', 'Bo', 'Cy']) {
       const opening = text(by(name)[0]!);
-      expect(opening).toContain('one opening post on the board, one at a time, capped at 600 characters.');
-      expect(opening).toContain('It is now your turn to post: you have 90 seconds, with one 60-second second chance later.');
+      expect(opening).toContain('one post on the board, one at a time, of up to 600 characters.');
+      expect(opening).toContain('It is your time to post: 90 seconds, with one second chance of 60 seconds later.');
       // Agents are not told the order, how it came about, or who is waiting.
       expect(opening).not.toMatch(/order|random|chosen|picked|selected|in charge|Jeffrey|teammates right now/i);
     }

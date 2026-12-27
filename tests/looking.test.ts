@@ -51,7 +51,8 @@ describe('offering the page viewer', () => {
     const ended = await run((request) => ({ toolCalls: [callsMade(request).length ? finish('wait') : call('look_at_page', { path: 'index.html' })] }), ['Ada'], null);
     const first = JSON.parse(h!.fake.rawBodies[0]!);
     expect(first.tools.map((tool: any) => tool.function.name)).not.toContain('look_at_page');
-    expect(first.messages[0].content).toContain('You cannot run code, open a browser or reach the internet.');
+    // Nor is it named where it is not.
+    expect(JSON.stringify(first)).not.toContain('look_at_page');
     expect(lastResult(h!.fake.requests[1]!).error).toMatch(/Unknown tool: look_at_page/);
     expect(ended.looks).toEqual([]);
   });
@@ -134,7 +135,7 @@ describe('looking at a page', () => {
     expect(element).toMatchObject({ width: 120, height: 50 });
     const region = await look(files, { region: { x: 10, y: 4990, width: 100, height: 40 } });
     expect(jpegSize(region.image)).toEqual({ width: 100, height: 40 });
-    expect(await look(files, { element: 'body' })).toMatchObject({ height: 2400, notes: [expect.stringContaining('Use region to see the rest')] });
+    expect(await look(files, { element: 'body' })).toMatchObject({ height: 2400, notes: [expect.stringContaining('The picture shows the first')] });
     await expect(look(files, { element: '#none' })).rejects.toThrow(/could not be shown|takes up no room/);
     await expect(look(files, { element: '#missing' })).rejects.toThrow(/nothing on the page matched/);
     await expect(look(files, { region: { x: 0, y: 9000, width: 10, height: 10 } })).rejects.toThrow(/outside the page, which is 390x5050/);

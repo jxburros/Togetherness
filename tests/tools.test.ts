@@ -197,7 +197,7 @@ describe('the tools in a run', () => {
     await solo(inOrder(open('1.wav'), open('2.wav'), open('3.wav'), wait), { '1.wav': big, '2.wav': big, '3.wav': big }, { audio: true });
     const last = h!.fake.rawBodies.at(-1)!;
     expect(parts(last)).toHaveLength(2);
-    expect(last).toContain('The file 1.wav: (closed to make room for another file; open it again if you need it)');
+    expect(last).toContain('The file 1.wav: (closed to make room for another file)');
   });
 
   it('tells a teammate about a move, and that it already knows the content', async () => {

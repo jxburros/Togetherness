@@ -121,7 +121,7 @@ describe('an agent with a tool', () => {
     expect(ended.outsideCalls[0]).toMatchObject({ agent: 'Ada', program: 'Maker', tool: 'maker_save', failed: false, files: ['out/a.txt'] });
     expect(JSON.parse((await h!.api('GET', `/runs/${ended.run.id}/tool-calls/${ended.outsideCalls[0].id}`)).args)).toEqual({ path: 'out/a.txt', text: 'one' });
     const first = JSON.parse(h!.fake.rawBodies[0]!);
-    expect(first.messages[0].content).toContain('Jeffrey has also given you Maker (maker_save,');
+    expect(first.messages[0].content).toContain('- Maker (maker_save,');
     expect(first.messages[0].content).toContain('Use maker_save to save.');
     // The text can be put back like any other change.
     await h!.api('POST', `/runs/${ended.run.id}/restore`, {});

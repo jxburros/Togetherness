@@ -52,7 +52,7 @@ describe('private messages', () => {
     for (const request of sentTo('Cy')) expect(textOf(request)).not.toMatch(/cake|private message from/i);
     expect(sentTo('Cy')).toHaveLength(1);
     expect(state.privateMessages).toMatchObject([{ from: 'Ada', to: ['Bo'], body: 'Do not tell Cy about the cake.' }]);
-    expect(results('Ada').concat(await transcriptResults(id, 'Ada')).some((result) => /mention Jeffrey on the board/.test(result.error ?? ''))).toBe(true);
+    expect(results('Ada').concat(await transcriptResults(id, 'Ada')).some((result) => /is reached on the board/.test(result.error ?? ''))).toBe(true);
 
     // A team that is brought back: again only for those who were in on it.
     h!.fake.requests.length = 0;
@@ -77,7 +77,7 @@ describe('private messages', () => {
     expect(body.tools.map((tool: any) => tool.function.name)).toEqual(expect.arrayContaining(['send_private_message', 'team_leader']));
     expect(JSON.stringify(body.messages)).not.toMatch(/leader|private message|only things you share/i);
     expect(PRIVATE_TOOL.description).toContain('Jeffrey can see it');
-    expect(LEADER_TOOL.description).toContain('if it wants to');
+    expect(LEADER_TOOL.description).not.toMatch(/if it wants|should|has to/);
   });
 });
 
@@ -261,7 +261,7 @@ describe('a leader in a run', () => {
       Bo: [yes],
     }, { leaders: true });
     const state = await runEnded(h!, id);
-    expect((await transcriptResults(id, 'Ada')).some((result) => /Lift these rules first: 2/.test(result.error ?? ''))).toBe(true);
+    expect((await transcriptResults(id, 'Ada')).some((result) => /The rules: 2/.test(result.error ?? ''))).toBe(true);
     expect(state.run.outcome).toBe('handoff');
   });
 

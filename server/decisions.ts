@@ -214,7 +214,7 @@ export class Decider {
     const batches: Question[][] = [];
     for (let at = 0; at < questions.length; at += limits.questions) batches.push(questions.slice(at, at + limits.questions));
     const largest = Math.max(...batches.map((batch) => tokensOf(text) + batch.reduce((sum, question) => sum + tokensOf(question.text) + question.options.reduce((chars, option) => chars + tokensOf(option) + 2, 4), 0)));
-    if (largest > limits.tokens) throw new DecisionError(`That is too large for ${ref.model}: about ${largest.toLocaleString('en-US')} tokens, and it takes about ${limits.tokens.toLocaleString('en-US')}. Nothing was cut, and nothing was asked. Ask about less at a time.`);
+    if (largest > limits.tokens) throw new DecisionError(`That is too large for ${ref.model}: about ${largest.toLocaleString('en-US')} tokens, and it takes about ${limits.tokens.toLocaleString('en-US')}. Nothing was asked.`);
     const base = (row.base_url ?? this.providers.view(row).effectiveBaseUrl ?? '').replace(/\/+$/, '');
     if (!base) throw new DecisionError(`${row.name} has no address to send requests to.`);
     const key = this.providers.apiKey(row.id);

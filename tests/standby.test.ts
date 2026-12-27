@@ -130,7 +130,7 @@ describe('an activated agent', () => {
     expect(ada.find((result) => result.standby)).toMatchObject({ standby: [{ name: 'Ed' }, { name: 'Flo' }] });
     expect(await errors(id, 'Ada')).toEqual(expect.arrayContaining([
       expect.stringMatching(/Not activated, and nothing was spent: Flo could not read docs\/legal\/l\.md, which is outside what you narrowed it to/),
-      expect.stringMatching(/Ed was activated already and is on the team\. Mention Ed on the board/),
+      expect.stringMatching(/Ed was activated already and is on the team\.$/),
     ]));
     expect(ada.find((result) => result.activated === 'Ed').access.join(' ')).toMatch(/Ed can change only docs\/guides, as Ada narrowed it/);
 

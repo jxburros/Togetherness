@@ -749,7 +749,7 @@ export class Space {
     if (kind === 'watch' && text(step.file) && !text(step.file).startsWith('$')) return this.watchFile(state, agent, step, event);
     const object = this.object(state, step.object);
     const name = nameOf(step.name, `The name of the ${kind}`);
-    if ([...object.actions, ...object.watches, ...object.timers, ...object.views, ...state.files.filter((watch) => watch.object === object.name)].some((item) => same(item.name, name))) throw new SpaceError(`"${object.name}" already has something called "${name}". Remove it first to replace it.`);
+    if ([...object.actions, ...object.watches, ...object.timers, ...object.views, ...state.files.filter((watch) => watch.object === object.name)].some((item) => same(item.name, name))) throw new SpaceError(`"${object.name}" already has something called "${name}".`);
     const base = { name, by: agent, used: 0 };
     const room = (list: unknown[]) => { if (list.length >= MAX_DEFINED) throw new SpaceError(`An object may have at most ${MAX_DEFINED} of these.`); };
     /** Fixed now, since a watch or timer acts when its maker is not there. */
@@ -822,7 +822,7 @@ export class Space {
   private watchFile(state: State, agent: string, step: Raw, event: (verb: Verb, blocks: BlockName[], object: string, entry: number | null, words: string) => void): unknown {
     const name = nameOf(step.name, 'The name of the watch');
     if (text(step.object) || text(step.entry) || conditions(step.if).length || pairs(step.values).length || step.when === 'all') throw new SpaceError('A watch on a path takes only name, file, on and wake. To use object, if and values, give as file $ and the name of a link field.');
-    if (state.files.some((watch) => !watch.object && same(watch.name, name))) throw new SpaceError(`There already is a watch on files called "${name}". Remove it first to replace it.`);
+    if (state.files.some((watch) => !watch.object && same(watch.name, name))) throw new SpaceError(`There already is a watch on files called "${name}".`);
     if (state.files.length >= MAX_FILE_WATCHES) throw new SpaceError(`There may be at most ${MAX_FILE_WATCHES} watches on files.`);
     let path = '';
     if (!/^\.?[\\/]?$/.test(text(step.file))) {

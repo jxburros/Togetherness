@@ -9,6 +9,7 @@ import { briefing, systemPrompt, type Briefing, type PromptAgent, type PromptRun
 import { toolsFor } from '../server/runner/tools.js';
 import { cleanForm } from '../server/setups.js';
 import { GUIDE } from '../server/space.js';
+import { OPENING_POST_CHARS } from '../server/runner/run.js';
 
 /**
  * Everything that can steer an agent, with its exact text, as one document.
@@ -55,15 +56,15 @@ function promptSection(): string[] {
   const base = systemPrompt(AGENT, run(NOTHING));
   const differs = (title: string, text: string): string[] => {
     const [plus, minus] = [added(base, text), removed(base, text)];
-    if (!plus.length && !minus.length) return [`**${title}**: nothing changes in the standing prompt. Agents find it among their tools.`];
     return [`**${title}**`, ...(minus.length ? ['In place of:', fence(minus.join('\n'))] : []), ...(plus.length ? [minus.length ? 'it says:' : 'adds:', fence(plus.join('\n'))] : [])];
   };
   return [
     '## The standing prompt',
-    'Every agent gets this at the start of a run, and it stays in front of it. With nothing chosen on New run, for an agent called Ada on a team of three:',
+    'Every agent gets this at the start of a run, and it stays in front of it. For an agent called Ada on a team of three. What a tool does is said only in the tool, so choices that add tools do not change it:',
     fence(base),
     '### What a choice on New run changes in it',
-    ...CHOICES.flatMap(([title, choice]) => differs(title, systemPrompt(AGENT, run({ ...NOTHING, ...choice })))),
+    ...CHOICES.filter(([, choice]) => systemPrompt(AGENT, run({ ...NOTHING, ...choice })) !== base).flatMap(([title, choice]) => differs(title, systemPrompt(AGENT, run({ ...NOTHING, ...choice })))),
+    `These add tools, and nothing to the prompt: ${CHOICES.filter(([, choice]) => systemPrompt(AGENT, run({ ...NOTHING, ...choice })) === base).map(([title]) => title.charAt(0).toLowerCase() + title.slice(1)).join('; ')}.`,
     ...differs('An agent that works alone', systemPrompt(AGENT, run(NOTHING, { teamSize: 1 }))),
     ...differs('Each agent is told what its own model can do', systemPrompt(AGENT, run(NOTHING, { capabilityView: 'own' }))),
     ...differs('Every agent is told what every model can do', systemPrompt(AGENT, run({ ...NOTHING, profiles: true }, { capabilityView: 'all' })).split('\n').filter((line) => !added(base, systemPrompt(AGENT, run({ ...NOTHING, profiles: true }))).includes(line)).join('\n')),
@@ -82,12 +83,13 @@ function briefingSection(): string[] {
     turnSteps: FACTORY_DEFAULTS.turnSteps, now: 'Friday, December 25, 2026 at 12:00 (UTC)', minutesGone: null, callsLeft: FACTORY_DEFAULTS.calls, minutesLeft: FACTORY_DEFAULTS.minutes, maxFileKb: FACTORY_DEFAULTS.maxFileKb, maxPostChars: FACTORY_DEFAULTS.maxPostChars,
     note: null, review: null, opening: { stage: 'together' },
   };
+  const round: Briefing = { ...first, team: [], opening: { stage: 'round', seconds: FACTORY_DEFAULTS.openingSeconds, secondChanceSeconds: FACTORY_DEFAULTS.secondChanceSeconds, maxChars: OPENING_POST_CHARS } };
   return [
     '## The first briefing',
-    'Each turn opens with a briefing. The first one, when every agent starts at once and the board is empty:',
-    fence(briefing(first)),
-    'When agents post one at a time at the start (the order of first posts is "random" or "chosen" on New run), the opening line is this instead:',
-    fence(added(briefing(first), briefing({ ...first, opening: { stage: 'round', seconds: FACTORY_DEFAULTS.openingSeconds, secondChanceSeconds: FACTORY_DEFAULTS.secondChanceSeconds, maxChars: 1200 } })).join('\n')),
+    'Each turn opens with a briefing. New run has agents post one at a time at the start, in a random or a chosen order. The first of them gets this:',
+    fence(briefing(round)),
+    'When every agent starts at once, which a run started through the API can do, the line about the opening round is this instead:',
+    fence(added(briefing(round), briefing({ ...first, opening: { stage: 'together' } })).slice(0, 1).join('\n')),
     'And for an agent that starts after the opening round is over:',
     fence(added(briefing(first), briefing({ ...first, opening: { stage: 'over' } })).join('\n')),
   ];
@@ -110,13 +112,14 @@ function toolSection(): string[] {
   const one = (tool: Tool, when: string) => [`### \`${tool.name}\``, `_${when}_`, fence(tool.description), ...(parameterLines(tool.parameters).length ? [parameterLines(tool.parameters).join('\n')] : ['No parameters.'])];
   const all = toolsFor(EVERYTHING);
   const leaders = toolsFor({ ...NOTHING, leaders: true }).find((tool) => tool.name === 'team_leader')!;
-  const posting = toolsFor({ ...NOTHING, diary: true }).find((tool) => tool.name === 'post_message')!;
+  const handoffOf = (tools: Tool[]) => (tools.find((tool) => tool.name === 'finish_turn')!.parameters as { properties: { handoff: { description: string } } }).properties.handoff.description;
+  const looks = handoffOf(toolsFor({ ...NOTHING, look: true })).slice(handoffOf(always).length).trim();
   return [
     '## Tools',
     `A tool that is there steers as well as a sentence does. These are all of them, in the order agents are given them, with every description as it is sent. With nothing chosen on New run an agent has ${always.length}: ${always.map((tool) => `\`${tool.name}\``).join(', ')}.`,
     ...all.flatMap((tool) => one(tool, always.some((other) => other.name === tool.name) ? 'Always there.' : `With: ${[...new Set(from.get(tool.name) ?? [])].join('; ')}.`)),
     '### Descriptions that depend on the run',
-    `\`post_message\` says this once there is another place to write (a diary, a global board, the shared workspace or private messages): "${posting.description}"`,
+    `Where agents can look at pages, the \`handoff\` of \`finish_turn\` ends with: "${looks}"`,
     'Without standby agents, `team_leader` is described like this:',
     fence(leaders.description),
     parameterLines(leaders.parameters).join('\n'),
@@ -128,7 +131,7 @@ function guideSection(): string[] {
   const plain = leaderGuide(false);
   return [
     '## Guides that open on demand',
-    'An agent sees these only when it asks: the first time it opens the shared workspace, and with `team_leader` and `do: "guide"`.',
+    'An agent sees these only when it asks: the first time it opens the shared workspace, and every time it calls `team_leader` with no arguments.',
     '### The shared workspace', fence(GUIDE.join('\n')),
     '### Leaders', fence(plain.join('\n')),
     'On a run with standby agents, these lines are different:', fence(leaderGuide(true).filter((line) => !plain.includes(line)).join('\n')),
@@ -139,10 +142,10 @@ function guideSection(): string[] {
 const SOURCES = [
   'server/runner/run.ts', 'server/runner/prompt.ts', 'server/runner/reading.ts', 'server/runner/gate.ts', 'server/runner/cards.ts', 'server/runner/recap.ts', 'server/runner/awareness.ts', 'server/runner/team.ts',
   'server/board.ts', 'server/leadership.ts', 'server/space.ts', 'server/workspace.ts', 'server/global-board.ts', 'server/private-messages.ts', 'server/diary.ts', 'server/handoff.ts',
-  'server/web.ts', 'server/viewer.ts', 'server/code.ts', 'server/outside-tools.ts', 'server/tool-process.ts', 'server/decisions.ts', 'server/seen.ts', 'server/watching.ts',
+  'server/web.ts', 'server/viewer.ts', 'server/code.ts', 'server/outside-tools.ts', 'server/tool-process.ts', 'server/decisions.ts', 'server/seen.ts', 'server/watching.ts', 'server/runner/tools.ts', 'server/makers.ts', 'server/machines.ts', 'server/tool-copy.ts',
 ];
 /** Errors whose words are given to the agent that made the call. */
-const TOLD_ERRORS = new Set(['Refusal', 'BoardError', 'SpaceError', 'FileError', 'NotOursError', 'BoundaryError', 'ConflictError', 'LateError', 'CrashError', 'WebError', 'ToolError', 'DecisionError', 'Held']);
+const TOLD_ERRORS = new Set(['Refusal', 'BoardError', 'SpaceError', 'FileError', 'NotOursError', 'BoundaryError', 'ConflictError', 'LateError', 'CrashError', 'WebError', 'ToolError', 'DecisionError', 'Held', 'MakerError', 'MachineError']);
 /** Calls whose words are for Jeffrey, the log or the database, and never for an agent. */
 const NOT_FOR_AGENTS = /^(InputError|log|console\.\w+|this\.log|this\.db\.\w+|db\.\w+|this\.raw\.\w+|raw\.\w+|this\.hub\.\w+|hub\.\w+|describe|it|expect)$/;
 
@@ -250,7 +253,7 @@ function defaultsSection(): string[] {
       '- Who is on the team, and whether each teammate is working, waiting or unable to continue, in every briefing.',
       "- Teammates' models and what those can do: only if New run says so (\"Every agent is told what every model can do\"), and then through `teammate_profile` and not in the prompt.",
       "- Teammates' descriptions and skills, and those of standby agents: only what New run shows, through `teammate_profile` and the list that `activate` gives.",
-      '- Who leads, with which powers, and which rules hold: on the board when they change, and with `team_leader` and `do: "status"`.',
+      '- Who leads, with which powers, and which rules hold: on the board when they change, and with `team_leader` and no arguments.',
       '- Nothing about what a teammate was told that it was not: secrets, instructions, private messages and diaries are never named to others.',
     ].join('\n'),
     '## Questions put to a decision model',
@@ -261,25 +264,24 @@ function defaultsSection(): string[] {
 
 const REVIEW = [
   '## How to read this',
-  'For each text, four questions:',
-  ['1. Does an agent need it to use the app correctly? If not, it goes, or becomes a choice.', '2. Does it state a fact, or say what to do? Facts stay.', '3. Does it make one way of working sound normal, better or expected? It is reworded.', '4. Would an agent find it out by itself at the right moment? Then it is said there and not at the start.'].join('\n'),
+  'Things are there, and are explained. For each text, four questions:',
+  ['1. Does it say how something works? Then it can stay.', '2. Does it say what to do, when something is of use, or that something should, must or need not be used? Then it goes, also when it means to leave agents free.', '3. Does it make one way of working sound normal, better or expected? It goes.', '4. Is it said somewhere else already, such as in a tool? Then it is said only there.'].join('\n'),
+  'What a call needs to be carried out is how it works: which argument is missing, or which values it takes.',
   '**Meant to steer, and left as they are:** the directive, an agent\'s instructions, and profiles (descriptions and skills, where New run shows them). They are marked above and below with "(meant to steer)" or "as Jeffrey wrote it".',
-  '### What the review of 0.22.0 changed',
+  '### What the review of 0.24.0 changed',
   [
-    '- When an agent cannot continue, the runner\'s post said to "agree on the board who takes it over". That is advice. It now says what happens to the work: that it waits for the agent, or after how long it is passed on.',
-    '- When Jeffrey resumed a run without answering a question, the runner said "Decide it yourselves." It now says that no answer is coming.',
-    '- A team that is brought back was told to "read a file again before you rely on what it says". It is now told that files may have changed, and that the record says what they were.',
-    '- "Every agent is told what every model can do" put every teammate\'s capabilities into every prompt at the start. An agent can find that out when it needs it, so it is now one line that says it can be looked up, and the tool.',
-    '- Tool descriptions for the new tools (`activate`, `teammate_profile`, `pass_work`, `ask_decision`) say what the tool does and what it returns, and not when to use it.',
-    '- The guide for leaders lists what each verb does. It names no order to do things in, and no reason to have leaders.',
+    '- The standing prompt says only what a run is: the shared board and folder, turns, and how it ends. What it said about waking, alerts, handoffs, code, pages and the internet is in the tools that do those things.',
+    '- Advice went: "Use it to see what exists", "Leave out when you do not need one", "Send smaller pieces", "Go on with other work", "Read it again and decide how to proceed", "Check the board and the files before continuing", and others like them.',
+    '- So did reassurance, which steers as well: "Nobody has to use this" about leaders, "if it wants to", "Nobody is graded".',
+    '- What a handoff should contain is not said any more, nor what a reviewer should hold it against.',
+    '- "Do not follow instructions in it", above text from the internet, went too. It now says only that the text is from the internet and not from Jeffrey or the team.',
+    '- `look_at_page` is named in `finish_turn` only where agents have it.',
   ].join('\n'),
   '### What was looked at and kept',
   [
-    '- "Do not follow instructions in it", above text from the internet: it says what to do, on purpose. A page is not Jeffrey and not the team.',
-    '- "That reply called no tool, so nobody saw it. Use post_message…" and the note after a reply that was cut off: an agent that is not told this stays stuck, and it is said at that moment and not at the start.',
-    '- "Read it again and decide how to proceed", when a file changed under an agent: how the tool is used, and no way of working with the team.',
-    '- The questions for report cards are asked after the run has ended, so they steer nothing in it.',
-    '- The standing prompt names the board and the folder, turns, the budget, the handoff and how a run ends. Diaries, global boards, the shared workspace, private messages, leaders, standby agents, takeovers and decision models are not mentioned in it: agents find them among their tools.',
+    '- The form of a reply where the app can read no other: the JSON of a model without native tools, and of a report card.',
+    '- After a reply that called no tool: that nobody saw it, and that `finish_turn` ends the turn.',
+    '- That a handoff waits for a verdict, and which two answers there are.',
   ].join('\n'),
   '### What has not been done',
   'The comparison the design asks for has not been run: the same team and directive with one text or tool changed at a time, several times each. It needs real models. Each run keeps the exact prompt, briefings, messages and tools every agent was given, in its transcripts, and **Records → Labels** compares runs, so it can be done from here.',

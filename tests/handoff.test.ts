@@ -190,7 +190,7 @@ describe('starting what was made', () => {
       { handoff: 'x', start: [{ path: 'bad.html', label: 'Go' }, { path: 'fails.js', label: 'Run' }] },
       { handoff: 'x', start: [{ path: 'bad.html', label: 'Go' }, { path: 'works.js', label: 'Run', args: ['Ann'] }] },
     ], { 'bad.html': '<script>nope()</script>', 'fails.js': 'throw new Error("broken")', 'works.js': 'console.log("Hello " + process.argv[2])' }, { browser: program, runCode: true });
-    expect(errors[0]).toMatch(/Script error: .*nope is not defined.*or propose the handoff again as it is/);
+    expect(errors[0]).toMatch(/Script error: .*nope is not defined.*does not hold the handoff back a second time/);
     expect(errors[1]).toMatch(/^Not proposed yet\. fails\.js failed when it was run: .*broken/s);
     expect(errors).toHaveLength(2);
     expect(state.run.outcome).toBe('handoff');

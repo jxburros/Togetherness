@@ -89,14 +89,14 @@ export function cardRequest(teammates: string[], ending: string): string {
   return [
     `The run has ended. ${ending} Nothing you do now changes the files, the board or the outcome.`,
     '',
-    'Jeffrey would like to know how it went for you, to improve how runs are set up. Only Jeffrey sees your answers; your teammates do not, and they are answering on their own. Nobody is graded.',
+    'Jeffrey asks each agent how the run went. Only Jeffrey sees the answers.',
     '',
     ...QUESTIONS.map(([key, , question]) => `- ${key}: ${question}`),
-    ...(teammates.length ? [`- teammates: Your assessment of your teammates (${teammates.join(', ')}) or their work, if you have one: what helped, what caused problems, what you would check. Judge only what you saw on the board, in the files and in reviews. Leave out anyone you have nothing to say about.`] : []),
+    ...(teammates.length ? [`- teammates: Your assessment of your teammates (${teammates.join(', ')}) or their work.`] : []),
     '',
-    'Answer from what happened in this conversation, in a few sentences each. Name the post, file, tool or message you mean. If there is nothing to report, use null: that is a useful answer, so do not look for something to say.',
+    'An answer can be null, and a teammate can be left out.',
     '',
-    'This once, your reply itself is read. Do not call a tool. Reply with only this JSON object:',
+    'This time the reply itself is read, and tools are not. Its form is this JSON object and nothing else:',
     `{\n${shape}\n}`,
   ].join('\n');
 }
@@ -221,7 +221,7 @@ export class ReportCards {
       const answers = readCard(reply.text, who.name, who.teammates);
       if (answers) return { status: 'answered', detail: null, answers };
       last = { status: 'unread', detail: reply.text.trim().slice(0, MAX_ANSWER_CHARS) || null, answers: null };
-      ask = `${request}\n\nYou were asked this once already and your reply was not that JSON object. Reply with the JSON object and nothing else, and call no tool.`;
+      ask = `${request}\n\nYou were asked this once already and your reply was not that JSON object. Only that object can be read.`;
     }
     return last;
   }

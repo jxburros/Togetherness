@@ -10,12 +10,13 @@ let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
 
 /**
- * What the app sent agents in 0.21.1, made by that version's own code from the
- * samples in fixtures/as-before-sample.ts. Locked agents, profiles, standby
+ * What the app sends agents, made from the samples in
+ * fixtures/as-before-sample.ts. It was 0.21.1's until 0.24.0 rewrote every text;
+ * `npx tsx tests/fixtures/make-as-before.ts` writes it again after a change like that. Locked agents, profiles, standby
  * agents, takeovers and decision models are all off unless a run chooses them,
  * so a run that chooses none of them has to send exactly this.
  */
-const before = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'as-before-0.21.1.json'), 'utf8')) as { tools: Record<string, unknown[]>; prompts: string[]; briefing: string; update: string };
+const before = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'as-before.json'), 'utf8')) as { tools: Record<string, unknown[]>; prompts: string[]; briefing: string; update: string };
 
 describe('a run with none of this chosen', () => {
   it('gives agents the same tools as before', () => {

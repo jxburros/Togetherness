@@ -403,7 +403,7 @@ export class Board {
   post(author: Participant, input: NewPost, kind: 'post' | 'system' = 'post', /** Both by id, not number. */ system: { to?: string[]; reason?: 'handoff' | 'runner' | 'broadcast'; handoffId?: number } = {}, call: { id: number; lastPost: number } | null = null): PostView {
     const body = typeof input.body === 'string' ? input.body.trim() : '';
     if (!body) throw new BoardError('A post needs a body.');
-    if (body.length > this.maxPostChars) throw new BoardError(`A post may be at most ${this.maxPostChars} characters. Put long content in a file and reference it.`);
+    if (body.length > this.maxPostChars) throw new BoardError(`A post may be at most ${this.maxPostChars} characters.`);
     const { parents, threads } = this.resolveParents(input);
     const mentions = this.resolveMentions(input.mentions, author.id);
     const files = this.resolveFiles(input.files);
@@ -467,7 +467,7 @@ export class Board {
       throw new BoardError(`Post #${row.number} is not a question with choices. Leave choice out to acknowledge it, or reply with post_message.`);
     }
     const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim() : null;
-    if (note && note.length > MAX_NOTE_CHARS) throw new BoardError(`A note may be at most ${MAX_NOTE_CHARS} characters; use post_message to say more.`);
+    if (note && note.length > MAX_NOTE_CHARS) throw new BoardError(`A note may be at most ${MAX_NOTE_CHARS} characters.`);
     const earlier = this.responsesTo(row.id).find((response) => response.author_id === author.id);
     if (earlier && earlier.choice === choice && earlier.note === note) return this.view(row);
 

@@ -63,7 +63,7 @@ describe('the three forms of request', () => {
     // A question it declines has no answer; the rest do.
     expect((await decider.ask({ ref: model, runId: null, text: 'Short.', questions: [{ text: 'Which?', options: ['a', 'b', 'c'] }, { text: 'Is it?', options: ['yes', 'no'] }] })).answers.map((answer) => answer.choice)).toEqual([null, 'yes']);
     const before = h!.fake.decisions.length;
-    await expect(decider.ask({ ref: model, runId: null, text: 'x'.repeat(200_000), questions: many.slice(0, 1) })).rejects.toThrow(/too large for fake-decision: about [\d,]+ tokens.*Nothing was cut, and nothing was asked/);
+    await expect(decider.ask({ ref: model, runId: null, text: 'x'.repeat(200_000), questions: many.slice(0, 1) })).rejects.toThrow(/too large for fake-decision: about [\d,]+ tokens.*Nothing was asked/);
     await expect(decider.ask({ ref: model, runId: null, text: 'Short.', questions: [{ text: 'Which?', options: Array.from({ length: 30 }, (_unused, index) => `o${index}`) }] })).rejects.toThrow(/26 options at most/);
     expect(h!.fake.decisions).toHaveLength(before);
     // A connection has to be told which form its decision models take, and a model has to be marked as one.

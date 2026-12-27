@@ -309,7 +309,7 @@ export function searchFiles(root: string, request: SearchRequest, limits: Worksp
       if (left < 1) throw new Error('late');
       found = JSON.parse(MATCHER.runInNewContext({ source, flags, content, most: MAX_MATCHES + 1 - result.matches.length }, { timeout: left })) as Array<[number, number]>;
     } catch {
-      throw new FileError(`The search took too long and was stopped at ${file.path}. Use a simpler expression, or name a path.`);
+      throw new FileError(`The search took too long and was stopped at ${file.path}.`);
     }
     result.files += 1;
     const lines = content.split(/\r?\n/);
@@ -486,7 +486,7 @@ export class Workspace {
    */
   delete(author: Author, input: unknown, baseRevision: unknown): { path: string; deleted: true } {
     const base = typeof baseRevision === 'string' && baseRevision.trim() ? baseRevision.trim() : null;
-    if (!base) throw new FileError('base_revision is required: read the file before deleting it.');
+    if (!base) throw new FileError('base_revision is required. read_file and list_files give it.');
     const resolved = resolveInside(this.root, input);
     if (!resolved.exists) throw new ConflictError(`${resolved.rel} no longer exists.`, null);
     if (resolved.isDirectory) throw new FileError(`${resolved.rel} is a folder; only files can be deleted.`);
@@ -501,7 +501,7 @@ export class Workspace {
     if (bytes.length > this.limits.maxFileBytes) throw new FileError(`${resolved.rel} is too large to delete from here.`);
     const before = decodeText(bytes, resolved.rel);
     const beforeRevision = revisionOf(bytes);
-    if (base !== beforeRevision) throw new ConflictError(`${resolved.rel} changed since revision ${base}. Read it again and decide how to proceed.`, beforeRevision);
+    if (base !== beforeRevision) throw new ConflictError(`${resolved.rel} changed since revision ${base}.`, beforeRevision);
     const known = this.db.get<OriginalRow>('SELECT * FROM file_originals WHERE run_id = ? AND path = ?', this.runId, resolved.rel);
     fs.unlinkSync(resolved.abs);
     this.db.tx(() => {
@@ -544,7 +544,7 @@ export class Workspace {
     if (bytes.length > this.limits.maxFileBytes) throw new FileError(`${source.rel} is too large to move from here.`);
     const content = decodeText(bytes, source.rel);
     const revision = revisionOf(bytes);
-    if (base !== revision) throw new ConflictError(`${source.rel} changed since revision ${base}. Read it again and decide how to proceed.`, revision);
+    if (base !== revision) throw new ConflictError(`${source.rel} changed since revision ${base}.`, revision);
     fs.mkdirSync(path.dirname(target.abs), { recursive: true });
     fs.renameSync(source.abs, target.abs);
     const known = (rel: string) => !!this.db.get('SELECT 1 FROM file_originals WHERE run_id = ? AND path = ?', this.runId, rel);
@@ -597,7 +597,7 @@ export class Workspace {
 
   edit(author: Author, input: unknown, baseRevision: unknown, edits: unknown): WriteResult {
     if (!Array.isArray(edits) || edits.length === 0) throw new FileError('edits must be a non-empty list.');
-    if (typeof baseRevision !== 'string' || !baseRevision) throw new FileError('base_revision is required: read the file first.');
+    if (typeof baseRevision !== 'string' || !baseRevision) throw new FileError('base_revision is required. read_file gives it.');
     return this.commit(author, input, 'edit', baseRevision, (current) => {
       if (current === null) throw new FileError('edit_file needs an existing file; use write_file to create one.');
       let text = current;
@@ -608,7 +608,7 @@ export class Workspace {
         const count = text.split(raw.old_text).length - 1;
         if (count === 0) throw new FileError(`Edit ${index + 1}: old_text was not found in the file. Nothing was changed.`);
         if (count > 1 && !raw.replace_all) {
-          throw new FileError(`Edit ${index + 1}: old_text appears ${count} times. Add surrounding text to make it unique, or set replace_all. Nothing was changed.`);
+          throw new FileError(`Edit ${index + 1}: old_text appears ${count} times. It has to appear once unless replace_all is true. Nothing was changed.`);
         }
         text = raw.replace_all ? text.split(raw.old_text).join(raw.new_text) : text.replace(raw.old_text, () => raw.new_text);
       }
@@ -628,8 +628,8 @@ export class Workspace {
       if (bytes.length > this.limits.maxFileBytes) throw new FileError(`${resolved.rel} is too large to edit.`);
       before = decodeText(bytes, resolved.rel);
       beforeRevision = revisionOf(bytes);
-      if (!base) throw new ConflictError(`${resolved.rel} already exists. Read it and pass its revision as base_revision.`, beforeRevision);
-      if (base !== beforeRevision) throw new ConflictError(`${resolved.rel} changed since revision ${base}. Read it again and decide how to proceed.`, beforeRevision);
+      if (!base) throw new ConflictError(`${resolved.rel} already exists. Replacing it takes its revision as base_revision.`, beforeRevision);
+      if (base !== beforeRevision) throw new ConflictError(`${resolved.rel} changed since revision ${base}.`, beforeRevision);
     } else if (base) {
       throw new ConflictError(`${resolved.rel} no longer exists. Omit base_revision to create it.`, null);
     }

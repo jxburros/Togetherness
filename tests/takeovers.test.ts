@@ -144,7 +144,7 @@ describe('work that was taken over', () => {
     down = false;
     const back = await until(id, (view) => /Ada is back/.test(board(view)), 'Ada to be back');
     expect(marks(back)).toEqual(['Bo on_it']);
-    expect(sentTo(h!, 'Ada').map(textOf).join('\n')).toMatch(/While you could not continue, your work was passed on to Bo in #\d+\. It stays there unless it is given back to you, so that it is not done twice\./);
+    expect(sentTo(h!, 'Ada').map(textOf).join('\n')).toMatch(/While you could not continue, your work was passed on to Bo in #\d+\. It stays there unless it is given back to you\./);
     expect(back.takeovers).toHaveLength(1);
 
     giveBack = true;
@@ -157,14 +157,14 @@ describe('work that was taken over', () => {
 
   it('can be passed on by the agent itself while a few calls are left, and then is not passed on again', async () => {
     const { ids, connections } = await team(byCount({
-      Ada: (_n, request) => (/pass_work hands on/.test(textOf(request)) && !/passed_to/.test(textOf(request))
+      Ada: (_n, request) => (/more calls are open to you/.test(textOf(request)) && !/passed_to/.test(textOf(request))
         ? does(call('pass_work', { done: 'Half the parser.', not_done: 'The other half.', watch_for: 'Tabs.', files: ['plan.md'], posts: [] }), finish('continue')) : does(finish('continue'))),
     }), { Ada: 'One', Bo: 'Two' });
     await h!.api('POST', `/connections/${connections.One}/allowances`, { name: 'Free', models: ['fake-team'], period: 'day', requests: 3 });
     const { id } = await start([ids.Ada!, ids.Bo!], { takeover: { mode: 'team' } });
     const view = await settled(id);
     // The app counts free usage, so it can see the end coming.
-    expect(textOf(sentTo(h!, 'Ada')[0]!)).toMatch(/About 3 more calls are open to you before your free usage "Free" is used up\. pass_work hands on what you are doing/);
+    expect(textOf(sentTo(h!, 'Ada')[0]!)).toMatch(/About 3 more calls are open to you before your free usage "Free" is used up\./);
     expect(view.takeovers).toMatchObject([{ from: 'Ada', to: null, writtenBy: 'agent' }]);
     expect(view.takeovers[0].package).toMatch(/In Ada's own words:\nDone: Half the parser\.\nNot done: The other half\.\nWatch for: Tabs\.\nFiles: plan\.md/);
     expect(board(view)).toMatch(/Ada cannot continue/);

@@ -43,37 +43,23 @@ export function ownProfileLines(agent: PromptAgent, run: Pick<PromptRun, 'ownPro
  * Claude refuses to continue one whose beginning has changed. Anything that
  * can change belongs in the briefing.
  *
- * It holds only what an agent could not learn in time from the tool
- * descriptions, the briefing or the runner's messages, and it does not say how
- * to organize the work.
+ * It holds only how a run works, where no tool description says it. Neither
+ * this nor any other text says what an agent should or need not do, or when a
+ * tool is of use; see STEERING.md.
  */
 export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
-  const has = (name: string) => run.tools.some((tool) => tool.name === name);
-  const space = has('shared_workspace');
-  const privately = has('send_private_message');
   const lines = [
-    `You are ${agent.name}, an AI agent${run.teamSize > 1 ? ' on a team' : ''}. Jeffrey started the run and can read the board and post to it, but may not be watching.`,
+    `You are ${agent.name}, an AI agent${run.teamSize > 1 ? ' on a team' : ''}. Jeffrey started the run, and can read the board and post on it.`,
     '',
     '## Directive (shared by the whole team)',
     run.directive.trim(),
     '',
-    // With a tool called shared_workspace, the old heading would seem to be about that.
-    space ? '## How the run works' : '## How the workspace works',
-    // Diaries, global boards, the shared workspace, private messages and leaders are never mentioned here: agents find them among their tools. The line only has to stay true.
-    `- ${has('read_global_board') || space || privately ? 'You share the message board and the working folder with your teammates.' : 'The message board and the working folder are the only things you share with your teammates.'} Nobody on the team sees your plain-text replies or your reasoning.`,
-    "- You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.",
-    has('run_command')
-      ? `- ${has('read_web') ? 'You can read on the internet only with read_web; commands, programs and pages in the folder have no internet.' : 'You cannot reach the internet.'} You can run commands on a separate computer with run_command${has('run_code') ? ', run JavaScript and Python with run_code' : ''}${has('look_at_page') ? ', and look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page' : ''}.`
-      : has('run_code')
-      ? `- ${has('read_web') ? 'You can read on the internet only with read_web; programs and pages in the folder have no internet.' : 'You cannot reach the internet.'} You can run code with run_code, and look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.`
-      : has('look_at_page')
-        ? `- ${has('read_web') ? 'You cannot run code, and can read on the internet only with read_web; pages in the folder have no internet.' : 'You cannot run code or reach the internet.'} You can look at web pages in the working folder with look_at_page, or watch and listen to them with watch_page.`
-        : has('read_web') ? '- You cannot run code or open a browser, and can read on the internet only with read_web.' : '- You cannot run code, open a browser or reach the internet.',
-    ...(run.outside?.length ? [`- Jeffrey has also given you ${run.outside.map((kit) => `${kit.name} (${kit.schemas.map((tool) => tool.name).join(', ')})`).join(' and ')}. ${run.outside.length > 1 ? 'Each works' : 'It works'} offline, on a copy of the working folder that is brought up to date before each call. Use paths relative to the folder. What it makes or changes is then saved in the working folder as your change, and the result says which files were.`] : []),
-    '- A post wakes the agents it mentions. A reply that mentions no teammate wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes wake nobody; you are told what teammates changed when you next act.',
-    ...(has('read_board') ? ["- The board so far is in your first briefing. After that you get alerts: who posted, where and whether it concerns you, without the text. read_board opens posts, several at once, and next_time in it sets which ones you are given in full from then on; to begin with that is what is addressed to you. Posts from Jeffrey and from the runner always arrive in full."] : []),
-    '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file changes during the review, agents who had already approved are asked again. State only what is true of the files as they are now.',
-    '- If every agent is waiting and nothing is pending, the run ends. If a post that asks Jeffrey something (Jeffrey in mentions, with ask) is still unanswered then, the run pauses for the answer instead.',
+    '## How the run works',
+    // What a tool does is in its own description and nowhere else.
+    `- ${run.teamSize > 1 ? 'The team shares a message board and a working folder. Nobody on the team sees plain-text replies or reasoning.' : 'There is a message board, which Jeffrey reads, and a working folder. Plain-text replies are not shown on the board.'}`,
+    "- Work goes in turns. Each opens with a briefing and ends with finish_turn. One response can include several tool calls, and every response uses the team's shared call budget.",
+    '- The run ends when a handoff to Jeffrey passes its review, or when every agent is waiting and nothing is pending.',
+    ...(run.outside?.length ? [`- ${run.outside.map((kit) => `${kit.name} (${kit.schemas.map((tool) => tool.name).join(', ')})`).join(' and ')} ${run.outside.length > 1 ? 'each work' : 'works'} offline, on a copy of the working folder that is brought up to date before each call. Paths are relative to the folder. What ${run.outside.length > 1 ? 'they make or change' : 'it makes or changes'} is saved in the working folder as your change, and the result says which files were.`] : []),
   ];
   for (const kit of run.outside ?? []) if (kit.instructions) lines.push('', `## What ${kit.name} says about itself`, kit.instructions);
   if (run.capabilityView !== 'hidden') lines.push(...capabilityLines(agent, run));
@@ -101,11 +87,10 @@ function capabilityLines(agent: PromptAgent, run: PromptRun): string[] {
   const about = (who: { capabilities: Capabilities; facts: ToldFacts }) => [`${describeCapabilities(who.capabilities)}.`, describeFacts(who.facts)].filter(Boolean).join(' ');
   const lines = ['', '## Capabilities', `- Your model: ${about(agent)}`];
   // Without this the context limit would promise more than an agent gets.
-  if (agent.facts.context) lines.push(`- Whatever your context limit, long tool results from your earlier turns are removed ${agent.compactAt > 0 ? `once your conversation passes about ${agent.compactAt.toLocaleString('en-US')} characters` : 'when a new turn starts'}. You can call the tool again.`);
-  if (run.teammates.length && run.capabilityView === 'own') lines.push('- Each agent has been told only its own capabilities. Your teammates have not been told yours.');
+  if (agent.facts.context) lines.push(`- Whatever your context limit, long tool results from your earlier turns are removed ${agent.compactAt > 0 ? `once your conversation passes about ${agent.compactAt.toLocaleString('en-US')} characters` : 'when a new turn starts'}.`);
+  if (run.teammates.length && run.capabilityView === 'own') lines.push('- Each agent has been told only its own capabilities.');
   // What teammates can do is looked up, not handed out: it is in their profiles.
-  if (run.teammates.length && run.capabilityView === 'all') lines.push("- Every agent can look up its teammates' capabilities with teammate_profile, and they yours.");
-  lines.push('- What an agent can do here also depends on the tools it has.');
+  if (run.teammates.length && run.capabilityView === 'all') lines.push("- teammate_profile shows what every teammate's model can do.");
   return lines;
 }
 
@@ -127,7 +112,7 @@ function describeAsk(post: PostView): string {
   const ask = post.ask!;
   return ask.choices.length
     ? `Question for ${ask.of.join(', ')}. Choices: ${ask.choices.join(' | ')}. Answer with respond_to_post (post_id ${post.id}, choice).`
-    : `${ask.of.join(', ')}: please acknowledge with respond_to_post (post_id ${post.id}).`;
+    : `${ask.of.join(', ')}: asked to acknowledge, with respond_to_post (post_id ${post.id}).`;
 }
 
 function formatNotification(notification: Notification): string[] {
@@ -214,8 +199,8 @@ function reviewSection(review: ReviewRequest): string[] {
   const lines = [
     '',
     `HANDOFF REVIEW: ${review.again
-      ? `a file changed after you approved handoff #${review.id} by ${review.proposer}, so your approval no longer counts. Review it again`
-      : `${review.proposer} proposed handoff #${review.id}. Review it`} against the directive and the files, then end this turn with finish_turn using "approve_handoff", or "object_to_handoff" with one concrete issue.`,
+      ? `a file changed after you approved handoff #${review.id} by ${review.proposer}, so your approval no longer counts and it is with you again.`
+      : `${review.proposer} proposed handoff #${review.id}, and it is with you for review.`} finish_turn takes your verdict: "approve_handoff", or "object_to_handoff" with an issue.`,
     '',
     indent(review.body),
   ];
@@ -259,7 +244,7 @@ function boardSection(news: BoardNews): string[] {
 
 /** What reached an agent in the middle of its turn. Follows the results of its latest tool calls. */
 export function midTurnUpdate(notifications: Notification[], review: ReviewRequest | null, note: string | null = null, files: FileNews[] = [], providers: string[] = [], space: SpaceNews = { messages: [], changes: [] }, privately: string[] = [], board: BoardNews = NO_BOARD_NEWS): string {
-  const lines = ['This arrived while you were working. Take it into account before you continue.'];
+  const lines = ['This arrived while you were working.'];
   if (note) lines.push('', note);
   if (review) lines.push(...reviewSection(review));
   if (providers.length) lines.push('', ...providers);
@@ -324,8 +309,8 @@ export type OpeningView =
  */
 function openingText(view: OpeningView): string {
   if (view.stage === 'over') return 'This is your opening turn. Your teammates have already started.';
-  if (view.stage === 'together') return 'This is your opening turn. Every agent is starting at this moment, so an empty board does not mean nobody has a plan.';
-  return `Every agent on the team has been given the same directive and will have an opportunity to make one opening post on the board, one at a time, capped at ${view.maxChars} characters. No agent will be able to make a second post, change files, or propose a handoff until every agent on the team has had an opportunity to post. You may read the existing files. It is now your turn to post: you have ${view.seconds} seconds${view.secondChanceSeconds === null ? '' : `, with one ${view.secondChanceSeconds}-second second chance later`}.`;
+  if (view.stage === 'together') return 'This is your opening turn. Every agent starts at the same moment.';
+  return `This is the opening round. Each agent can make one post on the board, one at a time, of up to ${view.maxChars} characters. Second posts, file changes and handoffs open once every agent has had its time. Files can be read now. It is your time to post: ${view.seconds} seconds${view.secondChanceSeconds === null ? '' : `, with one second chance of ${view.secondChanceSeconds} seconds later`}.`;
 }
 
 const minutes = (value: number) => (value < 1 ? 'less than a minute' : `${Math.floor(value)} minute${Math.floor(value) === 1 ? '' : 's'}`);

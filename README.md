@@ -697,7 +697,7 @@ What the app enforces:
 - **Text only**, up to 3 MB and 20 seconds a page, and as many pages as the **Internet pages** limit allows. Nothing on a page is run. What a page hides from people is mostly left out.
 - **Programs and pages in the folder stay offline** at every level.
 
-**A page can try to mislead agents.** Each one is handed over with a note that it comes from the internet and that instructions in it are not to be followed. A model may follow them all the same. The rules above hold even then, but its work may suffer. What agents read can also end up in diaries and on a [global board](#diaries-and-global-boards), where later runs see it.
+**A page can try to mislead agents.** Each one is handed over with a note that it comes from the internet and not from you or the team. Agents are not told what to make of it, so a model may follow instructions on a page. The rules above hold even then, but its work may suffer. What agents read can also end up in diaries and on a [global board](#diaries-and-global-boards), where later runs see it.
 
 The **Internet** part of the run lists the sites and pages allowed, the requests, and every page read. **Stop allowing** there, or a new answer on the board, takes a permission back. Permissions last for the run, also when you bring the team back, and never carry over to another run.
 
@@ -1069,7 +1069,7 @@ npm run steering
 
 writes [STEERING.md](STEERING.md): the standing prompt and what each choice on New run changes in it, the first briefing, every tool in the order agents get them with its description as it is sent, the guides that open on demand, every message, reminder and refusal of the runner, what is on by default, and what an agent is told that others have. It is made by the code that runs, and the messages are read out of the source, so it is what the app says. A test fails when it is out of date: after changing a text or a tool, run it again and read the difference.
 
-The file opens with the four questions each text is held to, and with what the last review changed and kept. The directive, an agent's instructions and profiles are meant to steer, and are marked as such. Each run keeps the exact prompt, briefings, messages and tools every agent was given, in its transcripts.
+Texts say how things work, and not what an agent should, must or need not do. A test looks for wording of that kind. The file opens with the questions each text is held to, and with what the last review changed and kept. The directive, an agent's instructions and profiles are meant to steer, and are marked as such. Each run keeps the exact prompt, briefings, messages and tools every agent was given, in its transcripts.
 
 ### Prices
 

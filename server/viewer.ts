@@ -559,14 +559,14 @@ export class PageViewer {
       shot.clip = clip;
       const what = request.region ? 'the region asked for' : request.element!;
       notes.add('layout', clip.width < wanted.width || clip.height < wanted.height
-        ? `The picture shows the first ${clip.width}x${clip.height} pixels of ${what}, which is ${wanted.width}x${wanted.height}. Use region to see the rest.`
+        ? `The picture shows the first ${clip.width}x${clip.height} pixels of ${what}, which is ${wanted.width}x${wanted.height}.`
         : `The picture shows only ${what}, ${clip.width}x${clip.height} pixels.`);
     } else if (request.wholePage) {
       const height = Math.min(MAX_PICTURE_HEIGHT, Math.max(screen.height, facts.height));
       // Too tall for one picture: begin where the steps scrolled to, so that a scroll step shows what is further down.
       const y = Math.max(0, Math.min(facts.top, facts.height - height));
       shot = { fullPage: true, clip: { x: 0, y, width: screen.width, height } };
-      if (facts.height > height) notes.add('layout', `The page is ${facts.height} pixels tall; the picture shows ${height} of them, starting at ${y}. Use a scroll step or region to see ${y + height < facts.height ? 'further down' : 'the rest'}.`);
+      if (facts.height > height) notes.add('layout', `The page is ${facts.height} pixels tall; the picture shows ${height} of them, starting at ${y}.`);
     } else if (facts.height > screen.height) {
       notes.add('layout', `The page is ${facts.height} pixels tall; the picture shows one screen of ${screen.height}, starting at ${facts.top}.`);
     }
@@ -589,7 +589,7 @@ export class PageViewer {
       }
       const [x, y] = [Math.max(0, Math.round(wanted.x)), Math.max(0, Math.round(wanted.y))];
       clip = { x, y, width: Math.min(screen.width - x, Math.round(wanted.width)), height: Math.min(screen.height - y, Math.round(wanted.height)) };
-      if (clip.width < 1 || clip.height < 1) throw new FileError(`That part is not on the screen, which is ${screen.width}x${screen.height} pixels. Scroll to it with a step first.`);
+      if (clip.width < 1 || clip.height < 1) throw new FileError(`That part is not on the screen, which is ${screen.width}x${screen.height} pixels.`);
       notes.add('layout', `Shows only the ${clip.width}x${clip.height} pixels at ${x}, ${y} on the screen.`);
     }
 

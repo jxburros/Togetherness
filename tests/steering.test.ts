@@ -21,6 +21,13 @@ describe('what agents are told and given', () => {
     expect(written).not.toMatch(/agree on the board who takes it over\.\n/);
   });
 
+  it('says how things work, and never that something should, must or need not be used', () => {
+    const written = fs.readFileSync(path.join(root, 'STEERING.md'), 'utf8').replace(/\r\n/g, '\n');
+    const told = written.slice(written.indexOf('## The standing prompt'), written.indexOf('### Other sentences in the same code'));
+    const advice = /\b(you (should|must|need to|have to|ought)|nobody has to|need not|no need|(don't|do not) (need|have to|forget|follow)|make sure|be sure|remember to|consider|try to|feel free|please|it is (best|better)|good idea|if (it wants|you (want|like|need))|use it (to|when|for)|go on with other|decide how|before (you continue|continuing)|take it into account|instead of (waiting|asking))\b/i;
+    expect(told.split('\n').filter((line) => advice.test(line))).toEqual([]);
+  });
+
   it('is kept by each run as it was given: the prompt, and the tools in their order', async () => {
     h = await harness();
     const connection = await h.addConnection('Main');

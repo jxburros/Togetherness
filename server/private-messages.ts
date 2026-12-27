@@ -31,7 +31,7 @@ export function sendPrivately(db: Db, hub: EventHub, runId: string, author: { id
   for (const raw of Array.isArray(input.to) ? input.to : []) {
     const wanted = String(raw).trim().replace(/^@/, '').toLowerCase();
     const name = names.find((candidate) => candidate.toLowerCase() === wanted);
-    if (!name && wanted === 'jeffrey') throw new BoardError('Private messages go to teammates. Jeffrey can read them, but to ask Jeffrey something, mention Jeffrey on the board.');
+    if (!name && wanted === 'jeffrey') throw new BoardError('Private messages go to teammates. Jeffrey can read them, but is reached on the board.');
     if (!name) throw new BoardError(`Nobody on this run is called "${String(raw)}". Teammates: ${names.filter((candidate) => candidate !== author.name).join(', ')}.`);
     if (name !== author.name) to.add(name);
   }

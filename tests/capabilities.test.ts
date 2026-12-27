@@ -120,7 +120,7 @@ describe('who is told', () => {
     const { ada, bo } = await told('own');
     expect(ada).toContain('Your model: text, vision (image input).');
     expect(bo).toContain('Your model: text.');
-    expect(ada).toContain('Your teammates have not been told yours.');
+    expect(ada).toContain('Each agent has been told only its own capabilities.');
     expect(ada + bo).not.toMatch(/(Ada|Bo)'s model/);
   });
 
@@ -128,7 +128,7 @@ describe('who is told', () => {
     const { ada, bo } = await told('all');
     // Its own is in its prompt; a teammate's is in that teammate's profile, which opens with a tool.
     expect(ada).toContain('Your model: text, vision (image input).');
-    expect(ada).toContain("Every agent can look up its teammates' capabilities with teammate_profile, and they yours.");
+    expect(ada).toContain("teammate_profile shows what every teammate's model can do.");
     expect(ada + bo).not.toMatch(/(Ada|Bo)'s model/);
     const tools = JSON.parse(h!.fake.rawBodies[0]!).tools.map((tool: any) => tool.function.name);
     expect(tools).toContain('teammate_profile');

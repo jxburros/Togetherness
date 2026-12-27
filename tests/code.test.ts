@@ -363,6 +363,6 @@ describe('agents with code', () => {
     expect(neither.error).toContain('either path or code');
     expect(ended.codeRuns).toMatchObject([{ agent: 'Ada', path: 'a.js', failed: true }]);
     expect(await h!.api('GET', `/runs/${ended.run.id}/code/${ended.codeRuns[0].id}`)).toMatchObject({ output: '2\n' });
-    expect(JSON.parse(h!.fake.rawBodies[0]!).messages[0].content).toContain('You can run code with run_code');
+    expect(JSON.parse(h!.fake.rawBodies[0]!).tools.map((tool: any) => tool.function.name)).toContain('run_code');
   });
 });

@@ -40,7 +40,7 @@ const TEAM = 'the team';
 /** What an agent gets when it opens the tool. It says what is possible and not what to do with it. */
 export function leaderGuide(standby: boolean): string[] {
   return [
-    'A team works without a leader unless it votes for one. Nobody has to use this.',
+    'The team has no leader until it votes for one.',
     'There can be one leader or several, each with powers of its own. Leaders the team voted in who have the same power share it: a rule under that power applies to none of them, and any of them can lift it.',
     'propose_leader (agent, powers): starts a vote, and is your own yes. It passes when more than half the team agrees. To propose several at once with the same powers, give agents instead of agent. With path, the powers "files" and "reading" reach only that file or folder. With can_pass, the leader can pass its powers on. title is free text and changes nothing. Whoever leads already goes on leading. Proposing a present leader again changes its powers.',
     `Powers: "files" decides who can change files; "reading" can block files from being read; "tools" can restrict tools; "handoff" decides who can propose the handoff${standby ? '; "standby" decides who can activate standby agents and what those can do' : ''}. The app enforces them.`,
@@ -768,7 +768,7 @@ export class Leadership {
     if (!give && !this.state.approvers.includes(agent)) throw new Refusal(`${agent} does not review handoffs.`);
     if (give) {
       const kept = this.hooks.unreadable?.(agent) ?? [];
-      if (kept.length) throw new Refusal(`${agent} cannot read ${kept.slice(0, 8).join(', ')}${kept.length > 8 ? ` and ${kept.length - 8} more` : ''}, which the run changed. A reviewer has to be able to read every file the run changed, so lift what keeps ${agent} from ${kept.length > 1 ? 'them' : 'it'} first.`);
+      if (kept.length) throw new Refusal(`${agent} cannot read ${kept.slice(0, 8).join(', ')}${kept.length > 8 ? ` and ${kept.length - 8} more` : ''}, which the run changed. A reviewer has to be able to read every file the run changed.`);
     }
   }
 
