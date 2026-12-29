@@ -9,7 +9,7 @@ import { isMove } from './move.js';
  * Who may use the app when it runs as a server for the user's other devices.
  *
  * Every device signs in. At home (a device on the same network as the server,
- * using one of the server's own addresses) that takes the password, once.
+ * or on another one the user counts as home, using one of the server's own addresses) that takes the password, once.
  * Away, it takes HTTPS, the password and a code from an authenticator app, and
  * does not last. Anything that is plainly neither is refused, so a mistake in a
  * proxy or router leads to a refusal, not to an open door.
@@ -42,6 +42,7 @@ const toNumber = (address: string): number | null => {
   if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) < 256)) return null;
   return parts.reduce((sum, part) => sum * 256 + Number(part), 0);
 };
+const toAddress = (value: number) => [24, 16, 8, 0].map((shift) => (value >>> shift) & 255).join('.');
 const inNetwork = (address: number, base: number, mask: number) => ((address & mask) >>> 0) === ((base & mask) >>> 0);
 const range = (base: string, bits: number): [number, number] => [toNumber(base)!, (0xffffffff << (32 - bits)) >>> 0];
 /** What home routers hand out. 100.64.0.0/10, which Tailscale uses, is not among them. */
@@ -58,6 +59,22 @@ export function homeNetworks(): Network[] {
     .filter((one) => one.family === 'IPv4' && !one.internal && isPrivate(toNumber(one.address)!))
     .map(({ address, netmask }) => ({ address, netmask })));
 }
+
+/**
+ * Another network in the house, such as "192.168.2.0/24". A single address stands
+ * for the 256 around it. Null for anything that is not wholly a private network.
+ */
+export function readNetwork(text: string): Network | null {
+  const [address = '', size = '24', ...rest] = text.trim().split('/');
+  const base = toNumber(address);
+  const bits = /^\d{1,2}$/.test(size) ? Number(size) : 0;
+  if (rest.length || base === null || bits > 32) return null;
+  // At least as narrow as the private range it is in, so that it cannot reach outside it.
+  if (!PRIVATE.some(([start, mask]) => inNetwork(base, start, mask) && bits >= 32 - Math.log2(2 ** 32 - mask))) return null;
+  const mask = (0xffffffff << (32 - bits)) >>> 0;
+  return { address: toAddress((base & mask) >>> 0), netmask: toAddress(mask) };
+}
+const nameOf = ({ address, netmask }: Network) => `${address}/${32 - Math.log2(2 ** 32 - toNumber(netmask)!)}`;
 
 function hostName(host: string): string {
   return (host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':')[0] ?? '').toLowerCase();
@@ -78,8 +95,8 @@ export interface Arrival {
   https: boolean;
 }
 
-/** Where a request comes from, or why it is refused. */
-export function placeOf(arrival: Arrival, networks: Network[], awayAddress: string | null): Place | { refused: string } {
+/** Where a request comes from, or why it is refused. `alsoHome` are networks the server is not on itself. */
+export function placeOf(arrival: Arrival, networks: Network[], awayAddress: string | null, alsoHome: Network[] = []): Place | { refused: string } {
   if (awayAddress && arrival.host.toLowerCase() === new URL(awayAddress).host) {
     return arrival.https ? 'away' : { refused: `Use ${awayAddress}. This address only works over HTTPS.` };
   }
@@ -88,8 +105,12 @@ export function placeOf(arrival: Arrival, networks: Network[], awayAddress: stri
   if (!isOwnName(hostName(arrival.host), networks)) return { refused: 'Togetherness does not answer at this address.' };
   if (isLoopback(arrival.peer)) return 'home';
   const peer = toNumber(plainAddress(arrival.peer));
-  const near = peer !== null && isPrivate(peer) && networks.some((network) => inNetwork(peer, toNumber(network.address)!, toNumber(network.netmask)!));
-  return near ? 'home' : { refused: 'This device is not on the home network. Use the HTTPS address for away from home, if one is set up.' };
+  const near = peer !== null && isPrivate(peer) && [...networks, ...alsoHome].some((network) => inNetwork(peer, toNumber(network.address)!, toNumber(network.netmask)!));
+  return near ? 'home' : {
+    refused: `This device is not on the home network: it comes from ${plainAddress(arrival.peer)}. ${peer !== null && isPrivate(peer)
+      ? 'If that is another network in your home, open Togetherness on the server itself and add it in Settings, under Your devices, Other home networks.'
+      : 'If it uses a VPN, turn that off.'} Away from home, use the HTTPS address, if one is set up.`,
+  };
 }
 
 const FORWARDED = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'cf-connecting-ip', 'via'];
@@ -196,6 +217,8 @@ export class Access {
   private password() { return this.db.getSetting<StoredPassword | null>('access.password', null); }
   private away() { return this.db.getSetting<AwaySetup | null>('access.away', null); }
 
+  private alsoHome() { return this.db.getSetting<Network[]>('access.networks', []); }
+
   /** Forget the password and sign every device out, for a forgotten password. */
   reset(): void {
     this.db.tx(() => {
@@ -209,6 +232,16 @@ export class Access {
     return this.networks().map((network) => `http://${network.address}:${this.port()}`);
   }
 
+  private arrival(req: Request): Arrival {
+    return {
+      peer: req.socket.remoteAddress ?? '',
+      host: req.headers.host ?? '',
+      forwarded: FORWARDED.some((name) => req.headers[name] !== undefined),
+      // Only a browser that lies about itself could be fooled by a false one.
+      https: String(req.headers['x-forwarded-proto'] ?? '').split(',').at(-1)!.trim() === 'https',
+    };
+  }
+
   /** The first thing every request passes. */
   door = (req: Request, res: Response, next: NextFunction): void => {
     res.set({ 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin' });
@@ -218,13 +251,7 @@ export class Access {
     };
     const host = req.headers.host ?? '';
     const away = this.away()?.address ?? null;
-    const place = placeOf({
-      peer: req.socket.remoteAddress ?? '',
-      host,
-      forwarded: FORWARDED.some((name) => req.headers[name] !== undefined),
-      // Only a browser that lies about itself could be fooled by a false one.
-      https: String(req.headers['x-forwarded-proto'] ?? '').split(',').at(-1)!.trim() === 'https',
-    }, this.networks(), away);
+    const place = placeOf(this.arrival(req), this.networks(), away, this.alsoHome());
     if (typeof place !== 'string') return refuse(403, place.refused);
     if (req.path.startsWith('/api')) res.set('Cache-Control', 'no-store');
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -394,6 +421,7 @@ export class Access {
       place: res.locals.place,
       homeAddresses: this.homeAddresses(),
       awayAddress: this.away()?.address ?? null,
+      otherNetworks: this.alsoHome().map(nameOf),
       port: this.port(),
       devices: this.db.all<Device>('SELECT * FROM devices ORDER BY last_seen DESC').filter((device) => this.endOf(device) > Date.now())
         .map((device) => ({ id: device.id, name: device.name, place: device.place, signedInAt: device.created_at, lastSeen: device.last_seen, here: device.id === (res.locals.device as Device).id })),
@@ -406,6 +434,22 @@ export class Access {
       this.db.setSetting('access.password', await hashPassword(next));
       const here = (res.locals.device as Device).id;
       for (const device of this.db.all<Device>('SELECT * FROM devices WHERE id <> ?', here)) this.remove(device.id);
+    }));
+    router.post('/networks', this.handle(async (req, res) => {
+      this.onlyAtHome(res);
+      const given = String(req.body?.networks ?? '').split(/[\s,]+/).filter(Boolean);
+      if (given.length > 20) throw new AccessError('Enter at most 20 networks.');
+      const networks = given.map((text) => {
+        const network = readNetwork(text);
+        if (!network) throw new AccessError(`"${text.slice(0, 50)}" is not a home network. Enter one such as 192.168.2.0/24.`);
+        return network;
+      });
+      if (placeOf(this.arrival(req), this.networks(), null, networks) !== 'home') throw new AccessError('This device is on a network you are taking off the list. Do that from the server itself.');
+      await mustKnowPassword(req, res);
+      this.db.setSetting('access.networks', networks);
+      // Browsers connect again by themselves, and then have to pass the door.
+      for (const stream of this.streams.keys()) stream.end();
+      this.hub.emit('access');
     }));
     router.post('/away/start', this.handle(async (req, res) => {
       this.onlyAtHome(res);

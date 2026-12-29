@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { codeAt, deviceName, placeOf, type Arrival } from '../server/access.js';
+import { codeAt, deviceName, placeOf, readNetwork, type Arrival } from '../server/access.js';
 import { startApp, type RunningApp } from '../server/app.js';
 import { whoAnswers } from '../server/instance.js';
 import { skipDiskFlushes, tempDir } from './helpers.js';
@@ -80,6 +80,22 @@ describe('where a request comes from', () => {
     // DNS rebinding, and a proxy nobody set up.
     expect(at({ host: 'evil.example' })).toBe('refused');
     expect(at({ peer: '127.0.0.1', host: 'localhost', forwarded: true })).toBe('refused');
+  });
+
+  it('is home on another network only when that was added', () => {
+    const from = (peer: string, host = '192.168.1.5:47317') => placeOf({ peer, host, forwarded: false, https: false }, HOME, null, [readNetwork('192.168.2.20')!]);
+    expect(from('192.168.2.77')).toBe('home');
+    expect(from('192.168.3.77')).toMatchObject({ refused: expect.stringContaining('192.168.3.77') });
+    expect(from('100.100.1.1')).toMatchObject({ refused: expect.stringContaining('VPN') });
+    // It is not an address of the server.
+    expect(from('192.168.2.77', '192.168.2.20')).toHaveProperty('refused');
+  });
+
+  it('takes only private networks as home', () => {
+    expect(readNetwork('192.168.2.20')).toEqual({ address: '192.168.2.0', netmask: '255.255.255.0' });
+    expect(readNetwork('10.0.0.0/8')).toEqual({ address: '10.0.0.0', netmask: '255.0.0.0' });
+    expect(readNetwork('172.16.5.4/32')).toEqual({ address: '172.16.5.4', netmask: '255.255.255.255' });
+    for (const text of ['', '0.0.0.0/0', '10.0.0.0/7', '172.16.0.0/11', '192.168.0.0/15', '8.8.8.8', '100.100.1.1', '192.168.2.0/33', '192.168.2.0/', '192.168.2.0/24/1', 'fd00::1']) expect(readNetwork(text), text).toBeNull();
   });
 
   it('is home on no public network, even the server\'s own', () => {
@@ -183,6 +199,17 @@ describe('a server', () => {
     for (const address of ['http://server.example', 'https://192.168.1.5', 'https://server.example/path', '']) {
       expect((await send('POST', '/api/access/away/confirm', { address, code: codeAt(body.secret, step()) }, { cookie })).status, address).toBe(400);
     }
+  });
+
+  it('keeps other home networks, for whoever knows the password', async () => {
+    const cookie = await setUp();
+    const save = (networks: string, password = PASSWORD) => send('POST', '/api/access/networks', { networks, password }, { cookie });
+    expect((await save('192.168.2.0/24', 'not the password')).status).toBe(400);
+    expect((await save('8.8.8.0/24')).status).toBe(400);
+    expect((await save('192.168.2.20\n10.1.0.0/16')).status).toBe(200);
+    expect((await send('GET', '/api/access', undefined, { cookie })).body.otherNetworks).toEqual(['192.168.2.0/24', '10.1.0.0/16']);
+    expect((await save('')).status).toBe(200);
+    expect((await send('GET', '/api/access', undefined, { cookie })).body.otherNetworks).toEqual([]);
   });
 
   it('slows down guessing, per address, without locking out anyone else', async () => {

@@ -55,6 +55,8 @@ It prints the address for your other devices and a **setup code**. Open the addr
 
 If another device cannot connect at all, the server's firewall is probably in the way; allow the port at the end of the address, normally 47317, from your own network only. Giving the server a fixed address in your router keeps the address from changing.
 
+If it says **This device is not on the home network**, the server was reached, but from a different network than its own. The message names the address the device comes from. If that is another network in your home, such as a second one your router keeps, open http://localhost:47317 on the server itself, sign in, and add the address under **Settings → Your devices → Other home networks**. If it starts with `100.`, the device comes through a VPN such as Tailscale: turn that off, or use the [HTTPS address](#reach-it-away-from-home).
+
 Run it as an ordinary user, not as root: on Linux the browser that agents use does not start for root. To start it with the computer on Linux, save this as `~/.config/systemd/user/togetherness.service`, with your own path to `node` and the app:
 
 ```ini
@@ -123,9 +125,9 @@ It works the same way between any two computers, also from Windows to Linux.
 
 ### How others are kept out
 
-- **"Home" is narrow.** The device must have a private address on the server's own network, and use the server's own address or name, without a proxy in between. Everything else is away or refused. A sign-in from home is worth nothing away.
+- **"Home" is narrow.** The device must have a private address on the server's own network, or on one you added under **Other home networks**, and use the server's own address or name, without a proxy in between. Everything else is away or refused. A sign-in from home is worth nothing away.
 - **Guessing is slowed down.** After five wrong tries an address waits a minute, then twice as long each time, up to an hour. After 50 within an hour from anywhere, nobody new can sign in from away for a while; devices that are signed in, and home, are not affected.
-- **The locks are changed only at home.** That goes for the password and the authenticator, and both take the password again.
+- **The locks are changed only at home.** That goes for the password, the authenticator and the other home networks, and all take the password again.
 - **Lost a device?** Sign it out under **Your devices**, from home or away. It is cut off at once.
 - **Forgot the password, or lost the authenticator?** With the authenticator, set it up again at home. For the password, stop the server and start it with `--server --new-password`. That signs every device out and turns off away from home; your runs and connections stay.
 
