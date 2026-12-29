@@ -7,6 +7,7 @@ interface AccessState {
   place: 'home' | 'away';
   homeAddresses: string[];
   awayAddress: string | null;
+  otherNetworks: string[];
   port: number;
   devices: Array<{ id: string; name: string; place: 'home' | 'away'; signedInAt: number; lastSeen: number; here: boolean }>;
 }
@@ -16,7 +17,7 @@ export function DeviceSettings() {
   const { server } = useSession();
   const { data } = useLive<AccessState>(server ? '/access' : null, ['access']);
   const action = useAction();
-  const [form, setForm] = useState<'password' | 'away' | null>(null);
+  const [form, setForm] = useState<'password' | 'away' | 'networks' | null>(null);
   if (!data) return null;
   const atHome = data.place === 'home';
   const close = () => setForm(null);
@@ -26,6 +27,7 @@ export function DeviceSettings() {
       <p>{data.homeAddresses.length
         ? <>At home, open {data.homeAddresses.map((address, index) => <span key={address}>{index ? ' or ' : ''}<code>{address}</code></span>)} and sign in with the password.</>
         : 'The server is not on a home network, so no other device can open it at home.'}</p>
+      {data.otherNetworks.length ? <p>These networks count as home too: {data.otherNetworks.map((network, index) => <span key={network}>{index ? ', ' : ''}<code>{network}</code></span>)}.</p> : null}
       <p>{data.awayAddress
         ? <>Away from home, open <code>{data.awayAddress}</code>. That takes the password and a code from your authenticator app, every 12 hours.</>
         : 'Away from home, nobody can sign in.'}</p>
@@ -41,14 +43,30 @@ export function DeviceSettings() {
         ))}
       </ul>
       {action.error ? <p className="error">{action.error}</p> : null}
-      {form === 'password' ? <ChangePassword onClose={close} /> : form === 'away' ? <SetUpAway port={data.port} onClose={close} /> : atHome ? (
+      {form === 'password' ? <ChangePassword onClose={close} /> : form === 'away' ? <SetUpAway port={data.port} onClose={close} /> : form === 'networks' ? <OtherNetworks current={data.otherNetworks} onClose={close} /> : atHome ? (
         <div className="row wrap">
           <button className="btn" onClick={() => setForm('away')}>{data.awayAddress ? 'Set up away from home again' : 'Set up away from home'}</button>
           {data.awayAddress ? <button className="btn" disabled={action.busy} onClick={() => action.run(() => api('POST', '/access/away/off'))}>Turn off away from home</button> : null}
+          <button className="btn" onClick={() => setForm('networks')}>Other home networks</button>
           <button className="btn" onClick={() => setForm('password')}>Change password</button>
         </div>
-      ) : <p className="small muted">The password and the authenticator can only be changed from a device at home.</p>}
+      ) : <p className="small muted">The password, the authenticator and the home networks can only be changed from a device at home.</p>}
     </section>
+  );
+}
+
+function OtherNetworks({ current, onClose }: { current: string[]; onClose: () => void }) {
+  const action = useAction();
+  const [networks, setNetworks] = useState(current.join('\n'));
+  const [password, setPassword] = useState('');
+  return (
+    <form className="card form door-form" onSubmit={(event) => { event.preventDefault(); void action.run(async () => { await api('POST', '/access/networks', { networks, password }); onClose(); }); }}>
+      <p>For a home with more than one network. Devices on these can sign in with the password alone, so add only networks that are yours.</p>
+      <label>Networks<textarea rows={3} autoCapitalize="none" spellCheck={false} placeholder="192.168.2.0/24" value={networks} onChange={(event) => setNetworks(event.target.value)} /><span className="hint">One on each line. The address of a device also works, and stands for the network around it. Leave empty for none.</span></label>
+      <label>Your Togetherness password<input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+      {action.error ? <p className="error" role="alert">{action.error}</p> : null}
+      <div className="row"><button className="btn primary" disabled={action.busy}>Save</button><button type="button" className="btn" onClick={onClose}>Cancel</button></div>
+    </form>
   );
 }
 
