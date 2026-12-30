@@ -1,5 +1,6 @@
 import { BoardError, USER_ID, type Board, type PostView } from '../board.js';
 import { parseJson, type Db } from '../db.js';
+import { findName } from '../names.js';
 import { formatPost } from './prompt.js';
 
 export const VIEWS = ['needs_me', 'to_me', 'unread'] as const;
@@ -145,8 +146,7 @@ export class Reader {
       return post;
     };
     const person = (value: unknown) => {
-      const wanted = String(value).trim().replace(/^@/, '').toLowerCase();
-      const name = [...this.names, 'Jeffrey', 'Runner'].find((candidate) => candidate.toLowerCase() === wanted);
+      const name = findName([...this.names, 'Jeffrey', 'Runner'], value);
       if (!name) throw new BoardError(`Nobody on this run is called "${String(value)}".`);
       return name;
     };

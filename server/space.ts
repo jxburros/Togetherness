@@ -1,6 +1,8 @@
+import crypto from 'node:crypto';
 import { BoardError, formatFileRef, parseFileRef } from './board.js';
 import { parseJson, type Db } from './db.js';
 import type { EventHub } from './events.js';
+import { findName } from './names.js';
 import { keepDesigns } from './space-tools.js';
 import { isHidden, normalizeRelative } from './workspace.js';
 
@@ -100,6 +102,8 @@ export interface SpaceObject {
   at: number;
   /** 'sealed' until every agent has an entry, then 'opened' for good. */
   seal: 'none' | 'sealed' | 'opened';
+  /** Agents are never told who added which entry. Only for sealed objects, and fixed when one is made. The user still sees it. */
+  anonymous?: boolean;
   fields: Field[];
   /** What is left of each quantity field's total outside the entries. */
   pool: Record<string, number>;
@@ -125,6 +129,7 @@ export const GUIDE = [
   'Everyone on the team can see and change what is here. Changes are recorded with who made them. Steps are carried out in order, all together or not at all.',
   `make: an object that holds entries. object (its name), about, fields. Making one that exists adds the fields to it. Field types: text, number, yes_no, choice (give choices), agent (a name), link (a file path, a post such as #12 or an entry such as E3), quantity (give total: an amount that can be moved but never made or lost, and starts in the pool).`,
   'make with sealed true: entries can be read only by whoever added them until every agent has added one. Then all of them open at once.',
+  'make with anonymous true: sealed in the same way, and agents are never told who added which entry, not even once it is open. Each agent adds one entry. When it opens, the entries get new numbers in a random order and can no longer be changed. Who has added one so far can be seen, and Jeffrey can see who added what.',
   'add: an entry. object, values.',
   'change: values of an entry. entry, values. An empty value clears the field. With object and if instead of entry: the first entry that fits.',
   'remove: an entry; an object; or, with object and name, an action, watch, timer or view.',
@@ -204,7 +209,11 @@ function fieldOf(object: SpaceObject, name: string): Field {
 }
 
 /** As fieldOf, with the two facts every entry has besides. */
-const testable = (object: SpaceObject, name: string): Field => (/^(by|changed_by)$/i.test(name) ? { name: name.toLowerCase(), type: 'agent' } : fieldOf(object, name));
+function testable(object: SpaceObject, name: string): Field {
+  if (!/^(by|changed_by)$/i.test(name)) return fieldOf(object, name);
+  if (object.anonymous) throw new SpaceError(`"${object.name}" is anonymous, so "${name.toLowerCase()}" cannot be used with it.`);
+  return { name: name.toLowerCase(), type: 'agent' };
+}
 
 function valueOf(entry: Entry, field: Field): Value | undefined {
   if (field.type === 'agent' && field.name === 'by') return entry.by;
@@ -277,7 +286,7 @@ export function spaceOf(db: Db, runId: string) {
     /** Watches on files that belong to no object. */
     files: state.files.filter((watch) => !watch.object).map(fileRule),
     objects: state.objects.map((object) => ({
-      name: object.name, about: object.about, by: object.by, at: object.at, seal: object.seal, fields: object.fields, pool: object.pool,
+      name: object.name, about: object.about, by: object.by, at: object.at, seal: object.seal, anonymous: object.anonymous === true, fields: object.fields, pool: object.pool,
       entries: object.entries.map(({ id, by, at, changedBy, changedAt, rev, values }) => ({ id, by, at, changedBy, changedAt, rev, values })),
       rules: [
         ...object.actions.map((action) => ({ block: 'action' as BlockName, name: action.name, by: action.by, used: action.used, text: actionText(action, object.name) })),
@@ -379,6 +388,7 @@ export class Space {
     if (id !== null) {
       const { object, entry } = this.entry(this.state, target);
       this.mustSee(object, entry, agent);
+      if (object.anonymous) return { object: object.name, ...this.entryView(object, entry, agent) };
       const history = this.db.all<EventRow>("SELECT * FROM space_events WHERE run_id = ? AND entry = ? AND verb IN ('added', 'changed', 'moved') ORDER BY id DESC LIMIT ?", this.runId, id, HISTORY).reverse();
       return { object: object.name, ...this.entryView(object, entry, agent), history: history.map((row) => `${row.agent_name ?? 'A timer or file watch'} ${row.text}, ${this.ago(row.ts)}`) };
     }
@@ -414,6 +424,7 @@ export class Space {
     return {
       object: object.name, ...(object.about ? { about: object.about } : {}), made_by: object.by,
       fields: object.fields.map(fieldText), entries: object.entries.length,
+      ...(object.anonymous ? { anonymous: true } : {}),
       ...(object.seal === 'sealed' ? { sealed: `Until every agent has added an entry. Still to add one: ${this.toAdd(object).join(', ')}.` } : {}),
       ...(Object.keys(object.pool).length ? { pool: { ...object.pool } } : {}),
       ...part('actions', object.actions.map((action) => ({ name: action.name, does: actionText(action, object.name), ...(takes(action).length ? { takes: takes(action) } : {}) }))),
@@ -422,8 +433,9 @@ export class Space {
   }
 
   private entryView(object: SpaceObject, entry: Entry, agent: string): Record<string, unknown> {
-    if (!this.sees(object, entry, agent)) return { entry: `E${entry.id}`, by: entry.by, sealed: true };
+    if (!this.sees(object, entry, agent)) return object.anonymous ? { sealed: true } : { entry: `E${entry.id}`, by: entry.by, sealed: true };
     const values = Object.fromEntries(object.fields.map((field) => [field.name, valueOf(entry, field)]).filter(([, value]) => value !== undefined));
+    if (object.anonymous) return { entry: `E${entry.id}`, ...(object.seal === 'sealed' ? { by: entry.by } : {}), values };
     return { entry: `E${entry.id}`, by: entry.by, ...(entry.rev > 1 ? { changed_by: entry.changedBy } : {}), values };
   }
 
@@ -470,9 +482,8 @@ export class Space {
   }
 
   private agent(input: string, self: string | null): string {
-    const wanted = input.replace(/^@/, '');
-    if (self && wanted === '$me') return self;
-    const found = this.agents.find((name) => same(name, wanted));
+    if (self && input.replace(/^@/, '') === '$me') return self;
+    const found = findName(this.agents, input);
     if (!found) throw new SpaceError(`Nobody on this run is called "${input}". Agents: ${this.agents.join(', ')}.`);
     return found;
   }
@@ -528,8 +539,10 @@ export class Space {
     return list.map((condition) => {
       const field = testable(object, condition.field);
       if ((condition.is === 'more' || condition.is === 'less') && field.type !== 'number' && field.type !== 'quantity') throw new SpaceError(`"${field.name}" is not a number, so it cannot be tested with "${condition.is}".`);
-      if (condition.value !== undefined && condition.is !== 'contains' && !(open && word(condition.value))) this.parse(state, field, condition.value, self);
-      return { ...condition, field: field.name };
+      const fixed = condition.value !== undefined && condition.is !== 'contains' && !(open && word(condition.value));
+      const parsed = fixed ? this.parse(state, field, condition.value!, self) : undefined;
+      // Part of a name is enough here too, so the whole one is what is compared from now on.
+      return { ...condition, field: field.name, ...(field.type === 'agent' && typeof parsed === 'string' && !word(condition.value!) ? { value: parsed } : {}) };
     });
   }
 
@@ -549,20 +562,25 @@ export class Space {
       const found = this.entry(state, named);
       if (text(step.object) && !same(found.object.name, text(step.object))) throw new SpaceError(`${named} is in "${found.object.name}", not in "${text(step.object)}".`);
       this.mustSee(found.object, found.entry, agent);
+      this.mustBeOpenToChange(found.object);
       this.must(state, found.object, found.entry, tests, agent);
       return found;
     }
     if (!tests.length) throw new SpaceError('Say which entry, or give object and if to take the first one that fits.');
     const object = this.object(state, step.object);
-    this.check(state, object, tests, agent);
-    const entry = object.entries.find((candidate) => this.sees(object, candidate, agent) && this.fits(object, candidate, tests, agent));
+    this.mustBeOpenToChange(object);
+    const checked = this.check(state, object, tests, agent);
+    const entry = object.entries.find((candidate) => this.sees(object, candidate, agent) && this.fits(object, candidate, checked, agent));
     if (!entry) throw new SpaceError(`Nothing in "${object.name}" fits: ${conditionText(tests)}.`, { object: object.name, entry: null });
     return { object, entry };
   }
 
+  private mustBeOpenToChange(object: SpaceObject): void {
+    if (object.anonymous && object.seal === 'opened') throw new SpaceError(`"${object.name}" is anonymous and open, so its entries can no longer be changed.`);
+  }
+
   private must(state: State, object: SpaceObject, entry: Entry, tests: Condition[], agent: string): void {
-    this.check(state, object, tests, agent);
-    const failed = tests.filter((condition) => !this.fits(object, entry, [condition], agent));
+    const failed = this.check(state, object, tests, agent).filter((condition) => !this.fits(object, entry, [condition], agent));
     if (!failed.length) return;
     const now = failed.map((condition) => { const field = testable(object, condition.field); return `${field.name} is ${clip(show(valueOf(entry, field)), 80)}`; });
     throw new SpaceError(`E${entry.id} does not fit "${conditionText(failed)}": ${now.join(', ')}.`, { object: object.name, entry: entry.id });
@@ -585,6 +603,9 @@ export class Space {
       case 'add': {
         const object = this.object(state, step.object);
         if (step.if !== undefined && conditions(step.if).length) throw new SpaceError('add takes no if.');
+        this.mustBeOpenToChange(object);
+        const own = object.anonymous ? object.entries.find((entry) => entry.by === agent) : undefined;
+        if (own) throw new SpaceError(`"${object.name}" is anonymous and takes one entry from each agent. Yours is E${own.id}; you can change it until it opens.`);
         if (object.entries.length >= MAX_ENTRIES) throw new SpaceError(`"${object.name}" is full: an object holds up to ${MAX_ENTRIES} entries.`);
         const values = this.setting(state, object, pairs(step.values), agent);
         const now = Date.now();
@@ -666,7 +687,8 @@ export class Space {
     const about = text(step.about);
     if (about.length > MAX_ABOUT_CHARS) throw new SpaceError(`about may be at most ${MAX_ABOUT_CHARS} characters.`);
     const existing = state.objects.find((candidate) => same(candidate.name, name));
-    const sealed = existing ? existing.seal === 'sealed' : step.sealed === true;
+    const anonymous = existing ? existing.anonymous === true : step.anonymous === true;
+    const sealed = existing ? existing.seal === 'sealed' : step.sealed === true || anonymous;
     const fields = items(step.fields, 'fields').map((item): Field => {
       const field: Field = { name: nameOf(item.name, 'The name of a field'), type: (text(item.type) || 'text') as FieldType };
       if (!TYPES.includes(field.type)) throw new SpaceError(`"${field.type}" is not a field type. Use one of: ${TYPES.join(', ')}.`);
@@ -691,15 +713,16 @@ export class Space {
     if (twice) throw new SpaceError(existing ? `"${existing.name}" already has a field "${twice.name}".` : `The field "${twice.name}" is there twice.`);
     if (existing && !fields.length && !about) throw new SpaceError(`There already is an object "${existing.name}".`);
     if (existing && step.sealed === true && existing.seal === 'none') throw new SpaceError(`"${existing.name}" was not made sealed, and that cannot be changed.`);
+    if (existing && step.anonymous === true && !existing.anonymous) throw new SpaceError(`"${existing.name}" was not made anonymous, and that cannot be changed.`);
     if (!existing && state.objects.length >= MAX_OBJECTS) throw new SpaceError(`The workspace is full: it holds up to ${MAX_OBJECTS} objects.`);
-    const object: SpaceObject = existing ?? { name, about: '', by: agent, at: Date.now(), seal: sealed ? 'sealed' : 'none', fields: [], pool: {}, entries: [], actions: [], watches: [], timers: [], views: [] };
+    const object: SpaceObject = existing ?? { name, about: '', by: agent, at: Date.now(), seal: sealed ? 'sealed' : 'none', ...(anonymous ? { anonymous } : {}), fields: [], pool: {}, entries: [], actions: [], watches: [], timers: [], views: [] };
     if (!existing) state.objects.push(object);
     if (about) object.about = about;
     object.fields = all;
     for (const field of fields) if (field.type === 'quantity') object.pool[field.name] = field.total!;
     const blocks: BlockName[] = ['object', ...(!existing && sealed ? ['sealed' as const] : []), ...(fields.some((field) => field.type === 'quantity') ? ['quantity' as const] : [])];
     const what = fields.map(fieldText).join(', ');
-    event('made', blocks, object.name, null, existing ? `changed what "${object.name}" is${what ? `, adding ${what}` : ''}` : `made ${sealed ? 'the sealed object ' : ''}"${object.name}" with ${what}`);
+    event('made', blocks, object.name, null, existing ? `changed what "${object.name}" is${what ? `, adding ${what}` : ''}` : `made ${anonymous ? 'the anonymous, sealed object ' : sealed ? 'the sealed object ' : ''}"${object.name}" with ${what}`);
     return { made: object.name };
   }
 
@@ -902,8 +925,25 @@ export class Space {
     for (const object of state.objects) {
       if (object.seal !== 'sealed' || !object.entries.length || (!anyway && this.toAdd(object).length)) continue;
       object.seal = 'opened';
-      events.push({ agent: actor, verb: 'opened', blocks: ['sealed'], object: object.name, entry: null, text: `opened "${object.name}": ${anyway ? 'nobody else was going to add an entry' : 'everyone had added an entry'}` });
+      if (object.anonymous) this.shuffle(state, object);
+      events.push({ agent: actor, verb: 'opened', blocks: ['sealed'], object: object.name, entry: null, text: `opened "${object.name}": ${anyway ? 'nobody else was going to add an entry' : 'everyone had added an entry'}${object.anonymous ? ', and its entries got new numbers' : ''}` });
     }
+  }
+
+  /**
+   * The order and the numbers of the entries would tell who added which, since
+   * agents hear of it when somebody adds one. So they get new numbers in a
+   * random order. What watched or timed one entry by its number ends with it.
+   */
+  private shuffle(state: State, object: SpaceObject): void {
+    const mixed = [...object.entries];
+    for (let at = mixed.length - 1; at > 0; at -= 1) {
+      const other = crypto.randomInt(at + 1);
+      [mixed[at], mixed[other]] = [mixed[other]!, mixed[at]!];
+    }
+    object.entries = mixed.map((entry) => ({ ...entry, id: state.nextEntry++ }));
+    object.watches = object.watches.filter((watch) => watch.entry === undefined);
+    for (const timer of object.timers) timer.fired = {};
   }
 
   private refit(object: SpaceObject, watch: Watch): void {
@@ -928,7 +968,8 @@ export class Space {
         let news: Array<{ entry: Entry | null; what: string }>;
         if (watch.when === 'all') news = watch.allFit && !had.allFit ? [{ entry: null, what: 'every entry now fits' }] : [];
         else if (watch.if.length) news = object.entries.filter((entry) => watch.fitting.includes(entry.id) && !had.fitting.includes(entry.id)).map((entry) => ({ entry, what: `E${entry.id} now fits (${valuesText(object, entry)})` }));
-        else if (!old) news = [];
+        // Everyone has just been told that it opened.
+        else if (!old || (object.anonymous && before?.seal === 'sealed')) news = [];
         else {
           const watched = (entry: Entry) => watch.entry === undefined || watch.entry === entry.id;
           const changed = object.entries.filter((entry) => watched(entry) && before!.entries.find((candidate) => candidate.id === entry.id)?.rev !== entry.rev);
@@ -940,7 +981,7 @@ export class Space {
           if (!to.length) continue;
           watch.used += 1;
           events.push({ agent: null, verb: 'fired', blocks: ['watch'], object: object.name, entry: entry?.id ?? null, text: `the watch "${watch.name}" on "${object.name}" told ${to.join(', ')}: ${what}` });
-          for (const name of to) messages.push({ to: name, message: `"${watch.name}" on "${object.name}": ${what}${actor ? `, by ${actor}` : `, by ${cause}`}.` });
+          for (const name of to) messages.push({ to: name, message: `"${watch.name}" on "${object.name}": ${what}${object.anonymous ? '' : actor ? `, by ${actor}` : `, by ${cause}`}.` });
         }
       }
     }
@@ -1137,7 +1178,7 @@ export function spaceMarkdown(space: SpaceState): string {
   const files = space.files.length ? [`## Watches on files\n\n${space.files.map((rule) => `- **${rule.name}** (${rule.by}, went off ${rule.used} times): ${rule.text}`).join('\n')}`] : [];
   return ['# Shared workspace', space.objects.length || files.length ? 'As the run left it. What happened in it, in order, is in report.html and run.json.' : 'Nothing was in it when the run was exported.', ...space.objects.flatMap((object) => [
     `## ${object.name}`,
-    `Made by ${object.by}.${object.about ? ` ${object.about}` : ''}${object.seal === 'sealed' ? ' Still sealed: agents could read only their own entries.' : object.seal === 'opened' ? ' Its entries were sealed until it opened.' : ''}${Object.entries(object.pool).map(([name, left]) => ` ${left} ${name} in the pool.`).join('')}`,
+    `Made by ${object.by}.${object.about ? ` ${object.about}` : ''}${object.seal === 'sealed' ? ' Still sealed: agents could read only their own entries.' : object.seal === 'opened' ? ' Its entries were sealed until it opened.' : ''}${object.anonymous ? ' Anonymous: agents were not told who added which entry.' : ''}${Object.entries(object.pool).map(([name, left]) => ` ${left} ${name} in the pool.`).join('')}`,
     [`| Entry | ${object.fields.map((field) => cell(field.name)).join(' | ')} | By |`, `|---|${object.fields.map(() => '---|').join('')}---|`, ...object.entries.map((entry) => `| E${entry.id} | ${object.fields.map((field) => (Object.hasOwn(entry.values, field.name) ? cell(show(entry.values[field.name])) : '')).join(' | ')} | ${entry.changedBy === entry.by ? entry.by : `${entry.by}, changed by ${entry.changedBy}`} |`)].join('\n'),
     ...(object.rules.length ? [object.rules.map((rule) => `- ${rule.block} **${rule.name}** (${rule.by}, used ${rule.used} times): ${rule.text}`).join('\n')] : []),
   ]), ...files].join('\n\n') + '\n';

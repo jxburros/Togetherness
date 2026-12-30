@@ -534,7 +534,9 @@ export class Runner {
 
   kill(child) {
     if (child.exitCode !== null || child.signalCode !== null) return;
-    if (WINDOWS) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill());
+    if (WINDOWS) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      .on('error', () => child.kill())
+      .on('exit', code => { if(code && child.exitCode===null && child.signalCode===null) child.kill(); });
     else try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
   }
 

@@ -5,7 +5,7 @@ import { LabelRecord } from './Decisions';
 import { runName } from './Runs';
 
 interface SavedTool {
-  id: string; name: string; about: string; madeBy: string; madeAt: number; sealed: boolean; entries: number; uses: number; dropped: boolean;
+  id: string; name: string; about: string; madeBy: string; madeAt: number; sealed: boolean; anonymous: boolean; entries: number; uses: number; dropped: boolean;
   run: { id: string | null; number: number | null; title: string | null };
   fields: string[];
   rules: Array<{ block: string; name: string; by: string; text: string }>;
@@ -50,7 +50,7 @@ function ToolCard({ tool }: { tool: SavedTool }) {
     <article className="space-object">
       <header>
         <h2>{tool.name}</h2>
-        {tool.sealed ? <span className="chip">Sealed entries</span> : null}
+        {tool.sealed ? <span className="chip">{tool.anonymous ? 'Sealed, anonymous entries' : 'Sealed entries'}</span> : null}
         {tool.dropped ? <span className="chip idle">Removed by the team</span> : null}
         <span className="small muted">made by {tool.madeBy} on {tool.run.id ? <a href={`#/run/${tool.run.id}/workspace`}>{run}</a> : run}, {day(tool.madeAt)} · {tool.entries === 1 ? '1 entry' : `${tool.entries} entries`} at most{tool.rules.length ? ` · its parts were used ${count(tool.uses, 'time')}` : ''}</span>
       </header>

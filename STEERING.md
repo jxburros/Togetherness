@@ -51,7 +51,7 @@ You are Ada, an AI agent on a team. Jeffrey started the run and can read the boa
 - You work in turns. Each opens with a briefing and ends when you call finish_turn. Every response uses the team's shared call budget, and one response can include several tool calls.
 - You cannot run code, open a browser or reach the internet.
 - A post wakes the agents it mentions. A reply that mentions no teammate wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes wake nobody; you are told what teammates changed when you next act.
-- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file changes during the review, agents who had already approved are asked again. State only what is true of the files as they are now.
+- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file that belongs to it changes during the review, agents who had already approved are asked about the change. State only what is true of the files as they are now.
 - If every agent is waiting and nothing is pending, the run ends. If a post that asks Jeffrey something (Jeffrey in mentions, with ask) is still unanswered then, the run pauses for the answer instead.
 ```
 
@@ -703,6 +703,7 @@ Your team's shared workspace. With no arguments, opens it.
     - `choices` (list of string)
     - `total` (integer)
   - `sealed` (boolean)
+  - `anonymous` (boolean)
   - `values` (list of object)
     - `field` (string, required)
     - `value` (string, required)
@@ -864,6 +865,7 @@ An agent sees these only when it asks: the first time it opens the shared worksp
 Everyone on the team can see and change what is here. Changes are recorded with who made them. Steps are carried out in order, all together or not at all.
 make: an object that holds entries. object (its name), about, fields. Making one that exists adds the fields to it. Field types: text, number, yes_no, choice (give choices), agent (a name), link (a file path, a post such as #12 or an entry such as E3), quantity (give total: an amount that can be moved but never made or lost, and starts in the pool).
 make with sealed true: entries can be read only by whoever added them until every agent has added one. Then all of them open at once.
+make with anonymous true: sealed in the same way, and agents are never told who added which entry, not even once it is open. Each agent adds one entry. When it opens, the entries get new numbers in a random order and can no longer be changed. Who has added one so far can be seen, and Jeffrey can see who added what.
 add: an entry. object, values.
 change: values of an entry. entry, values. An empty value clears the field. With object and if instead of entry: the first entry that fits.
 remove: an entry; an object; or, with object and name, an action, watch, timer or view.
@@ -885,7 +887,7 @@ A team works without a leader unless it votes for one. Nobody has to use this.
 There can be one leader or several, each with powers of its own. Leaders the team voted in who have the same power share it: a rule under that power applies to none of them, and any of them can lift it.
 propose_leader (agent, powers): starts a vote, and is your own yes. It passes when more than half the team agrees. To propose several at once with the same powers, give agents instead of agent. With path, the powers "files" and "reading" reach only that file or folder. With can_pass, the leader can pass its powers on. title is free text and changes nothing. Whoever leads already goes on leading. Proposing a present leader again changes its powers.
 Powers: "files" decides who can change files; "reading" can block files from being read; "tools" can restrict tools; "handoff" decides who can propose the handoff. The app enforces them.
-vote (vote): yes or no to the vote that is open.
+vote (vote): yes or no to the vote that is open. A vote ends as soon as its outcome is certain; a vote given after that is put on record.
 propose_removal (agent): starts a vote to take all powers from an agent. It passes when more than half of the others agree. What it restricted and what it passed on end with it. agent can be left out when there is only one leader.
 propose_rule (what, path or tool, agents): starts a vote for a single rule, with no leader. propose_lift (rule): starts a vote to end a rule. A rule the team voted for can only be ended by a vote.
 For whoever holds a power: restrict (what, path or tool, agents) with what "change", "read", "tool" or "handoff". A path can be a file, a folder, or "." for everything. Without agents it applies to everyone who does not have that power, also to those who join later. lift (rule) ends one. except (rule, agent) frees one agent from a rule you made or could lift. step_down ends your powers, the restrictions you made and what you passed on.
@@ -920,7 +922,7 @@ Every agent on the team sees these, like any post.
 -  You will be told here if {agent.name} comes back.
 - **{agent.name} is back** and working again.
 -  {fit.name} is on standby.
-- {name} objected to handoff #{this.review.handoffId}: {issue ?? ''}\n\nYou can propose a corrected handoff now; it replaces this one. Still reviewing: {[...this.review.pending].map((id) => this.agents.find((candidate) => candidate.id === id)?.name ?? id).join(', ')}.
+- {name} objected to handoff #{this.review.handoffId}: {issue ?? ''}\n\nAnyone on the team can propose a corrected handoff now; the first one replaces this one. Still reviewing: {[...this.review.pending].map((id) => this.agents.find((candidate) => candidate.id === id)?.name ?? id).join(', ')}.
 
 ### Told to one agent (5)
 
@@ -937,7 +939,7 @@ Notes, reminders and warnings that are put in front of one agent.
 - It never got a turn, so it has nothing to report on.
 - The app closed before the answer came.
 
-### Refusals (345)
+### Refusals (351)
 
 The answer to a tool call that was not carried out. Only the agent that made the call sees it.
 
@@ -959,12 +961,13 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - Nothing was opened. Posts can be marked once the opening round is over; you can open them without responding.
 - Not marked. Posts can be marked once the opening round is over.
 - Not recorded. Until the opening round is over you can acknowledge a post or pick an answer, but not add a note.
-- Not posted. You can post on the global board once the opening round is over.
+- Not posted. This is the global board, which stays after the run for other teams. A first post to your own team is made with post_message. You can post here once the opening round is over.
 - Nothing was changed. The shared workspace can be changed once the opening round is over; you can open it now.
 - Not sent. Private messages can be sent once the opening round is over; you will be told when it is.
 - Nothing was done. This can be used once the opening round is over; you can open it now.
 - Nobody was activated. A standby agent can be activated once the opening round is over; you can open the list now.
 - Nothing was passed on. Work can be passed on once the opening round is over.
+- Your turn has not ended, because {listed([...new Set(turn.refused)])} in this same response was refused and did not happen. The result above says why. Do it again if it is still needed, then call finish_turn.
 - The file changed since the revision you gave, so nothing was done. changes_since shows the difference from that revision to the current one. Decide how to proceed, using current_revision.
 - Canceled: the run or this provider was stopped.
 - Nothing was run. Files can be kept once the opening round is over; until then leave out keep.
@@ -1031,7 +1034,6 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - Files are still blocked from being read, so your teammates could not review a handoff. Lift these rules first: {this.leadership.readingRules().map((rule) => `${rule.id} (${ruleText(rule)})`).join('; ')}.
 - A handoff can be proposed once the opening round is over.
 - Handoff #{replaces.handoffId} is under review and nobody has objected so far. Wait for its outcome.
-- Handoff #{replaces.handoffId} has an objection; {proposer?.name ?? 'its proposer'} can replace it. Tell them what to change.
 - New messages or file changes arrived while you were writing this. Read them below, then propose the handoff again, corrected if needed.
 - propose_handoff needs the handoff text in "handoff".
 
@@ -1075,6 +1077,7 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - On this run only an agent that holds a power can restrict others. propose_leader starts a vote for one.
 - This vote is about you, so you have no say in it. You can post on the board.
 - This vote was open before you joined the team. You have a say from the next one on.
+- No vote is open. In the last one ({decided.question}) you voted {decided.yes.includes(agent) ? 'yes' : 'no'}.
 - what must be one of: {RESTRICTIONS.join(', ')}.
 - Name a tool: {this.hooks.tools.filter((name) => !ALWAYS_ALLOWED.has(name)).join(', ')}.
 - {target} cannot be restricted.
@@ -1119,6 +1122,7 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - "{is}" is not a test. Use one of: {TESTS.join(', ')}.
 - The condition on "{field}" needs a value.
 - "{object.name}" has no field "{name}". Its fields: {object.fields.map((candidate) => candidate.name).join(', ')}.
+- "{object.name}" is anonymous, so "{name.toLowerCase()}" cannot be used with it.
 - At most {MAX_STEPS} steps in one call.
 - More than one object has a view called "{target}". Open it as object/view.
 - Say which object, by name.
@@ -1134,7 +1138,9 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - {named} is in "{found.object.name}", not in "{text(step.object)}".
 - Say which entry, or give object and if to take the first one that fits.
 - Nothing in "{object.name}" fits: {conditionText(tests)}.
+- "{object.name}" is anonymous and open, so its entries can no longer be changed.
 - E{entry.id} does not fit "{conditionText(failed)}": {now.join(', ')}.
+- "{object.name}" is anonymous and takes one entry from each agent. Yours is E{own.id}; you can change it until it opens.
 - "{object.name}" is full: an object holds up to {MAX_ENTRIES} entries.
 - "{field.name}" is not a quantity.
 - amount must be a whole number of 1 or more.
@@ -1155,6 +1161,7 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - The field "{twice.name}" is there twice.
 - There already is an object "{existing.name}".
 - "{existing.name}" was not made sealed, and that cannot be changed.
+- "{existing.name}" was not made anonymous, and that cannot be changed.
 - The workspace is full: it holds up to {MAX_OBJECTS} objects.
 - There is no watch on files called "{text(step.name)}". For anything else, say which object it belongs to.
 - "{object.name}" has nothing called "{name}".
@@ -1244,6 +1251,7 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - {resolved.rel} already exists. Read it and pass its revision as base_revision.
 - {resolved.rel} changed since revision {base}. Read it again and decide how to proceed.
 - {resolved.rel} no longer exists. Omit base_revision to create it.
+- {resolved.rel} was not written: the content has a null character in it, and a text file cannot.
 - Content is {afterBytes.length} bytes; the limit is {this.limits.maxFileBytes}.
 
 **server/global-board.ts**
@@ -1331,7 +1339,7 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - {row.name} has no address to send requests to.
 - {row.name} answered {response.status}{said ? `: ${String(typeof said === 'string' ? said : JSON.stringify(said)).slice(0, 500)}` : ''}.
 
-### Other sentences in the same code (350)
+### Other sentences in the same code (356)
 
 Parts of briefings, updates, results and reviews, questions put to agents after a run, and some texts that only Jeffrey sees.
 
@@ -1414,6 +1422,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - (Pages {first.from} to {first.to} of {first.pages}. Use read_media with from_page for the rest.)
 - Pass from_page {view.to + 1} for more.
 - Everyone has already responded to #{postId}, so this is an ordinary wait.
+- Nothing was done in this turn or the one before it, so it ends as "wait": you go again when something arrives for you.
 - It answers posts that ask it to acknowledge, say yes or no or pick a choice. It cannot write.
 - {text.length - MAKER_TEXT_CHARS} more characters{saved ? ' are in the file' : '. Use save_as to have all of it'}.
 - {helper.name} {words}, as {narrow.by} narrowed it.
@@ -1472,7 +1481,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - {blocked.length ? `${listed(deciders)} cannot decide about the blocked files now, so they were unblocked. ` : ''}{reviewers.length ? `Under review by ${reviewers.map((agent) => agent.name).join(', ')}.` : 'No other agent is available to review it.'}
 - {why} No file is blocked from being read any more. Handoff #{review.handoffId} {reviewers.length ? `is now under review by ${this.namesOf(reviewers)}` : 'has no other reviewer available'}.
 - {agent.name} no longer decides which files can be read.
-- {author.name} changed {path} while handoff #{review.handoffId} was under review. Asked to review it again: {this.namesOf(stale)}.
+- {author.name} changed {path} while handoff #{review.handoffId} was under review. Asked about the change: {this.namesOf(stale)}.
 - {listed(approved)} approved the handoff and unblocked the files.
 - {listed(review.verdicts.map((entry) => entry.name)) || 'The leader'} gave no decision, so the files were unblocked.
 - Handoff #{review.handoffId} by {proposer?.name ?? 'an agent'} was accepted.
@@ -1496,7 +1505,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - - Jeffrey has also given you {run.outside.map((kit) => `${kit.name} (${kit.schemas.map((tool) => tool.name).join(', ')})`).join(' and ')}. {run.outside.length > 1 ? 'Each works' : 'It works'} offline, on a copy of the working folder that is brought up to date before each call. Use paths relative to the folder. What it makes or changes is then saved in the working folder as your change, and the result says which files were.
 - - A post wakes the agents it mentions. A reply that mentions no teammate wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes wake nobody; you are told what teammates changed when you next act.
 - - The board so far is in your first briefing. After that you get alerts: who posted, where and whether it concerns you, without the text. read_board opens posts, several at once, and next_time in it sets which ones you are given in full from then on; to begin with that is what is addressed to you. Posts from Jeffrey and from the runner always arrive in full.
-- - When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file changes during the review, agents who had already approved are asked again. State only what is true of the files as they are now.
+- - When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file that belongs to it changes during the review, agents who had already approved are asked about the change. State only what is true of the files as they are now.
 - - If every agent is waiting and nothing is pending, the run ends. If a post that asks Jeffrey something (Jeffrey in mentions, with ask) is still unanswered then, the run pauses for the answer instead.
 - Respond only with JSON, with no other text. For one tool: {"tool":"name","input":{...}}. For several in one response: {"tools":[{"tool":"name","input":{...}}]}. The "input" object must match the tool's parameters schema. Tool results come back as messages starting with "Tool <name> returned:".
 - - Whatever your context limit, long tool results from your earlier turns are removed {agent.compactAt > 0 ? `once your conversation passes about ${agent.compactAt.toLocaleString('en-US')} characters` : 'when a new turn starts'}. You can call the tool again.
@@ -1512,10 +1521,11 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - Files your teammates changed since you were last told:
 - From the shared workspace:
 - In the shared workspace since you were last told:
-- HANDOFF REVIEW: {review.again ? `a file changed after you approved handoff #${review.id} by ${review.proposer}, so your approval no longer counts. Review it again` : `${review.proposer} proposed handoff #${review.id}. Review it`} against the directive and the files, then end this turn with finish_turn using "approve_handoff", or "object_to_handoff" with one concrete issue.
+- HANDOFF REVIEW: {review.again ? `after you approved handoff #${review.id} by ${review.proposer}, the files listed below changed, so your approval waits for a word on them. Everything else is as it was when you approved it: only the change is left to look at. Then` : `${review.proposer} proposed handoff #${review.id}. Review it against the directive and the files, then`} end this turn with finish_turn using "approve_handoff", or "object_to_handoff" with one concrete issue.
 - You lead the team, so you see it first, because files are blocked: {review.blocked.join('; ')}. {review.alsoDeciding.length ? `So does ${review.alsoDeciding.join(', ')}, and nobody may object for it to go on. ` : ''}"approve_handoff" unblocks them, counts as your approval and sends the handoff to everyone else for review. "object_to_handoff" sends it back to work and keeps them blocked.
 -     Outstanding work listed by the proposer:
 - A decision model rated how well the handoff meets each part of the directive. It read the handoff and the files, gives no reasons and can be wrong:
+- Changed since you approved it:
 - Files changed in this run:
 - The message board so far:
 - Alerts, for new posts you have not been given the text of:
@@ -1575,7 +1585,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - There can be one leader or several, each with powers of its own. Leaders the team voted in who have the same power share it: a rule under that power applies to none of them, and any of them can lift it.
 - propose_leader (agent, powers): starts a vote, and is your own yes. It passes when more than half the team agrees. To propose several at once with the same powers, give agents instead of agent. With path, the powers "files" and "reading" reach only that file or folder. With can_pass, the leader can pass its powers on. title is free text and changes nothing. Whoever leads already goes on leading. Proposing a present leader again changes its powers.
 - Powers: "files" decides who can change files; "reading" can block files from being read; "tools" can restrict tools; "handoff" decides who can propose the handoff{standby ? '; "standby" decides who can activate standby agents and what those can do' : ''}. The app enforces them.
-- vote (vote): yes or no to the vote that is open.
+- vote (vote): yes or no to the vote that is open. A vote ends as soon as its outcome is certain; a vote given after that is put on record.
 - propose_removal (agent): starts a vote to take all powers from an agent. It passes when more than half of the others agree. What it restricted and what it passed on end with it. agent can be left out when there is only one leader.
 - propose_rule (what, path or tool, agents): starts a vote for a single rule, with no leader. propose_lift (rule): starts a vote to end a rule. A rule the team voted for can only be ended by a vote.
 - For whoever holds a power: restrict (what, path or tool, agents) with what "change", "read", "tool"{standby ? ', "handoff" or "activate"' : ' or "handoff"'}. A path can be a file, a folder, or "." for everything. Without agents it applies to everyone who does not have that power, also to those who join later. lift (rule) ends one. except (rule, agent) frees one agent from a rule you made or could lift.{standby ? ' except (agent, what, path) lets a standby agent change or read there whoever activates it.' : ''} step_down ends your powers, the restrictions you made and what you passed on.
@@ -1590,6 +1600,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - {name}{title && !voted.length ? ` (${title})` : ''} has this power from {source}, and ranks below {source} in it: {detail(grant)}.
 - Rule {rule.id}{rule.grant === null ? ', by a vote of the team' : several ? `, by ${rule.by}` : ''}: {ruleText(rule)}.
 - Activated agents that review handoffs: {this.state.approvers.join(', ')}.
+- The last vote {this.state.decided.outcome}: {this.state.decided.question} Yes: {this.state.decided.yes.join(', ') || 'nobody'}. No: {this.state.decided.no.join(', ') || 'nobody'}. Voted after it was decided: {this.state.decided.after.join(', ')}.
 - Open vote: {this.question(vote)} Yes: {vote.yes.join(', ') || 'nobody'}. No: {vote.no.join(', ') || 'nobody'}.
 - {agent} no longer leads the team.
 - Jeffrey decided that {leader} no longer leads the team.
@@ -1600,6 +1611,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - should {vote.agents[0]}, who was activated, review handoffs like everyone else?
 - should {vote.agents[0]} stop reviewing handoffs?
 -  {listed(others)} would go on leading too.
+- This vote had already {decided.outcome}: {decided.question} Your {args.vote} is on record and does not change the outcome. It now stands at {decided.yes.length} for, {decided.no.length} against.
 - The team voted against {who} leading ({tally}).
 - The team voted to keep {who} as a leader ({tally}).
 - The team voted against the rule ({tally}).
@@ -1628,6 +1640,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - Everyone on the team can see and change what is here. Changes are recorded with who made them. Steps are carried out in order, all together or not at all.
 - make: an object that holds entries. object (its name), about, fields. Making one that exists adds the fields to it. Field types: text, number, yes_no, choice (give choices), agent (a name), link (a file path, a post such as #12 or an entry such as E3), quantity (give total: an amount that can be moved but never made or lost, and starts in the pool).
 - make with sealed true: entries can be read only by whoever added them until every agent has added one. Then all of them open at once.
+- make with anonymous true: sealed in the same way, and agents are never told who added which entry, not even once it is open. Each agent adds one entry. When it opens, the entries get new numbers in a random order and can no longer be changed. Who has added one so far can be seen, and Jeffrey can see who added what.
 - add: an entry. object, values.
 - change: values of an entry. entry, values. An empty value clears the field. With object and if instead of entry: the first entry that fits.
 - remove: an entry; an object; or, with object and name, an action, watch, timer or view.
@@ -1650,6 +1663,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - Nothing was in it when the run was exported.
 -  Still sealed: agents could read only their own entries.
 -  Its entries were sealed until it opened.
+-  Anonymous: agents were not told who added which entry.
 -  {left} {name} in the pool.
 
 **server/workspace.ts**

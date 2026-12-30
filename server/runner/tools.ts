@@ -508,6 +508,7 @@ export const SPACE_TOOL: ToolSchema = {
             about: { type: 'string' },
             fields: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, type: words('types'), choices: { type: 'array', items: { type: 'string' } }, total: { type: 'integer' } }, required: ['name', 'type'] } },
             sealed: { type: 'boolean' },
+            anonymous: { type: 'boolean' },
             values: PAIRS,
             if: CONDITIONS,
             field: { type: 'string' },
@@ -729,6 +730,44 @@ export function inspectRequest(args: Record<string, unknown>): Checked<InspectRe
   return { ok: true, request: { ...checked.request, styles, textFrom: Math.max(0, Number(args.text_from ?? 0)), ...(args.selector !== undefined ? { selector: String(args.selector) } : {}) } };
 }
 
+interface Shape { type?: string; properties?: Record<string, Shape>; required?: string[]; items?: Shape }
+
+/** What an argument looks like, with an ellipsis where its content goes. */
+function shapeOf(shape: Shape | undefined): string {
+  if (shape?.type === 'array') return `[${shapeOf(shape.items)}]`;
+  if (shape?.type === 'object') return `{${(shape.required ?? Object.keys(shape.properties ?? {}).slice(0, 3)).map((key) => `"${key}": ${shapeOf(shape.properties?.[key])}`).join(', ')}}`;
+  return shape?.type === 'integer' || shape?.type === 'number' ? '1' : shape?.type === 'boolean' ? 'true' : '"..."';
+}
+
+/**
+ * Some models send a list or an object as text. When the text is that list, it
+ * is read; when it is not, the answer shows what it should look like, because
+ * "must be array" has not helped them. Nothing is guessed.
+ */
+function readLists(schema: ToolSchema, record: Record<string, unknown>): string | null {
+  for (const [key, shape] of Object.entries((schema.parameters as Shape).properties ?? {})) {
+    const value = record[key];
+    if (typeof value !== 'string' || (shape.type !== 'array' && shape.type !== 'object')) continue;
+    let read: unknown;
+    try { read = JSON.parse(value); } catch { read = undefined; }
+    if (shape.type === 'array' ? Array.isArray(read) : read !== null && typeof read === 'object' && !Array.isArray(read)) record[key] = read;
+    else if (shape.type === 'object' || shape.items?.type === 'object') return `Nothing was done: ${key} was sent as text that cannot be read as ${shape.type === 'array' ? 'a list' : 'an object'}. Send it as ${shape.type === 'array' ? 'a list' : 'an object'}, not in quotation marks: ${key}: ${shapeOf(shape)}`;
+  }
+  return null;
+}
+
+/** A step written straight into shared_workspace, without "steps" around it, is that one step. Anything else that would be passed over in silence is refused. */
+function oneStep(record: Record<string, unknown>): string | null {
+  const { open, steps, ...rest } = record;
+  const given = Object.entries(rest).filter(([, value]) => value !== undefined && value !== null && value !== '');
+  if (!given.length) return null;
+  if (typeof rest.do !== 'string' || !rest.do || (steps !== undefined && rest.do !== 'action')) return `Nothing was done: ${given.map(([key]) => key).join(', ')} ${given.length > 1 ? 'belong' : 'belongs'} inside a step. Send steps: [{"do": "...", ...}]`;
+  for (const key of Object.keys(record)) delete record[key];
+  if (open !== undefined) record.open = open;
+  record.steps = [{ ...Object.fromEntries(given), ...(steps !== undefined ? { steps } : {}) }];
+  return null;
+}
+
 /** Shape-check a tool call before the runner acts on it. */
 export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHEMAS): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
   const schema = offered.find((tool) => tool.name === call.name);
@@ -759,6 +798,8 @@ export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHE
     if (call.name === 'run_code') for (const key of ['code', 'language', 'args']) if (record[key] === null || record[key] === '') delete record[key];
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;
     if (record.base_revision === null) delete record.base_revision;
+    const problem = readLists(schema, record) ?? (call.name === SPACE_TOOL.name ? oneStep(record) : null);
+    if (problem) return { ok: false, error: problem };
     normalized = record;
   }
   const spec: ToolSpec = { ...schema, execute: () => undefined };

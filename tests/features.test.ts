@@ -9,6 +9,7 @@ import { bundledCatalog } from '../server/rates.js';
 import { TOOL_SCHEMAS } from '../server/runner/tools.js';
 import { ConflictError, FileError, Workspace } from '../server/workspace.js';
 import { harness, runEnded, tempDir, type Harness } from './helpers.js';
+import { busy } from './script.js';
 
 let h: Harness | undefined;
 afterEach(async () => {
@@ -145,7 +146,7 @@ describe('unaddressed posts', () => {
       adaCalls += 1;
       if (adaCalls === 1) return { toolCalls: [post('status update'), finish('continue')] };
       await sleep(300);
-      return { toolCalls: [finish(adaCalls < 12 ? 'continue' : 'wait')] };
+      return { toolCalls: [busy, finish(adaCalls < 12 ? 'continue' : 'wait')] };
     };
     h = await harness({ brain });
     const conn = await h.addConnection('Fake');

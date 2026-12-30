@@ -252,6 +252,9 @@ export function readMedia(root: string, input: unknown): { path: string; type: M
   return { path: resolved.rel, type, data: fs.readFileSync(resolved.abs) };
 }
 
+/** The most text that is looked through for the name of one file. */
+const MAX_MENTION_BYTES = 30 * 1024 * 1024;
+
 const MAX_MATCHES = 100;
 const MAX_MATCH_CHARS = 240;
 /** For a whole search. A pattern can be written so that it takes forever on the wrong line. */
@@ -635,6 +638,8 @@ export class Workspace {
     }
 
     const after = produce(before);
+    // It could not be read, changed or deleted afterwards, so it is refused before anything is written.
+    if (after.includes('\0')) throw new FileError(`${resolved.rel} was not written: the content has a null character in it, and a text file cannot.`);
     const afterBytes = Buffer.from(after, 'utf8');
     if (afterBytes.length > this.limits.maxFileBytes) throw new FileError(`Content is ${afterBytes.length} bytes; the limit is ${this.limits.maxFileBytes}.`);
     const afterRevision = revisionOf(afterBytes);
@@ -675,6 +680,24 @@ export class Workspace {
   }
 
   /** Changes made in this run after the given one, oldest first. */
+  /** Whether this file first came into the folder after that moment, through this run. */
+  madeSince(path: string, at: number): boolean {
+    if (this.db.get<{ existed: number }>('SELECT existed FROM file_originals WHERE run_id = ? AND path = ?', this.runId, path)?.existed) return false;
+    const first = this.db.get<{ ts: number | null }>('SELECT MIN(ts) AS ts FROM (SELECT ts FROM file_changes WHERE run_id = ? AND path = ? UNION ALL SELECT ts FROM made_files WHERE run_id = ? AND path = ?)', this.runId, path, this.runId, path)?.ts;
+    return first !== undefined && first !== null && first > at;
+  }
+
+  /** Whether any text file but `except` has these words in it, in any case. Null when there is too much to look through. */
+  mentions(words: string, except: string): boolean | null {
+    const listing = listFiles(this.root, this.limits, () => '');
+    if (listing.truncated || listing.files.reduce((sum, file) => sum + file.bytes, 0) > MAX_MENTION_BYTES) return null;
+    for (const file of listing.files) {
+      if (file.path === except) continue;
+      try { if (readText(this.root, file.path, MAX_MENTION_BYTES).content.toLowerCase().includes(words.toLowerCase())) return true; } catch (error) { if (!(error instanceof FileError || error instanceof BoundaryError)) throw error; }
+    }
+    return false;
+  }
+
   changesAfter(id: number): FileChange[] {
     return this.db.all<FileChange>('SELECT id, path, agent_id, agent_name, op, rev_after, moved FROM file_changes WHERE run_id = ? AND id > ? ORDER BY id', this.runId, id);
   }

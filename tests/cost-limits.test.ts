@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Brain } from '../server/fake-provider.js';
 import { harness, runEnded, type Harness } from './helpers.js';
+import { busy } from './script.js';
 
 let h: Harness | undefined;
 afterEach(async () => {
@@ -24,7 +25,7 @@ const pausedAt = (id: string, reason: string) => h!.waitFor(async () => {
 
 describe('cost limits on a run', () => {
   it('sends nothing new past the soft limit, lets the call under way finish, and goes on once it is raised', async () => {
-    const brain: Brain = () => ({ toolCalls: [finish('continue')] });
+    const brain: Brain = () => ({ toolCalls: [busy, finish('continue')] });
     h = await harness({ brain });
     const { id } = await h.api('POST', '/runs', { directive: 'Work.', agentIds: [await h.addAgent('Ada', await dear())], folder: h.folder, costSoft: 0.01 });
     const paused = await pausedAt(id, 'limit_cost');

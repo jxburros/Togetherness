@@ -1,6 +1,7 @@
 import type { Db } from './db.js';
 import { parseJson } from './db.js';
 import type { EventHub } from './events.js';
+import { findName } from './names.js';
 import { normalizeRelative } from './workspace.js';
 
 export const USER_ID = 'user';
@@ -266,7 +267,8 @@ export class Board {
         ids.add(USER_ID);
         continue;
       }
-      const agent = this.agents.find((candidate) => candidate.name.toLowerCase() === wanted);
+      const name = findName(this.agents.map((candidate) => candidate.name), raw);
+      const agent = this.agents.find((candidate) => candidate.name === name);
       if (!agent) throw new BoardError(`Nobody on this run is called "${String(raw)}". Agents: ${this.agents.map((a) => a.name).join(', ')}.`);
       if (agent.id !== authorId) ids.add(agent.id);
     }

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentName, type Brain, type FakeReply, type FakeRequest } from '../server/fake-provider.js';
 import { harness, runEnded, type Harness } from './helpers.js';
-import { call, does, everythingSent, finish, resultsOf, sentTo, textOf } from './script.js';
+import { busy, call, does, everythingSent, finish, resultsOf, sentTo, textOf } from './script.js';
 
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; vi.unstubAllEnvs(); });
@@ -87,7 +87,7 @@ describe('an agent that stops without warning', () => {
     const down = new Set(['Ada']);
     const { ids } = await team(byCount({
       // Ada's provider gives up a moment after Bo's, so that it is known by then whether Bo can take anything.
-      Ada: (_n, request) => (request.messages.some((message) => message.role === 'assistant') ? { status: 400 } : { delayMs: 400, ...does(finish('continue')) }),
+      Ada: (_n, request) => (request.messages.some((message) => message.role === 'assistant') ? { status: 400 } : { delayMs: 400, ...does(busy, finish('continue')) }),
       Bo: () => (down.has('Bo') ? { status: 400 } : does(finish('wait'))),
       Ed: () => does(call('write_file', { path: 'ed.md', content: 'x' }), finish('wait')),
     }), { Ada: 'One', Bo: 'Two', Cy: 'Three', Ed: 'Three' });
@@ -124,7 +124,7 @@ describe('work that was taken over', () => {
       // Bo keeps busy, so that the run goes on while Ada is away and after it is back.
       Bo: (n, request) => (n === 1 ? does(call('post_message', { body: 'Who does the parser?', mentions: ['Ada'] }), finish('continue'))
         : giveBack ? (/given_back_to/.test(textOf(request)) ? does(finish('wait')) : does(call('pass_work', { done: 'The outline.', not_done: 'The parser itself.', to: 'Ada' }), finish('wait')))
-          : { delayMs: 40, ...does(finish('continue')) }),
+          : { delayMs: 40, ...does(busy, finish('continue')) }),
       Ada: (n) => {
         if (n === 1) { down = true; return does(call('mark_post', { post_id: 1, mark: 'on_it' }), finish('continue')); }
         return down ? { status: 401 } : does(finish('wait'));
@@ -158,7 +158,7 @@ describe('work that was taken over', () => {
   it('can be passed on by the agent itself while a few calls are left, and then is not passed on again', async () => {
     const { ids, connections } = await team(byCount({
       Ada: (_n, request) => (/pass_work hands on/.test(textOf(request)) && !/passed_to/.test(textOf(request))
-        ? does(call('pass_work', { done: 'Half the parser.', not_done: 'The other half.', watch_for: 'Tabs.', files: ['plan.md'], posts: [] }), finish('continue')) : does(finish('continue'))),
+        ? does(call('pass_work', { done: 'Half the parser.', not_done: 'The other half.', watch_for: 'Tabs.', files: ['plan.md'], posts: [] }), finish('continue')) : does(busy, finish('continue'))),
     }), { Ada: 'One', Bo: 'Two' });
     await h!.api('POST', `/connections/${connections.One}/allowances`, { name: 'Free', models: ['fake-team'], period: 'day', requests: 3 });
     const { id } = await start([ids.Ada!, ids.Bo!], { takeover: { mode: 'team' } });
@@ -173,7 +173,7 @@ describe('work that was taken over', () => {
 
   it('gets a last turn on what was kept back of the free usage, to pass the work on', async () => {
     const { ids, connections } = await team(byCount({
-      Ada: (_n, request) => (/except for what was kept back/.test(textOf(request)) ? does(call('pass_work', { not_done: 'Everything after the outline.' }), finish('wait')) : does(finish('continue'))),
+      Ada: (_n, request) => (/except for what was kept back/.test(textOf(request)) ? does(call('pass_work', { not_done: 'Everything after the outline.' }), finish('wait')) : does(busy, finish('continue'))),
     }), { Ada: 'One', Bo: 'Two' });
     await h!.api('POST', `/connections/${connections.One}/allowances`, { name: 'Free', models: ['fake-team'], period: 'day', requests: 10, reserve: 0.8 });
     const view = await runEnded(h!, (await start([ids.Ada!, ids.Bo!], { takeover: { mode: 'team' } })).id);
@@ -208,8 +208,8 @@ describe('waiting is not being gone', () => {
       Ada: (n) => (n === 1 ? does(call('post_message', { body: 'Ready?', mentions: ['Bo'], ask: 'yes_no' }), finish('wait', { until_answered: 1, minutes: 5 })) : does(finish('wait'))),
       Idle: () => does(finish('wait')),
       // Cy is at work on the same connection when it goes away.
-      Cy: (n) => { if (n === 3) down = true; return down ? { status: 401 } : does(n < 3 || !answer ? finish('continue') : finish('wait')); },
-      Bo: (_n, request) => (answer && !/"recorded"/.test(textOf(request)) ? does(call('respond_to_post', { post_id: 1, choice: 'Yes' }), finish('wait')) : { delayMs: 30, ...does(finish(answer ? 'wait' : 'continue')) }),
+      Cy: (n) => { if (n === 3) down = true; return down ? { status: 401 } : does(busy, n < 3 || !answer ? finish('continue') : finish('wait')); },
+      Bo: (_n, request) => (answer && !/"recorded"/.test(textOf(request)) ? does(call('respond_to_post', { post_id: 1, choice: 'Yes' }), finish('wait')) : { delayMs: 30, ...does(busy, finish(answer ? 'wait' : 'continue')) }),
     }), { Ada: 'One', Idle: 'One', Cy: 'One', Bo: 'Two' });
     const { id } = await start([ids.Ada!, ids.Idle!, ids.Cy!, ids.Bo!], { takeover: { mode: 'team', awayMinutes: 0.02 }, maxCalls: 2000 });
     await until(id, (view) => /Cy cannot continue/.test(board(view)), 'Cy to be found away');
@@ -235,7 +235,7 @@ describe('waiting is not being gone', () => {
     let slow = 0;
     const { ids } = await team(byCount({
       // Slow takes long, then is told to wait by its provider. Queued stands in line behind it on the same connection.
-      Slow: (n) => { slow = n; return n === 1 ? { delayMs: 900, ...does(finish('continue')) } : n === 2 ? { status: 429, headers: { 'retry-after-ms': '700' } } as FakeReply : does(finish('wait')); },
+      Slow: (n) => { slow = n; return n === 1 ? { delayMs: 900, ...does(busy, finish('continue')) } : n === 2 ? { status: 429, headers: { 'retry-after-ms': '700' } } as FakeReply : does(finish('wait')); },
       Queued: () => does(finish('wait')),
     }), { Slow: 'One', Queued: 'One' });
     const { id } = await start([ids.Slow!, ids.Queued!], { takeover: { mode: 'team', awayMinutes: 0.002 } });

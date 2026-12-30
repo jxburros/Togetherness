@@ -1,5 +1,6 @@
 import { parseJson, type Db } from './db.js';
 import type { EventHub } from './events.js';
+import { findName } from './names.js';
 import { BoundaryError, normalizeRelative } from './workspace.js';
 
 /**
@@ -44,7 +45,7 @@ export function leaderGuide(standby: boolean): string[] {
     'There can be one leader or several, each with powers of its own. Leaders the team voted in who have the same power share it: a rule under that power applies to none of them, and any of them can lift it.',
     'propose_leader (agent, powers): starts a vote, and is your own yes. It passes when more than half the team agrees. To propose several at once with the same powers, give agents instead of agent. With path, the powers "files" and "reading" reach only that file or folder. With can_pass, the leader can pass its powers on. title is free text and changes nothing. Whoever leads already goes on leading. Proposing a present leader again changes its powers.',
     `Powers: "files" decides who can change files; "reading" can block files from being read; "tools" can restrict tools; "handoff" decides who can propose the handoff${standby ? '; "standby" decides who can activate standby agents and what those can do' : ''}. The app enforces them.`,
-    'vote (vote): yes or no to the vote that is open.',
+    'vote (vote): yes or no to the vote that is open. A vote ends as soon as its outcome is certain; a vote given after that is put on record.',
     'propose_removal (agent): starts a vote to take all powers from an agent. It passes when more than half of the others agree. What it restricted and what it passed on end with it. agent can be left out when there is only one leader.',
     `propose_rule (what, path or tool, agents): starts a vote for a single rule, with no leader. propose_lift (rule): starts a vote to end a rule. A rule the team voted for can only be ended by a vote.`,
     `For whoever holds a power: restrict (what, path or tool, agents) with what "change", "read", "tool"${standby ? ', "handoff" or "activate"' : ' or "handoff"'}. A path can be a file, a folder, or "." for everything. Without agents it applies to everyone who does not have that power, also to those who join later. lift (rule) ends one. except (rule, agent) frees one agent from a rule you made or could lift.${standby ? ' except (agent, what, path) lets a standby agent change or read there whoever activates it.' : ''} step_down ends your powers, the restrictions you made and what you passed on.`,
@@ -110,7 +111,10 @@ export interface Vote {
   late?: string[];
 }
 
-export interface LeadershipState { grants: Grant[]; rules: Rule[]; exceptions: Exception[]; /** Activated agents that review handoffs. */ approvers: string[]; vote: Vote | null; /** The next number for a vote, a rule or an exception, which agents name them by. */ next: number; /** The next id for a grant, which nobody sees. */ nextGrant: number; /** How often the tool was used to do something. */ calls: number }
+/** A vote that has been decided. Later votes in it are written down and change nothing. */
+export interface Decided { about: Vote['about']; question: string; outcome: 'passed' | 'failed'; yes: string[]; no: string[]; /** Everyone who had a say in it. */ voters: string[]; /** Those who voted after it was decided. */ after: string[] }
+
+export interface LeadershipState { /** The latest vote that was decided. Left out before there was one. */ decided?: Decided; grants: Grant[]; rules: Rule[]; exceptions: Exception[]; /** Activated agents that review handoffs. */ approvers: string[]; vote: Vote | null; /** The next number for a vote, a rule or an exception, which agents name them by. */ next: number; /** The next id for a grant, which nobody sees. */ nextGrant: number; /** How often the tool was used to do something. */ calls: number }
 
 /** Up to 0.20.0 a team had at most one leader; up to 0.21.1 leaders had powers without a reach or a source. */
 interface OneLeader { leader: string | null; powers: Power[]; rules: Array<Omit<Rule, 'by'>>; vote: (Omit<Vote, 'agents'> & { agent: string }) | null; next: number }
@@ -226,6 +230,7 @@ export function leadershipView(state: LeadershipState, names?: string[], mayJoin
     exceptions: state.exceptions.map((one) => ({ id: one.id, by: one.by, text: exceptionText(one) })),
     approvers: state.approvers,
     vote: state.vote,
+    decided: state.decided ?? null,
     calls: state.calls,
   };
 }
@@ -366,6 +371,7 @@ export class Leadership {
       ...this.shown().map((rule) => `Rule ${rule.id}${rule.grant === null ? ', by a vote of the team' : several ? `, by ${rule.by}` : ''}: ${ruleText(rule)}.`),
       ...this.state.exceptions.map((one) => `Exception ${one.id}, by ${one.by}: ${exceptionText(one)}.`),
       ...(this.state.approvers.length ? [`Activated agents that review handoffs: ${this.state.approvers.join(', ')}.`] : []),
+      ...(this.state.decided?.after.length ? [`The last vote ${this.state.decided.outcome}: ${this.state.decided.question} Yes: ${this.state.decided.yes.join(', ') || 'nobody'}. No: ${this.state.decided.no.join(', ') || 'nobody'}. Voted after it was decided: ${this.state.decided.after.join(', ')}.`] : []),
       ...(vote ? [`Open vote: ${this.question(vote)} Yes: ${vote.yes.join(', ') || 'nobody'}. No: ${vote.no.join(', ') || 'nobody'}.`] : []),
     ];
   }
@@ -506,7 +512,7 @@ export class Leadership {
 
   private cast(agent: string, args: Record<string, unknown>): Record<string, unknown> {
     const { vote } = this.state;
-    if (!vote) throw new Refusal('No vote is open.');
+    if (!vote) return this.castLate(agent, args);
     if ((vote.about === 'remove' || vote.about === 'approval') && vote.agents.includes(agent)) throw new Refusal('This vote is about you, so you have no say in it. You can post on the board.');
     if (vote.late?.includes(agent)) throw new Refusal('This vote was open before you joined the team. You have a say from the next one on.');
     if (args.vote !== 'yes' && args.vote !== 'no') throw new Refusal('vote must be yes or no.');
@@ -515,6 +521,19 @@ export class Leadership {
     vote[args.vote].push(agent);
     this.save();
     return { ok: true, vote: this.count() ?? 'open' };
+  }
+
+  /** A vote ends as soon as more than half agree, which can be before everyone was asked. Whoever comes later is still counted. */
+  private castLate(agent: string, args: Record<string, unknown>): Record<string, unknown> {
+    const { decided } = this.state;
+    if (!decided) throw new Refusal('No vote is open.');
+    if (args.vote !== 'yes' && args.vote !== 'no') throw new Refusal('vote must be yes or no.');
+    if (!decided.voters.includes(agent)) throw new Refusal(`No vote is open, and you had no say in the last one: ${decided.question}`);
+    if (decided.yes.includes(agent) || decided.no.includes(agent)) throw new Refusal(`No vote is open. In the last one (${decided.question}) you voted ${decided.yes.includes(agent) ? 'yes' : 'no'}.`);
+    decided[args.vote].push(agent);
+    decided.after.push(agent);
+    this.save();
+    return { ok: true, vote: decided.outcome, late: true, note: `This vote had already ${decided.outcome}: ${decided.question} Your ${args.vote} is on record and does not change the outcome. It now stands at ${decided.yes.length} for, ${decided.no.length} against.` };
   }
 
   private voters(vote: Vote): string[] {
@@ -532,6 +551,7 @@ export class Leadership {
     const vote = this.state.vote!;
     const outcome = this.settled(vote);
     if (!outcome) return null;
+    this.state.decided = { about: vote.about, question: this.question(vote), outcome, yes: [...vote.yes], no: [...vote.no], voters: this.voters(vote), after: [] };
     this.state.vote = null;
     const tally = `${vote.yes.length} for, ${vote.no.length} against`;
     const who = listed(vote.agents);
@@ -795,10 +815,9 @@ export class Leadership {
 
   /** A member of the team by name. With `standby`, also an agent that stands by. */
   private named(input: unknown, standby = false): string {
-    const wanted = String(input ?? '').trim().replace(/^@/, '').toLowerCase();
     const all = standby ? [...this.names, ...this.standby()] : this.names;
-    const name = all.find((candidate) => candidate.toLowerCase() === wanted);
-    if (!name) throw new Refusal(this.standby().some((candidate) => candidate.toLowerCase() === wanted) ? `${String(input).trim()} is on standby and not on the team yet.` : `Name an agent on this run: ${all.join(', ')}.`);
+    const name = findName([...this.names, ...this.standby()], input);
+    if (!name || !all.includes(name)) throw new Refusal(name ? `${String(input).trim()} is on standby and not on the team yet.` : `Name an agent on this run: ${all.join(', ')}.`);
     return name;
   }
 

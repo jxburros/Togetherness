@@ -1,6 +1,6 @@
 # Plan: studying how agents work, from their transcripts
 
-Implemented in the source checkout starting with 0.24.0. See [Study an export offline](README.md#study-an-export-offline). Replay tests compare the fake provider's messages through trimming, dropped turns, output limits and restarting. The analysis is exploratory. Existing exports cannot recover missing request boundaries or media. Real exports still need calibration. This is the plan for turning the export of a run into something short enough for Jeffrey and for another agent to study. It serves the purpose in [Future ideas](FUTURE-IDEAS.md): seeing how agents behave, not judging whether a run went well.
+Implemented in the source checkout starting with 0.24.1. See [Study an export offline](README.md#study-an-export-offline). Replay tests compare the fake provider's messages through trimming, dropped turns, output limits and restarting. The analysis is exploratory. Existing exports cannot recover missing request boundaries or media. Real exports still need calibration. This is the plan for turning the export of a run into something short enough for Jeffrey and for another agent to study. It serves the purpose in [Future ideas](FUTURE-IDEAS.md): seeing how agents behave, not judging whether a run went well.
 
 **What it is for**
 
@@ -143,5 +143,9 @@ An export holds the directive, the agents' instructions, any secrets given for t
 
 ## Still open
 
-- **Real exports.** This plan comes from reading the code. One or two real `run.json` files are needed to see what takes up the space, and to tune the oddities.
+- **Real exports.** This plan comes from reading the code. Since then, the transcripts of 78 real runs have been read once with throwaway scripts and AI readers; [Run findings](RUN-FINDINGS.md) has the result. Two things for this plan:
+  - File contents that were read take up the most space by far: 88 MB of 227 MB.
+  - Habits, signature phrases and claims without a check can all be found by fixed rules, and were.
+
+  Those were transcripts as text. One or two real `run.json` files are still needed to tune the script.
 - **Where it lives.** A script first. If it proves useful, it could become a choice under **Export**.

@@ -5,6 +5,8 @@ import type { Harness } from './helpers.js';
 
 export const call = (name: string, args: Record<string, unknown> = {}) => ({ name, arguments: args });
 export const finish = (action: string, extra: Record<string, unknown> = {}) => call('finish_turn', { action, ...extra });
+/** For a turn that goes on: one that does nothing twice in a row ends as "wait". */
+export const busy = call('search_files', { query: 'more' });
 export const does = (...toolCalls: Array<ReturnType<typeof call>>): FakeReply => ({ toolCalls });
 export const textOf = (request: FakeRequest) => request.messages.map((message) => String(message.content)).join('\n');
 

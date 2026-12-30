@@ -4,6 +4,7 @@ import type { EventHub } from '../events.js';
 import { meteredFetch } from '../meter.js';
 import type { ModelSettings } from '../model-settings.js';
 import type { Spending } from '../free.js';
+import { findName } from '../names.js';
 import { InputError, type Providers } from '../providers.js';
 import { cappedCost, estimateRequestTokens, type Ledger, type RequestRow } from '../usage.js';
 import { RETRY_BASE_MS, type ProviderGate } from './gate.js';
@@ -119,7 +120,7 @@ export function readCard(text: string, self: string, teammates: string[]): Answe
     const given = String(entry?.name ?? '').trim();
     const assessment = answer(entry?.assessment);
     if (!given || !assessment || given.toLowerCase() === self.toLowerCase()) continue;
-    assessments.push({ name: teammates.find((name) => name.toLowerCase() === given.toLowerCase()) ?? given.slice(0, 80), assessment });
+    assessments.push({ name: findName(teammates, given) ?? given.slice(0, 80), assessment });
   }
   return { stuck: answer(record.stuck), unclear: answer(record.unclear), missing: answer(record.missing), change: answer(record.change), unsure: answer(record.unsure), teammates: assessments };
 }

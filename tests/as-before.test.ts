@@ -13,11 +13,16 @@ afterEach(async () => { await h?.close(); h = undefined; });
  * What the app sent agents in 0.21.1, made by that version's own code from the
  * samples in fixtures/as-before-sample.ts. Locked agents, profiles, standby
  * agents, takeovers and decision models are all off unless a run chooses them,
- * so a run that chooses none of them has to send exactly this.
+ * so a run that chooses none of them has to send exactly this, but for what was
+ * changed on purpose since, which is listed here.
  */
+const SINCE = {
+  // 0.24.0: a change to a file that has nothing to do with the handoff leaves approvals as they were.
+  prompt: [['If a file changes during the review, agents who had already approved are asked again.', 'If a file that belongs to it changes during the review, agents who had already approved are asked about the change.']],
+};
 const before = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'as-before-0.21.1.json'), 'utf8')) as { tools: Record<string, unknown[]>; prompts: string[]; briefing: string; update: string };
 
-// The sole intentional change to the baseline is the new read_file contract.
+// The read_file contract changed with ranged reads and repeated text handling.
 // Keep the original fixture and compare every other field, including prompt JSON.
 const rangedRead = {
   name: 'read_file',
@@ -39,12 +44,18 @@ for (const tools of Object.values(before.tools)) {
 
 describe('a run with none of this chosen', () => {
   it('gives agents the same tools as before', () => {
-    for (const [name, set] of Object.entries(TOOL_SETS)) expect(toolsFor(set as any), name).toEqual(before.tools[name]);
+    for (const [name, set] of Object.entries(TOOL_SETS)) {
+      const now = structuredClone(toolsFor(set as any)) as any[];
+      // 0.24.0: sealed entries can be anonymous.
+      const space = now.find((tool) => tool.name === 'shared_workspace');
+      if (space) delete space.parameters.properties.steps.items.properties.anonymous;
+      expect(now, name).toEqual(before.tools[name]);
+    }
   });
 
   it('sends the same standing prompts, briefings and updates as before', () => {
     const prompts = PROMPTS.map((sample) => systemPrompt(sample.agent as any, { directive: DIRECTIVE, teamSize: 2, toolMode: sample.mode, tools: toolsFor(TOOL_SETS[sample.tools] as any), capabilityView: sample.view as any, teammates: MATES as any }));
-    expect(prompts).toEqual(before.prompts);
+    expect(prompts).toEqual(before.prompts.map((text) => SINCE.prompt.reduce((now, [was, is]) => now.replace(was!, is!), text)));
     expect(briefing(BRIEFING as any)).toBe(before.briefing);
     expect(midTurnUpdate([], null, 'A note.', [], ['Cy may be slow.'])).toBe(before.update);
   });
