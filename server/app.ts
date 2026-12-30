@@ -28,6 +28,7 @@ import { applyArrival, drain, isMove, movePlan, receiveMove, sendMove, suggested
 import { applyCatalogRates, priceCandidates } from './rates.js';
 import { agentExportParts, buildAgentExport } from './agent-export.js';
 import { buildExport, runExportParts } from './export.js';
+import { buildTranscriptsExport } from './transcripts-export.js';
 import type { Download } from './export-parts.js';
 import { addNote, changeNote, deleteNote, notesOn } from './notes.js';
 import type { Fetch } from './registries.js';
@@ -594,6 +595,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   api.get('/runs/:id/export', wrap((req, res) => {
     send(res, buildExport(db, runs, param(req, 'id'), req.query.parts));
   }));
+  // Every run's transcripts in one zip, archived runs included.
+  api.get('/transcripts/export', wrap((_req, res) => send(res, buildTranscriptsExport(db))));
   api.get('/runs/:id/export/parts', wrap((req) => runExportParts(db, runs, param(req, 'id'))));
   api.post('/runs/:id/reassemble', wrap((req) => {
     if (moving) throw new InputError('Everything is being moved. Bring the team back after that.');

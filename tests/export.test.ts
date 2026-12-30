@@ -171,3 +171,32 @@ describe('notes about an agent', () => {
     expect(await h!.api('GET', '/agents/deleted')).toMatchObject([{ id: ada, runs: 0 }]);
   });
 });
+
+describe('exporting every transcript', () => {
+  it('has a folder per run, archived ones too, with one file per agent and an index', async () => {
+    const [ada, bo] = await team();
+    const first = await run([ada, bo]);
+    const second = await run([ada]);
+    await h!.api('POST', `/runs/${first.run.id}/archive`, { archived: true });
+
+    const response = await get('/transcripts/export');
+    expect(response.headers.get('content-disposition')).toMatch(/togetherness-transcripts-\d{4}-\d{2}-\d{2}\.zip/);
+    const all = await files('/transcripts/export');
+    const one = String(first.run.number).padStart(4, '0');
+    const two = String(second.run.number).padStart(4, '0');
+    expect([...all.keys()].sort()).toEqual(['README.txt', 'index.md', `runs/${one}/01-ada.md`, `runs/${one}/02-bo.md`, `runs/${two}/01-ada.md`].sort());
+    expect(all.get(`runs/${one}/01-ada.md`)).toContain('ADA-INSTRUCTIONS');
+    expect(all.get(`runs/${one}/02-bo.md`)).toMatch(/^# Bo \(/);
+    const index = all.get('index.md')!;
+    expect(index).toContain('3 transcripts from 2 runs');
+    expect(index).toContain('Asked: Build a page.');
+    expect(index.indexOf(`runs/${one}/`)).toBeLessThan(index.indexOf(`runs/${two}/`));
+  });
+
+  it('gives the index alone when no run has a transcript', async () => {
+    h = await harness({ brain });
+    const response = await get('/transcripts/export');
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('0 transcripts from 0 runs');
+  });
+});
