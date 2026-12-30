@@ -21,7 +21,7 @@ export interface Seen {
   meanwhile: number[];
   /** How many came after the post. */
   after: number;
-  files: { full: Array<{ path: string; revision: string }>; alert: string[]; meanwhile: Array<{ path: string; by: string }> };
+  files: { part: Array<{ path: string; revision: string; lines: string }>; full: Array<{ path: string; revision: string }>; alert: string[]; meanwhile: Array<{ path: string; by: string }> };
   /** What the author did earlier in the same turn. */
   earlier: Array<{ at: number; what: string }>;
 }
@@ -34,8 +34,8 @@ export function seenBy(db: Db, runId: string, number: number): Seen | null {
   if (!post || post.call_id === null) return null;
   const call = db.get<{ id: number; turn: number; gathered_at: number; last_post_id: number; last_change_id: number }>('SELECT * FROM calls WHERE id = ?', post.call_id);
   if (!call) return null;
-  const items = db.all<{ kind: string; ref: string; revision: string | null; level: string }>(
-    'SELECT kind, ref, revision, level FROM context_items WHERE run_id = ? AND agent_id = ? AND from_call <= ? AND (until_call IS NULL OR until_call > ?) ORDER BY id', runId, post.author_id, call.id, call.id,
+  const items = db.all<{ kind: string; ref: string; revision: string | null; level: string; how: string }>(
+    'SELECT kind, ref, revision, level, how FROM context_items WHERE run_id = ? AND agent_id = ? AND from_call <= ? AND (until_call IS NULL OR until_call > ?) ORDER BY id', runId, post.author_id, call.id, call.id,
   );
   const level = (kind: string, wanted: string) => new Set(items.filter((item) => item.kind === kind && item.level === wanted).map((item) => item.ref));
   const [full, alert] = [level('post', 'full'), level('post', 'alert')];
@@ -55,8 +55,9 @@ export function seenBy(db: Db, runId: string, number: number): Seen | null {
     meanwhile: those(others, (id) => id > call.last_post_id && id < post.id),
     after: those(others, (id) => id > post.id).length,
     files: {
+      part: items.filter(item => item.kind === 'file' && item.level === 'part' && versions.get(item.ref) !== item.revision).map(item => ({ path: item.ref, revision: item.revision ?? '', lines: item.how })),
       full: [...versions].map(([path, revision]) => ({ path, revision })),
-      alert: [...level('file', 'alert')].filter((path) => !versions.has(path)),
+      alert: [...level('file', 'alert')].filter((path) => !versions.has(path) && !level('file', 'part').has(path)),
       meanwhile: changes.map((change) => ({ path: change.path, by: change.agent_name })),
     },
     earlier: db.all<{ ts: number; summary: string }>(

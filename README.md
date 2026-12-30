@@ -490,7 +490,7 @@ Per connection you also set **Requests at once** (1 to 25) and the two dollar ca
 | Tool | Behaviour |
 |---|---|
 | `list_files` | Paths inside the folder with sizes and current revisions. |
-| `read_file` | A text file's content and its revision. |
+| `read_file` | A whole file or inclusive `from_line` and `to_line` with the file revision. Longest read defaults to 40,000 characters and 0 disables it. Partial reads remain partial in reviews. |
 | `write_file` | Create a file, or replace one against the revision the agent read. |
 | `edit_file` | Replace exact text in an existing file against a revision, without resending the file. |
 | `delete_file` | Delete a file against the revision the agent read. The content is kept and can be restored. |

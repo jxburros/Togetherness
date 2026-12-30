@@ -22,6 +22,7 @@ import { BoundaryError, ConflictError, FileError, resolveInside, Workspace } fro
 import { changedLines, FileAwareness, type FileNews } from './awareness.js';
 import { RETRY_BASE_MS, type ProviderGate } from './gate.js';
 import type { Conversation } from './cards.js';
+import { readRange } from './read-range.js';
 import { recap } from './recap.js';
 import { mergeLimits, RULES, type Limits } from './limits.js';
 import { MAX_BOARD_CHARS, newest, Reader } from './reading.js';
@@ -103,7 +104,7 @@ interface ContextItem {
   ref: string;
   revision: string | null;
   /** 'alert': the agent was told of it and has not been given what it says. */
-  level: 'full' | 'alert';
+  level: 'full' | 'alert' | 'part';
   how: string;
 }
 
@@ -1684,7 +1685,7 @@ export class RunController {
   /** Whatever was just shown to the agent is in this message. */
   private settleItems(agent: AgentRt, message: ChatMessage): void {
     for (const item of agent.arriving.splice(0)) {
-      const there = agent.context.some((held) => held.kind === item.kind && held.ref === item.ref && held.revision === item.revision && held.level === item.level);
+      const there = agent.context.some((held) => held.kind === item.kind && held.ref === item.ref && held.revision === item.revision && held.level === item.level && (item.level !== 'part' || item.how === held.how));
       if (!there) agent.context.push({ ...item, message, row: null });
     }
   }
@@ -2304,9 +2305,14 @@ export class RunController {
         }
         case 'read_file': {
           const file = this.workspace.read(args.path);
-          this.log(agent, 'tool', `${agent.name} read ${file.path}.`, { path: file.path, revision: file.revision });
-          agent.files.saw(file.path);
-          return { ok: true, path: file.path, revision: file.revision, content: file.content };
+          const part = readRange(file.content, args, this.limits.maxReadChars);
+          if ('error' in part) return { ok: false, error: part.error };
+          const { lines, content, note } = part;
+          const version = { path: file.path, revision: file.revision };
+          this.log(agent, 'tool', `${agent.name} read ${file.path}${lines ? ' (lines '+lines+')' : ''}.`, version);
+          if (lines) agent.arriving.push({ kind: 'file', ref: file.path, revision: file.revision, level: 'part', how: lines });
+          else agent.files.saw(file.path);
+          return { ok: true, ...version, lines, content, note };
         }
         case 'write_file': {
           const result = this.workspace.write(author, args.path, args.content, args.base_revision);
@@ -2317,7 +2323,8 @@ export class RunController {
         case 'edit_file': {
           const result = this.workspace.edit(author, args.path, args.base_revision, args.edits);
           this.log(agent, 'file', result.unchanged ? `${agent.name} edited ${result.path} (no change).` : `${agent.name} edited ${result.path} (${result.bytes} bytes).`, { path: result.path, revision: result.revision });
-          this.fileTouched(agent, result.path, result.unchanged);
+          agent.files.sawChangesFrom(result.path, String(args.base_revision).trim());
+          if (!result.unchanged) this.reopenApprovals(agent, result.path);
           return { ok: true, path: result.path, revision: result.revision, unchanged: result.unchanged };
         }
         case 'delete_file': {

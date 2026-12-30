@@ -315,10 +315,12 @@ No parameters.
 _Always there._
 
 ```
-Read a text file from the working folder. Returns its content and its revision.
+Read a text file from the working folder. Returns whole lines and the revision of the entire file. A long result can continue at the line given.
 ```
 
 - `path` (string, required): Path relative to the working folder, e.g. "src/app.js".
+- `from_line` (integer): First line to return, starting at 1.
+- `to_line` (integer): Last line to return, inclusive.
 
 ### `write_file`
 
@@ -1734,6 +1736,7 @@ Limits, which the briefing states as facts:
 - `openingSeconds`: 90
 - `secondChanceSeconds`: 60
 - `maxFileKb`: 512
+- `maxReadChars`: 40000
 - `maxPostChars`: 8000
 - `maxListEntries`: 500
 - `maxWebPages`: 100
