@@ -113,6 +113,11 @@ export class FileAwareness {
     return this.unheard().size > 0 || this.unheardMade().length > 0;
   }
 
+  /** The files hasNews is about. */
+  newsPaths(): string[] {
+    return [...this.unheard().keys(), ...this.unheardMade().map((file) => file.path)];
+  }
+
   /** Teammates' changes since the agent was last told. Each is reported once. */
   takeNews(): FileNews[] {
     const news = [...[...this.unheard()].map(([path, changes]) => this.describe(path, changes)), ...this.unheardMade().map(describeMade)];
@@ -123,10 +128,12 @@ export class FileAwareness {
   /**
    * Every file the run has changed, set against what the agent has seen, for a
    * review; or only those with news, for a reviewer who has had the full list.
+   * A set of paths adds those files to the ones with news.
    * A complete diff brings the agent up to date with that file.
    */
-  takeReviewView(onlyNews = false): FileNews[] {
-    const news = onlyNews ? this.unheard() : null;
+  takeReviewView(only: boolean | Set<string> = false): FileNews[] {
+    const onlyNews = only !== false;
+    const news = onlyNews ? new Set([...this.unheard().keys(), ...(only instanceof Set ? only : [])]) : null;
     const files = new Map<string, FileChange[]>();
     for (const change of this.workspace.changesAfter(0)) files.set(change.path, [...(files.get(change.path) ?? []), change]);
     let room = MAX_TOTAL_DIFF_CHARS;
@@ -146,7 +153,9 @@ export class FileAwareness {
       }
       view.push(entry);
     }
-    view.push(...(onlyNews ? this.unheardMade() : this.workspace.made()).map(describeMade));
+    const made = onlyNews ? this.unheardMade() : this.workspace.made();
+    if (only instanceof Set) made.push(...this.workspace.made().filter((file) => only.has(file.path) && !made.some((one) => one.path === file.path)));
+    view.push(...made.map(describeMade));
     this.startHere();
     return view;
   }

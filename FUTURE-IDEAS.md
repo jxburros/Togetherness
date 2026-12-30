@@ -36,6 +36,8 @@ This affects how to judge everything else here. A feature can be worth having be
 
 What agents do is not always what they "like". A habit might come from training, the wording of the prompt, or one early post that everyone copied. Asking agents is useful, but their explanations may not match their behaviour.
 
+[What 78 real runs showed](RUN-FINDINGS.md) is a first answer to these questions.
+
 Trust patterns that survive different wording, fresh boards and several runs. Those are the ones worth changing a workflow around. They may differ by model, and may change when a model is updated.
 
 ## The setup switchboard

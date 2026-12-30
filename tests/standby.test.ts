@@ -21,7 +21,9 @@ async function run(team: string[], standby: string[], parts: Record<string, Step
   return { id: id as string, ids, conn };
 }
 const write = (file: string) => call('write_file', { path: file, content: 'x' });
-const errors = async (id: string, name: string) => (await resultsOf(h!, id, name)).map((result) => (result.ok === false ? String(result.error) : 'ok'));
+const errors = async (id: string, name: string) => (await resultsOf(h!, id, name))
+  // Ending a turn is left out, also when the turn was kept open because something in it was refused.
+  .filter((result) => JSON.stringify(result) !== '{"ok":true}' && !/^Your turn has not ended/.test(String(result.error))).map((result) => (result.ok === false ? String(result.error) : 'ok'));
 const board = (state: any) => state.posts.map((post: any) => post.body).join('\n');
 
 describe('a standby agent that nobody activates', () => {
@@ -144,15 +146,15 @@ describe('an activated agent', () => {
     // 2. Lifting the rule frees both, but not what Ada narrowed. Leadership's exception lets Ed into src whoever activated it.
     // 3. Only when Ada ends the narrowing can Ed change the rest. The rule about Ed itself never moved.
     expect(await errors(id, 'Ed')).toEqual([
-      'ok', expect.stringMatching(/Lea leads the team and has blocked you from changing docs\/legal\. This reaches you because Ada, who activated you, is held by it\./), expect.stringMatching(/Ada activated you and narrowed what you can do, so you cannot change src\/x\.js/), expect.stringMatching(/blocked you from reading secret\.md/), 'ok', 'ok',
-      expect.stringMatching(/narrowed what you can do, so you cannot change docs\/legal\/x\.md/), 'ok', 'ok', 'ok',
-      'ok', expect.stringMatching(/blocked you from reading secret\.md/), 'ok',
+      'ok', expect.stringMatching(/Lea leads the team and has blocked you from changing docs\/legal\. This reaches you because Ada, who activated you, is held by it\./), expect.stringMatching(/Ada activated you and narrowed what you can do, so you cannot change src\/x\.js/), expect.stringMatching(/blocked you from reading secret\.md/), 'ok',
+      expect.stringMatching(/narrowed what you can do, so you cannot change docs\/legal\/x\.md/), 'ok', 'ok',
+      'ok', expect.stringMatching(/blocked you from reading secret\.md/),
     ]);
     // One standby agent activated by another is held by everything that holds the first.
     expect(await errors(id, 'Flo')).toEqual([
-      expect.stringMatching(/Ada activated the agent that activated you and narrowed what it can do, so you cannot change src\/y\.js/), expect.stringMatching(/This reaches you because Ed, who activated you, is held by it/), 'ok', 'ok', 'ok',
-      expect.stringMatching(/narrowed what it can do, so you cannot change docs\/legal\/z\.md/), 'ok',
-      'ok', 'ok',
+      expect.stringMatching(/Ada activated the agent that activated you and narrowed what it can do, so you cannot change src\/y\.js/), expect.stringMatching(/This reaches you because Ed, who activated you, is held by it/), 'ok', 'ok',
+      expect.stringMatching(/narrowed what it can do, so you cannot change docs\/legal\/z\.md/),
+      'ok',
     ]);
     // The board says who activated whom, for what, and with what access.
     expect(board(state)).toMatch(/\*\*Ada activated Ed\*\*, which was on standby and is on the team from now on\. Task: Fix the guides\.\n\nFiles: docs\/guides\/a\.md:1\n\nPosts: #1\n\nAccess: Rule 2: Ada, Ed cannot change docs\/legal \(Ed through Ada\)\. Rule 3: Ed cannot read secret\.md\. Ed can change only docs\/guides, as Ada narrowed it\./);
@@ -178,7 +180,7 @@ describe('an activated agent', () => {
     const state = await runEnded(h!, id);
     expect(textOf(sentTo(h!, 'Ed')[0]!)).toContain('You were on standby and have been activated by Jeffrey.');
     // "Everyone" includes those who come later.
-    expect(await errors(id, 'Ed')).toEqual([expect.stringMatching(/Lea leads the team and has blocked you from changing docs/), 'ok', 'ok']);
+    expect(await errors(id, 'Ed')).toEqual([expect.stringMatching(/Lea leads the team and has blocked you from changing docs/), 'ok']);
     // The rule said so when it was made, while Ed could still join.
     expect(board(state)).toMatch(/made rule 2: Ada, and whoever joins the team later, cannot change docs\./);
     expect(board(state)).toMatch(/\*\*Jeffrey activated Ed\*\*.*\n\nAccess: Rule 2: Ada, Ed cannot change docs\./);
@@ -201,7 +203,7 @@ describe('an activated agent', () => {
     }, { leaders: true, digestSeconds: 0 });
     const state = await runEnded(h!, id);
     // The vote was open before it joined.
-    expect(await errors(id, 'Ed')).toEqual([expect.stringMatching(/This vote was open before you joined the team\. You have a say from the next one on\./), 'ok', 'ok']);
+    expect(await errors(id, 'Ed')).toEqual([expect.stringMatching(/This vote was open before you joined the team\. You have a say from the next one on\./), 'ok']);
     expect(board(state)).toMatch(/Ada now leads the team \(2 for, 0 against\)/);
     // Posts that name nobody wake the team on this run, and not the agent that was activated: it took one turn.
     expect(state.agents.find((agent: any) => agent.name === 'Ed').turns).toBe(1);

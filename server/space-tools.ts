@@ -16,6 +16,7 @@ import { actionText, fieldText, fileWatchText, timerText, viewText, watchText, t
 export interface Design {
   about: string;
   sealed: boolean;
+  anonymous?: boolean;
   fields: Field[];
   actions: Array<Pick<Action, 'name' | 'by' | 'steps'>>;
   watches: Array<Pick<Watch, 'name' | 'by' | 'if' | 'when' | 'wake'>>;
@@ -33,6 +34,7 @@ function designOf(object: SpaceObject, files: FileWatch[]): Design {
   return {
     about: object.about,
     sealed: object.seal !== 'none',
+    ...(object.anonymous ? { anonymous: true } : {}),
     fields: object.fields,
     actions: object.actions.map(({ name, by, steps }) => ({ name, by, steps })),
     // One on a single entry means nothing without that entry.
@@ -99,7 +101,7 @@ export function savedTools(db: Db) {
       return {
         id: row.id, name: row.name, madeBy: row.made_by, madeAt: row.made_at, team: parseJson<string[]>(row.team, []), entries: row.entries, uses: row.uses, dropped: row.dropped === 1,
         run: { id: row.deleted_at === null ? row.from_run : null, number: row.number, title: row.title },
-        about: design.about, sealed: design.sealed, fields: design.fields.map(fieldText), rules: rulesOf(design, row.name),
+        about: design.about, sealed: design.sealed, anonymous: design.anonymous === true, fields: design.fields.map(fieldText), rules: rulesOf(design, row.name),
       };
     });
 }

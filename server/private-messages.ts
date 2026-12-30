@@ -1,6 +1,7 @@
 import { BoardError } from './board.js';
 import { parseJson, type Db } from './db.js';
 import type { EventHub } from './events.js';
+import { findName } from './names.js';
 
 /**
  * Messages between some of the agents. Teammates who are not on one never hear
@@ -30,8 +31,8 @@ export function sendPrivately(db: Db, hub: EventHub, runId: string, author: { id
   const to = new Set<string>();
   for (const raw of Array.isArray(input.to) ? input.to : []) {
     const wanted = String(raw).trim().replace(/^@/, '').toLowerCase();
-    const name = names.find((candidate) => candidate.toLowerCase() === wanted);
-    if (!name && wanted === 'jeffrey') throw new BoardError('Private messages go to teammates. Jeffrey can read them, but to ask Jeffrey something, mention Jeffrey on the board.');
+    const name = findName(names, raw);
+    if (wanted === 'jeffrey' && name?.toLowerCase() !== wanted) throw new BoardError('Private messages go to teammates. Jeffrey can read them, but to ask Jeffrey something, mention Jeffrey on the board.');
     if (!name) throw new BoardError(`Nobody on this run is called "${String(raw)}". Teammates: ${names.filter((candidate) => candidate !== author.name).join(', ')}.`);
     if (name !== author.name) to.add(name);
   }

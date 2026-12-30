@@ -72,7 +72,7 @@ export function systemPrompt(agent: PromptAgent, run: PromptRun): string {
     ...(run.outside?.length ? [`- Jeffrey has also given you ${run.outside.map((kit) => `${kit.name} (${kit.schemas.map((tool) => tool.name).join(', ')})`).join(' and ')}. ${run.outside.length > 1 ? 'Each works' : 'It works'} offline, on a copy of the working folder that is brought up to date before each call. Use paths relative to the folder. What it makes or changes is then saved in the working folder as your change, and the result says which files were.`] : []),
     '- A post wakes the agents it mentions. A reply that mentions no teammate wakes the authors of the post it answers and of the thread. Teammates see other posts later. File changes wake nobody; you are told what teammates changed when you next act.',
     ...(has('read_board') ? ["- The board so far is in your first briefing. After that you get alerts: who posted, where and whether it concerns you, without the text. read_board opens posts, several at once, and next_time in it sets which ones you are given in full from then on; to begin with that is what is addressed to you. Posts from Jeffrey and from the runner always arrive in full."] : []),
-    '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file changes during the review, agents who had already approved are asked again. State only what is true of the files as they are now.',
+    '- When the directive is met, any agent can propose a handoff to Jeffrey. Every other agent reviews it. If nobody objects, the run ends with it; an objection sends the team back to work. If a file that belongs to it changes during the review, agents who had already approved are asked about the change. State only what is true of the files as they are now.',
     '- If every agent is waiting and nothing is pending, the run ends. If a post that asks Jeffrey something (Jeffrey in mentions, with ask) is still unanswered then, the run pauses for the answer instead.',
   ];
   for (const kit of run.outside ?? []) if (kit.instructions) lines.push('', `## What ${kit.name} says about itself`, kit.instructions);
@@ -214,8 +214,8 @@ function reviewSection(review: ReviewRequest): string[] {
   const lines = [
     '',
     `HANDOFF REVIEW: ${review.again
-      ? `a file changed after you approved handoff #${review.id} by ${review.proposer}, so your approval no longer counts. Review it again`
-      : `${review.proposer} proposed handoff #${review.id}. Review it`} against the directive and the files, then end this turn with finish_turn using "approve_handoff", or "object_to_handoff" with one concrete issue.`,
+      ? `after you approved handoff #${review.id} by ${review.proposer}, the files listed below changed, so your approval waits for a word on them. Everything else is as it was when you approved it: only the change is left to look at. Then`
+      : `${review.proposer} proposed handoff #${review.id}. Review it against the directive and the files, then`} end this turn with finish_turn using "approve_handoff", or "object_to_handoff" with one concrete issue.`,
     '',
     indent(review.body),
   ];
@@ -223,7 +223,7 @@ function reviewSection(review: ReviewRequest): string[] {
   if (review.blocked) lines.splice(2, 0, `You lead the team, so you see it first, because files are blocked: ${review.blocked.join('; ')}. ${review.alsoDeciding.length ? `So does ${review.alsoDeciding.join(', ')}, and nobody may object for it to go on. ` : ''}"approve_handoff" unblocks them, counts as your approval and sends the handoff to everyone else for review. "object_to_handoff" sends it back to work and keeps them blocked.`);
   if (review.outstanding.length) lines.push('', '    Outstanding work listed by the proposer:', ...review.outstanding.map((item) => `    - ${item}`));
   if (review.opinion?.length) lines.push('', 'A decision model rated how well the handoff meets each part of the directive. It read the handoff and the files, gives no reasons and can be wrong:', ...review.opinion);
-  if (review.files.length) lines.push('', 'Files changed in this run:', ...fileLines(review.files));
+  if (review.files.length) lines.push('', review.again ? 'Changed since you approved it:' : 'Files changed in this run:', ...fileLines(review.files));
   return lines;
 }
 

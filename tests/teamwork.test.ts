@@ -297,11 +297,11 @@ describe('file changes by teammates', () => {
     expect(ended.run.outcome).toBe('handoff');
     expect(ended.handoffs).toHaveLength(1);
     expect(ended.handoffs[0].reviews.map((review: any) => [review.name, review.verdict])).toEqual([['Cy', 'approve'], ['Bo', 'approve']]);
-    expect(again).toContain('a file changed after you approved handoff #1 by Ada, so your approval no longer counts');
+    expect(again).toContain('after you approved handoff #1 by Ada, the files listed below changed, so your approval waits for a word on them. Everything else is as it was when you approved it: only the change is left to look at.');
     expect(again).toMatch(/app\.js: created by Ada, edited by Cy; changed since you last saw it:/);
     expect(again).toContain('-two');
     expect(again).toContain('+three');
-    expect(ended.posts.filter((post: any) => post.kind === 'system' && /Cy changed app\.js while handoff #1 was under review\. Asked to review it again: Bo\./.test(post.body))).toHaveLength(1);
+    expect(ended.posts.filter((post: any) => post.kind === 'system' && /Cy changed app\.js while handoff #1 was under review\. Asked about the change: Bo\./.test(post.body))).toHaveLength(1);
   });
 
   it('are not reopened by a write that changes nothing', async () => {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { harness, runEnded, type Harness } from './helpers.js';
-import { call, does, everythingSent, finish, resultsOf, script, sentTo } from './script.js';
+import { busy, call, does, everythingSent, finish, resultsOf, script, sentTo } from './script.js';
 
 let h: Harness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
@@ -60,7 +60,7 @@ describe('a locked agent', () => {
 
   it('marks a run in which it went on with another model, also after the team was brought back', async () => {
     let n = 0;
-    h = await harness({ brain: () => { n += 1; return does(finish(n < 4 ? 'continue' : 'wait')); } });
+    h = await harness({ brain: () => { n += 1; return does(busy, finish(n < 4 ? 'continue' : 'wait')); } });
     const conn = await h.addConnection('Cloud');
     const local = await h.addConnection('Mine', { kind: 'local' });
     await h.api('POST', `/connections/${conn}/allowances`, { name: 'Free', models: ['fake-team'], period: 'day', requests: 2 });
