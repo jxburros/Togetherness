@@ -39,6 +39,8 @@ export interface LeadershipView {
   /** Activated agents that review handoffs like the team. */
   approvers: string[];
   vote: { about: 'lead' | 'remove' | 'rule' | 'lift' | 'approval'; agents: string[]; yes: string[]; no: string[] } | null;
+  /** The latest vote that was decided, with those who voted after that. */
+  decided: { question: string; outcome: 'passed' | 'failed'; yes: string[]; no: string[]; after: string[] } | null;
   /** Model calls that went to votes, rules and powers. */
   calls: number;
 }
@@ -51,8 +53,8 @@ const VOTE_WORDS: Record<string, (agents: string[]) => string> = {
 /** Who holds which power, where it comes from and what rules there are, once there is any of it. */
 export function LeaderPanel({ runId, leadership, live, callsUsed }: { runId: string; leadership: LeadershipView; live: boolean; callsUsed: number }) {
   const action = useAction();
-  const { leaders, rules, exceptions, approvers, vote, calls } = leadership;
-  if (!leaders.length && !vote && !rules.length && !exceptions.length && !approvers.length) return null;
+  const { leaders, rules, exceptions, approvers, vote, decided, calls } = leadership;
+  if (!leaders.length && !vote && !decided && !rules.length && !exceptions.length && !approvers.length) return null;
   const several = leaders.length > 1;
   const remove = (name: string) => {
     if (window.confirm(`Take ${name}'s powers away? What ${name} passed on and the restrictions made with it end too, and the team is told that you decided it.`)) void action.run(() => api('POST', `/runs/${runId}/leader/remove`, { agent: name }));
@@ -60,7 +62,7 @@ export function LeaderPanel({ runId, leadership, live, callsUsed }: { runId: str
   const byTeam = rules.filter((rule) => rule.team);
   return (
     <div>
-      <h2>{leaders.length ? (several ? 'Leaders' : 'Leader') : 'Rules'}</h2>
+      <h2>{leaders.length ? (several ? 'Leaders' : 'Leader') : rules.length ? 'Rules' : 'Votes'}</h2>
       {leaders.map(({ name, title, grants }) => {
         const own = rules.filter((rule) => rule.by === name && !rule.team);
         return (
@@ -76,6 +78,7 @@ export function LeaderPanel({ runId, leadership, live, callsUsed }: { runId: str
       {exceptions.length ? <div className="leader"><p className="small"><strong>Exceptions made in advance</strong></p><ul className="small">{exceptions.map((one) => <li key={one.id}>{one.text} <span className="muted">({one.by})</span></li>)}</ul></div> : null}
       {approvers.length ? <p className="small">{approvers.join(', ')} {approvers.length === 1 ? 'was' : 'were'} activated and {approvers.length === 1 ? 'reviews' : 'review'} handoffs like the team.</p> : null}
       {vote ? <p className="small">{live ? 'Voting' : 'The vote was still open'} on {(VOTE_WORDS[vote.about] ?? (() => 'a proposal'))(vote.agents)}. For: {vote.yes.join(', ') || 'nobody'}. Against: {vote.no.join(', ') || 'nobody'}.</p> : null}
+      {decided ? <p className="small">The last vote {decided.outcome}: {decided.question} For: {decided.yes.join(', ') || 'nobody'}. Against: {decided.no.join(', ') || 'nobody'}.{decided.after.length ? ` Voted after it was decided: ${decided.after.join(', ')}.` : ''}</p> : null}
       {calls ? <p className="small muted">{count(calls, 'call')} went to votes, rules and powers{callsUsed ? `, of ${callsUsed} so far` : ''}.</p> : null}
       {action.error ? <p className="error">{action.error}</p> : null}
     </div>

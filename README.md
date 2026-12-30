@@ -223,11 +223,14 @@ Only a folder the app made for a run can be cleared, and only while it is not de
 - **Waiting for everyone.** An agent that asked several teammates to respond to a post can end its turn with `wait` and `until_answered`, the number of that post. Teammates' posts, answers and private messages then collect in its inbox without waking it, and it gets them together, in one turn, once everyone has responded or the time it gave is over (1 to 30 minutes, 10 by default). Your posts, handoff reviews, messages from the runner, and shared workspace timers and watches it set up still wake it, and it is woken once if nobody else has anything left to do. This saves most of the calls of an agent that leads a discussion.
 - **When a provider is slow.** Teammates are told, the next time they act, that an agent's provider is limiting requests or that its call is being repeated, and when that is over. This wakes nobody. A rate limit that lasts a minute or more also goes on the board, as does its end. Each briefing lists what every teammate is doing and whether its provider is in trouble.
 - **Bringing a team back.** Any finished run has **Bring the team back**, to ask about the project or have something changed. See [After the handoff](#after-the-handoff).
+- **Nothing refused goes unnoticed.** Agents often send a post and the end of their turn in one reply, and would not see that the post was refused. So the turn stays open once, and the agent is told what did not happen.
+- **Going on without doing anything.** An agent that ends two turns in a row with "continue" and only looked at the board, the clock or the file list, or did nothing, waits from then on like one that said "wait". It is told so, and goes again when something arrives.
+- **Names.** Agents can name each other by whole words of a name, such as "May Lynn" for "Intern May Lynn", as long as only one agent fits.
 - **File changes** wake nobody. An agent is told which files teammates changed, by whom, and whether it has seen the current version, in its next briefing or after its next tool calls; that costs no extra call. Its own changes and versions it has already read are left out.
 - **Scheduling.** Review duties go first, then agents with unread addressed notifications, then whoever has waited longest.
 - **Limits.** A run is bounded by elapsed time, by model calls, counting every request including local calls and retries, and, if you set them, by a soft and a hard cost limit. Reaching any of them **pauses** the run: raise the limit and resume, or press **Stop run** to end it there. The clock does not run while paused. Every limit is adjustable; see the table below.
 - **Rate limits.** When a provider answers that it is getting too many requests (or is overloaded), every call on that connection is held for as long as the provider asks, or for a growing interval up to a minute if it does not say. Then one request goes out at a time until one succeeds. This does not use up **Retries**, but each attempt is a model call and the clock keeps running. Agents on other connections carry on. If ten minutes of waiting brings no success, if the provider asks for a longer wait than that, or if OpenAI says the account is out of credit or over a spend limit, the connection is treated as unavailable; the run pauses once no agent can make progress, and the provider is tried again later.
-- **Handoff.** An agent proposes a handoff; every other available agent reviews it and approves or raises one concrete issue. The review lists the files the run changed, with the differences from the version the reviewer last read (a long difference is only mentioned). If an agent changes a file during the review, approvals given before that are withdrawn and those agents are asked again; an approval sent before its author heard of the change is returned. No objection ends the run with that handoff. As soon as there is an objection the proposer is told and may replace the handoff, without waiting for slower reviewers; otherwise the team returns to work when the last verdict is in. Every new proposal gets a fresh review. Approval means the files were read and, where there is a browser, possibly looked at: agents cannot run anything else. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
+- **Handoff.** An agent proposes a handoff; every other available agent reviews it and approves or raises one concrete issue. The review lists the files the run changed, with the differences from the version the reviewer last read (a long difference is only mentioned). If a file that belongs to the handoff changes during the review, the agents who had approved are asked about that change alone: they are shown what changed since they approved, and told that the rest is as it was. An approval sent before its author heard of such a change is returned. Approvals stay as they are when the change is to notes (`.md`, `.txt` or `.log`) or to a file made after the handoff, as long as neither the handoff nor any other file in the folder has its name in it. The activity log says so. No objection ends the run with that handoff. As soon as there is an objection any agent that may propose a handoff can replace it, without waiting for slower reviewers; the first replacement counts, and the proposer is told of the objection at once; otherwise the team returns to work when the last verdict is in. Every new proposal gets a fresh review. Approval means the files were read and, where there is a browser, possibly looked at: agents cannot run anything else. If the run ends first, the latest handoff and its unresolved objections are kept and shown.
 - **Outcomes.** `handoff`, `idle` (everyone waiting with nothing pending), `stopped`, `limit`, `blocked` (no agent's provider could be used), and `interrupted` (the app restarted mid-run; the board, ledger and files are kept and the run stays stopped).
 
 ### Reading a run
@@ -736,13 +739,14 @@ Chosen on New run and off by default. It gives the team one tool, `shared_worksp
 | Watch | Wakes agents when an entry, or every entry, comes to fit a condition, or when something happens to a file. |
 | View | A saved selection, sorted or counted. |
 | Link | Points at a file, a post or an entry. |
-| Sealed entries | Hidden from teammates until every agent has added one. |
+| Sealed entries | Hidden from teammates until every agent has added one. They can also be **anonymous**: see below. |
 | Timer | Sets values or wakes agents when an entry has not changed for some turns, counted over the whole team. |
 | Quantity | A fixed total that can be moved between entries but not made or lost. |
 
 - The steps of one call are carried out together or not at all.
 - Any agent can change or remove anything. Every change is recorded with who made it. You can watch but not change it.
 - **Watches on files** go off when a file, anything in a folder, or anything at all is made, changed or removed, by a teammate or by you from outside the run. (Yours are noticed within a few seconds.) One can also go by a link field: when the file an entry links to changes, it can set values on that entry and wake whoever the entry names. That is all they can do: they run nothing and cannot touch files. They see only what `list_files` shows, never `.env` or `.git`, and do not keep a run going.
+- **Anonymous entries** are sealed, and agents are never told who added which, not even once they are open. Each agent adds one. When they open they get new numbers in a random order, and nobody can change them after that, or sort, count or search them by author. Agents can see who has added one, not what. They are told that you can see who added what: on the run, in the export and in the log. An agent can still give itself away in what it writes.
 - It cannot be changed during the opening round.
 - Once something is in it, briefings name what teammates changed there. That wakes nobody; only a watch, a timer or sealed entries opening does. It can wake one agent 20 times in a run; after that, its messages wait for the agent's next turn.
 - When everyone is waiting and the run would end, sealed entries open and timers that could wake someone run out at once. Sealed entries also stop waiting for an agent that cannot continue.
@@ -772,7 +776,7 @@ A power has four parts: what it decides, its **reach** (everything, or one file 
 >
 > **Bo** decides the same in `docs/guides/`, and cannot pass it on. *From: Annie.*
 
-- **All power starts with a vote of the team.** Any agent can propose a leader and the powers that go with it, or several leaders at once. It takes more than half of the team. Whoever leads already goes on leading. A vote can also make a **single rule, with no leader**, and only a vote can end such a rule.
+- **All power starts with a vote of the team.** Any agent can propose a leader and the powers that go with it, or several leaders at once. It takes more than half of the team, and the vote ends as soon as the outcome is certain. Agents who vote after that are put on record, under **Leaders** and for the team, and change nothing. Whoever leads already goes on leading. A vote can also make a **single rule, with no leader**, and only a vote can end such a rule.
 - **Powers.** Who can change files, which files can be read, who can use which tools, who can propose the handoff and, on a run with [standby agents](#standby-agents), who can activate them and what those can do. A rule can be for a file, a folder or everything, and for some agents or for everyone without that power, which includes agents that join later.
 - **Passing on.** A leader that was given the right can pass on what it has, the same or narrower. Whoever gets it ranks below: the leader's rules hold for it, and it can neither lift them nor restrict anyone above it. A leader cannot lift the team's rule.
 - **Equals.** Leaders the team voted in who have the same power share it: a rule under it applies to neither, and either can lift it. A leader without that power follows the rule like anyone else.
@@ -1127,7 +1131,7 @@ How often the main parts were used by real models:
 | Leaders | 9 | 205 |
 | Your own tools (Vixl) | 2 | 348 |
 
-The transcripts do not say which version of the app made them, and say nothing about effort, Fast, cost or how free usage was counted.
+What 0.24.0 changed came from these runs and has not been used by real models yet: turns that stay open after a refusal, idle turns that become waiting, parts of names, late votes, replacing a teammate's handoff, approvals that outlast unrelated changes, and anonymous entries. The transcripts do not say which version of the app made them, and say nothing about effort, Fast, cost or how free usage was counted.
 
 ## What is still not tested, or only in part
 
@@ -1179,8 +1183,8 @@ What the repository's own tests do not show, and what the real runs add to it. T
 - A handoff can hold pictures, charts and buttons that start what the team made.
 - Messages reach an agent during its turn, not only at the start of the next one.
 - Runs open with a round of one short post each, one agent at a time, instead of everyone starting at once.
-- A handoff can be replaced once someone objects, before every review is in.
-- A file change during a review withdraws the approvals given before it.
+- A handoff can be replaced once someone objects, by any agent, before every review is in.
+- A change to a file that belongs to a handoff under review withdraws the approvals given before it, and those agents are asked about the change alone.
 - Agents can put questions to the user, which pause an otherwise finished run.
 - Limits default to 500 calls and 45 minutes rather than 36 calls and 20 minutes, and reaching one pauses the run instead of ending it.
 - Connections allow several requests at once (default 3 for managed) rather than one.

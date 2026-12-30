@@ -8,7 +8,7 @@ type Value = string | number | boolean;
 interface Field { name: string; type: string; choices?: string[]; total?: number }
 interface Entry { id: number; by: string; at: number; changedBy: string; changedAt: number; rev: number; values: Record<string, Value> }
 interface SpaceObject {
-  name: string; about: string; by: string; at: number; seal: 'none' | 'sealed' | 'opened'; fields: Field[]; pool: Record<string, number>; entries: Entry[];
+  name: string; about: string; by: string; at: number; seal: 'none' | 'sealed' | 'opened'; anonymous: boolean; fields: Field[]; pool: Record<string, number>; entries: Entry[];
   rules: Array<{ block: Block; name: string; by: string; used: number; text: string }>;
 }
 
@@ -80,6 +80,7 @@ function ObjectView({ object, agents, since, onView }: { object: SpaceObject; ag
       <header>
         <h2>{object.name}</h2>
         {object.seal === 'sealed' ? <span className="chip idle">Sealed: teammates cannot read each other's entries yet</span> : object.seal === 'opened' ? <span className="chip">Was sealed, now open</span> : null}
+        {object.anonymous ? <span className="chip" title="Only you see who added which entry">Anonymous to agents</span> : null}
         <span className="small muted">made by <Face name={object.by} agents={agents} /> at {timeOfDay(object.at)}</span>
       </header>
       {object.about ? <p>{object.about}</p> : null}

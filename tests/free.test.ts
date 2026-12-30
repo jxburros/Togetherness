@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { stretch } from '../server/free.js';
 import { type Brain } from '../server/fake-provider.js';
 import { harness, runEnded, type Harness } from './helpers.js';
+import { busy } from './script.js';
 
 let h: Harness | undefined;
 afterEach(async () => {
@@ -10,7 +11,7 @@ afterEach(async () => {
 });
 const wait = { name: 'finish_turn', arguments: { action: 'wait' } };
 const on = { name: 'finish_turn', arguments: { action: 'continue' } };
-const brain = (turns: number): Brain => { let n = 0; return () => { n += 1; return { toolCalls: [n < turns ? on : wait] }; }; };
+const brain = (turns: number): Brain => { let n = 0; return () => { n += 1; return { toolCalls: n < turns ? [busy, on] : [wait] }; }; };
 const free = { name: 'Free', models: ['fake-team'], period: 'day' };
 
 async function start(turns: number, allowance: Record<string, unknown> | null, run: Record<string, unknown> = {}) {
@@ -90,7 +91,7 @@ describe('free usage', () => {
 
   it('believes the provider when it says that it is used up sooner', async () => {
     let n = 0;
-    h = await harness({ brain: () => { n += 1; return n === 2 ? { status: 429, headers: { 'retry-after': '7200' } } as any : { toolCalls: [n < 4 ? on : wait] }; } });
+    h = await harness({ brain: () => { n += 1; return n === 2 ? { status: 429, headers: { 'retry-after': '7200' } } as any : { toolCalls: n < 4 ? [busy, on] : [wait] }; } });
     const conn = await h.addConnection('Cloud');
     await h.api('POST', `/connections/${conn}/allowances`, { ...free, overflow: 'pay' });
     const { id } = await h.api('POST', '/runs', { directive: 'x', agentIds: [await h.addAgent('Ada', conn)], folder: h.folder });
