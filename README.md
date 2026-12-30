@@ -4,7 +4,7 @@ A local workspace where a small team of AI agents gets one directive and one wor
 
 This is the prototype described in [Agent-Workspace-Prototype-Spec.md](Agent-Workspace-Prototype-Spec.md), with the changes listed under [Differences from the spec](#differences-from-the-spec): a browser UI served by a TypeScript/Node.js server on your own machine, SQLite for app state, and [AI Nugget](https://github.com/jxburros/AI-Nugget) for model connections.
 
-Ideas for later versions are in [FUTURE-IDEAS.md](FUTURE-IDEAS.md). Everything agents are told and given, with its exact text, is in [STEERING.md](STEERING.md).
+It has been used in 78 real runs with models from many providers: see [what they showed](RUN-FINDINGS.md) and [Tested in real use](#tested-in-real-use). Ideas for later versions are in [FUTURE-IDEAS.md](FUTURE-IDEAS.md). Everything agents are told and given, with its exact text, is in [STEERING.md](STEERING.md).
 
 ## Install it
 
@@ -1106,43 +1106,64 @@ npm run smoke
 
 ## Tested in real use
 
-As of December 2026, the maintainer has run many tests of the app up to version 0.22.0 with real accounts at many providers, and has met no errors or mishaps. Those runs are not kept in this repository, and which features each one used is not recorded here. So the list below is narrower than it sounds: it says what the repository's own tests do not show, and some of it has worked in practice.
+The app has been used a lot with real models. Between 22 and 26 December 2026 the maintainer made 78 runs whose transcripts were kept: 46 agents on 25 models from OpenAI, Google, Anthropic, Moonshot, Meta and others, about 20 hours of agents at work, 34,567 model replies and 51,578 tool calls. Up to three teams ran at once, with up to 19 agents in one. The maintainer met no errors or mishaps; the transcripts do show smaller faults and friction that agents ran into.
 
-What 0.23.0 added came after those tests: effort, Fast and other options, agents that do one thing, machines, and searching by meaning.
+[What 78 real runs showed](RUN-FINDINGS.md) lists every run, what agents did in them, and what the app got in the way of. The transcripts themselves are not in this repository, because they hold private directives and files.
 
-## What the repository's tests do not show
+How often the main parts were used by real models:
+
+| Part | Runs | Calls |
+|---|---|---|
+| Board: posts and quick responses | 78 | 7,730 |
+| Files: reading, writing and editing | 75 | 12,505 |
+| Handoffs: proposed, approved, objected to | 75 | 1,428 |
+| Looking at pages, and into them | 61 | 5,306 |
+| Running code | 36 | 2,221 |
+| Shared workspace | 32 | 1,591 |
+| Diary | 28 | 506 |
+| Private messages | 22 | 1,603 |
+| Alerts, opened with `read_board` | 20 | 2,576 |
+| Watching and listening to pages | 13 | 129 |
+| Leaders | 9 | 205 |
+| Your own tools (Vixl) | 2 | 348 |
+
+The transcripts do not say which version of the app made them, and say nothing about effort, Fast, cost or how free usage was counted.
+
+## What is still not tested, or only in part
+
+What the repository's own tests do not show, and what the real runs add to it. The automated tests use scripted agents and stand-ins for the providers.
 
 - An early real run, with agents on OpenAI, Google, Anthropic, Moonshot and Meta, led to append-only conversations, messages during a turn, replacing a handoff under review, quick responses, file-change news and reopened approvals. The automated tests exercise these with scripted stand-ins only. The Anthropic stand-in checks reasoning signatures the way Anthropic documents them.
-- **Alerts with real models.** Whether models open what they should, and use `read_board`, `mark_post` and replies to several posts well, has only been tried with scripted agents.
+- **Alerts** were used by real models in 20 runs. They opened posts readily, but changed what they are given in full in only 10 of 2,576 calls and used `mark_post` 9 times. Whether they opened everything they should has not been checked.
 - OpenAI connections (`api.openai.com`) use the Responses API, because Chat Completions does not support tool calls together with reasoning on current models. The live estimate described under [Usage, rates and caps](#usage-rates-and-caps) ran about three and a half times too high in the real run; it now allows for cached input, which has not been compared with real usage yet.
 - Live counting of tool-call arguments was tested end to end against the OpenAI-compatible stream format. The Anthropic and OpenAI Responses formats are covered by parser tests only.
 - Rates that are tiered by prompt size are stored at the lower tier. Rates that depend on the time of day, such as DeepSeek's, are stored at the highest, so the app can count more than you are billed.
 - OpenRouter's rates are its headline prices. The host it sends a request to may charge more or less.
-- Running several teams, recovering from outages and bringing a team back have only been tested with scripted agents.
-- What providers report about their models is read the way they document it, but has only been tested with made-up lists. No real model has been told its capabilities yet.
+- Several teams at once, and providers that turn requests away and come back, were met in real runs (outages in runs 13, 27, 54 and 77 to 79). Bringing a team back has only been tested with scripted agents; the transcripts do not show it.
+- What providers report about their models is read the way they document it, but has only been tested with made-up lists. Agents were told their capabilities in 38 real runs; whether each was right has not been checked.
 - Running as a server has been tested on Linux in Chromium, with a stand-in for the HTTPS proxy. It has not been tried with a real Tailscale network, on a real phone, or with the Windows script.
 - The Windows folder window is prepared but never shown in the automated tests.
 - Updating has only been tested automatically against a stand-in for GitHub.
-- Running code has been tested with Chromium on Linux and scripted agents, and every library on the starting list has been fetched and imported there once, though not used further. It has not been tried with real models, nor by hand with Edge on Windows. Importing several large Python libraries at once can take 20 seconds or more of a program's 60.
+- Running code was used by real models in 36 runs, in JavaScript and Python, at least once in Edge on Windows. Every library on the starting list has been fetched and imported once in Chromium on Linux, though not used further. Importing several large Python libraries at once can take 20 seconds or more of a program's 60.
 - Sending sound to OpenAI follows the format its own library describes, and has been checked only as far as what the app sends.
-- Watching and listening have been tested with Chromium on Linux and scripted agents, not with Edge on Windows or with a real model.
+- Watching pages was used by real models in 13 runs. How well a model hears or sees what it is given has not been checked.
 - Moving to another computer has been tested between two copies on Linux, one of them a packaged server, but not from Windows to Linux with real data.
 - Free usage has been tested with scripted agents and a stand-in for the providers, not with a real account of any of them. Connections to Cloudflare, Cohere and NVIDIA have not been tried.
-- Watches on files have been tested with scripted agents, not with real models.
-- Private messages, leaders and the new handoffs have been tested with scripted agents and Chromium on Linux, not with real models, with Edge on Windows or on a real phone.
-- PDFs, sound and video have been checked as far as what the app sends, against a stand-in, and not with a real model.
-- Your own tools have been tried with Vixl 0.36.0 and a stand-in on Linux, with scripted agents. They have not been tried by hand on Windows, or with real models.
-- Reading on the internet has been tested with scripted agents and stand-ins for the sites, including one over HTTPS on the same computer. It has not been tried on real sites or with real models. Behind a proxy that programs have to use, it will not work.
-- Looking at pages has been tested with Chromium on Linux and scripted agents, not yet with Edge on Windows outside automated tests, or with real models.
+- Real models set watches on objects in the shared workspace in 9 runs, but none on a file. Those have only been tested with scripted agents.
+- Private messages, votes for a leader, a leader blocking files from being read, and handoffs with a page and buttons to start it were used by real models. Whether the buttons were pressed is not in the transcripts, and none of it has been recorded on a real phone. Several leaders at once have only been tested with scripted agents.
+- Real models opened PDFs in runs 45 and 60, and two were given a sound file in run 76. Video has been checked only as far as what the app sends, against a stand-in.
+- Your own tools were used by real models with Vixl on Windows in runs 77 and 78. Both ended with an approved handoff, after trouble with paths, previews and simultaneous calls. No other tool has been tried.
+- Reading on the internet was tried once by a real model on a real site, in run 60, and a second site was refused when the maintainer said no. Otherwise it has been tested with scripted agents and stand-ins. Behind a proxy that programs have to use, it will not work.
+- Looking at pages was used by real models in 61 runs.
 - **Effort, Fast and other options** follow the documentation of OpenAI, Anthropic and Google as read in December 2026, and are tested as far as what the app sends. No real request has been made with them.
 - **Agents that do one thing** have been tested against stand-ins that answer the way the providers document it. No real picture, transcript, document or sound has been made. Google's documentation does not say what its picture models report about usage, so their cost may be off.
 - **Machines** have been tested on Linux only, with the runner on the same computer: real commands, Go programs with SQLite, Cobra and Zap, and Rust programs with 250 crates, all without a network. A real virtual machine, a second PC, and a machine with Windows or macOS have not been tried.
 - **Searching by meaning** has been tested with a stand-in for the embedding model.
 - **Decision models have never been asked for real.** The three forms of request were written from the services' own client libraries as published in December 2026 (`openai` 7.82.1, `@google/genai` 3.12.0 and `ollama` 0.6.4), and are tested against a stand-in that answers in those forms. TypeSafe's Jev follows its documentation as read in December 2026. Its two addresses were found to exist, by asking without a key. No question has been put to OpenAI, Google, TypeSafe or Ollama, so paths, field names, limits and prices are unconfirmed. Nothing is known here about Ollaya: choose the form by hand and expect to find out.
 - AI Nugget holds no adapters for decision models. The app has its own, and whether they should move there is undecided.
-- Standby agents, leadership with levels, takeovers, voting teammates, agents led by a decision model, profiles and locked agents have been tested with scripted agents and a stand-in provider, and their screens looked at in Chromium on Linux. None of it has been tried with real models, with Edge on Windows or on a phone.
+- Standby agents, leadership with levels, takeovers, voting teammates, agents led by a decision model, profiles and locked agents have been tested with scripted agents and a stand-in provider, and their screens looked at in Chromium on Linux. Agents had `activate` in runs 78 and 79 and never used it. The transcripts show none of the rest with real models.
 - Whether a decision model picks steps well for an agent, routes posts well or notices circles has not been tried at all: the stand-in answers whatever the test tells it to.
-- The comparison that [STEERING.md](STEERING.md) describes, the same team and directive with one text or tool changed at a time, has not been run. It needs real models.
+- The comparison that [STEERING.md](STEERING.md) describes, the same team and directive with one text or tool changed at a time, has not been run. The real runs repeat some directives, but change several things at once.
 - Moving everything has been tested between two copies on Linux with something in every table. Machines come along; their pairing codes only with the API keys. From Windows to Linux with real data it has still not been tried.
 
 ## Differences from the spec
