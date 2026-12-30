@@ -319,6 +319,7 @@ Read a text file from the working folder. Returns whole lines and the revision o
 ```
 
 - `path` (string, required): Path relative to the working folder, e.g. "src/app.js".
+- `again` (boolean): Return the text even when it is already in your conversation.
 - `from_line` (integer): First line to return, starting at 1.
 - `to_line` (integer): Last line to return, inclusive.
 
@@ -1299,7 +1300,7 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - {row.name} has no address to send requests to.
 - {row.name} answered {response.status}{said ? `: ${String(typeof said === 'string' ? said : JSON.stringify(said)).slice(0, 500)}` : ''}.
 
-### Other sentences in the same code (347)
+### Other sentences in the same code (348)
 
 Parts of briefings, updates, results and reviews, questions put to agents after a run, and some texts that only Jeffrey sees.
 
@@ -1350,6 +1351,7 @@ Parts of briefings, updates, results and reviews, questions put to agents after 
 - Connection {agent.connectionName} no longer exists.
 - {agent.name}'s context no longer fits {agent.model}.
 - The run's own times are shown once the opening round is over.
+- This text is already in your conversation, from turn {earlier.turn}. Pass again: true to get it once more.
 - There are more matches than are shown. Narrow the search.
 - Nothing was marked: responding goes with "posts".
 - {narrow.by} activated {narrow.by === agent.activatedBy ? 'you' : `the agent that activated you`} and narrowed what {narrow.by === agent.activatedBy ? 'you' : 'it'} can do, so you cannot {what === 'tool' ? `use ${target}` : `${what} ${target || 'the files'}`}. {narrowWords(narrow).join('; ')}.

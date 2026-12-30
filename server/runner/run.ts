@@ -211,6 +211,7 @@ interface AgentRt extends AgentSeed {
   /** The turn at which it was last checked for going in circles. */
   circlesAt: number;
   /** Shown to the agent, but not yet part of a message. */
+  texts: Array<{ path: string; revision: string; first: number; end: number; turn: number; message: ChatMessage }>;
   arriving: ContextItem[];
   context: HeldItem[];
   /** Rows of items that left the conversation since the last call. */
@@ -600,6 +601,7 @@ export class RunController {
         boardRoom: null,
         reader: new Reader(db, this.board, seed, this.names),
         call: null,
+        texts: [],
         arriving: [],
         context: [],
         gone: [],
@@ -1685,13 +1687,14 @@ export class RunController {
   /** Whatever was just shown to the agent is in this message. */
   private settleItems(agent: AgentRt, message: ChatMessage): void {
     for (const item of agent.arriving.splice(0)) {
-      const there = agent.context.some((held) => held.kind === item.kind && held.ref === item.ref && held.revision === item.revision && held.level === item.level && (item.level !== 'part' || item.how === held.how));
+      const there = agent.context.some((held) => (item.kind !== 'file' || held.message === message) && held.kind === item.kind && held.ref === item.ref && held.revision === item.revision && held.level === item.level && (item.level !== 'part' || item.how === held.how));
       if (!there) agent.context.push({ ...item, message, row: null });
     }
   }
 
   /** Messages were cut or emptied, and what they held is no longer in the conversation. */
   private forgetItems(agent: AgentRt, lost: (message: ChatMessage) => boolean): void {
+    agent.texts = agent.texts.filter(entry => !lost(entry.message));
     for (const item of agent.context) if (lost(item.message) && item.row !== null) agent.gone.push(item.row);
     agent.context = agent.context.filter((item) => !lost(item.message));
   }
@@ -1960,17 +1963,25 @@ export class RunController {
 
       const results: ChatMessage[] = [];
       const exhibits: Exhibit[] = [];
+      const assistant: ChatMessage = agent.toolMode === 'promptJson'
+        ? { role: 'assistant', content: reply.text }
+        : { role: 'assistant', content: reply.text, providerState: reply.providerState, toolCalls: reply.calls };
       for (const call of reply.calls) {
         const outcome = await this.executeCall(agent, turn, call, exhibits);
         if (this.stillRunning()) this.tellOfFiles(false);
         const result: ChatMessage = { role: 'tool', toolCallId: call.id, name: call.name, content: JSON.stringify(outcome) };
         results.push(result);
-        this.settleItems(agent, result);
+        const written = call.name === 'write_file';
+        const holder = written ? assistant : result;
+        if (outcome.ok && (written || (call.name === 'read_file' && typeof outcome.content === 'string'))) {
+          const range = String(outcome.lines ?? '').match(/^(\d+)-(\d+)/);
+          agent.texts.push({ path: String(outcome.path), revision: String(outcome.revision), turn: agent.turns, message: holder,
+            first: range ? Number(range[1]) : 1, end: range ? Number(range[2]) : Infinity });
+        }
+        this.settleItems(agent, holder);
       }
       // The assistant message and all of its results are added together so the transcript is never left half-answered.
-      agent.messages.push(agent.toolMode === 'promptJson'
-        ? { role: 'assistant', content: reply.text }
-        : { role: 'assistant', content: reply.text, providerState: reply.providerState, toolCalls: reply.calls });
+      agent.messages.push(assistant);
       agent.messages.push(...results);
       this.record(agent, 'results', results.map((result) => ({ id: result.toolCallId, name: result.name, result: result.content })));
       this.showMedia(agent, exhibits);
@@ -2310,6 +2321,10 @@ export class RunController {
           const { lines, content, note } = part;
           const version = { path: file.path, revision: file.revision };
           this.log(agent, 'tool', `${agent.name} read ${file.path}${lines ? ' (lines '+lines+')' : ''}.`, version);
+          if (!args.again && content.length > 4000) {
+            const earlier = agent.texts.find(t => t.path === file.path && t.revision === file.revision && t.first <= part.first && t.end >= part.end);
+            if (earlier) return { ok: true, ...version, lines, unchanged: true, note: `This text is already in your conversation, from turn ${earlier.turn}. Pass again: true to get it once more.` };
+          }
           if (lines) agent.arriving.push({ kind: 'file', ref: file.path, revision: file.revision, level: 'part', how: lines });
           else agent.files.saw(file.path);
           return { ok: true, ...version, lines, content, note };
@@ -2323,7 +2338,12 @@ export class RunController {
         case 'edit_file': {
           const result = this.workspace.edit(author, args.path, args.base_revision, args.edits);
           this.log(agent, 'file', result.unchanged ? `${agent.name} edited ${result.path} (no change).` : `${agent.name} edited ${result.path} (${result.bytes} bytes).`, { path: result.path, revision: result.revision });
-          agent.files.sawChangesFrom(result.path, String(args.base_revision).trim());
+          // An edit is understood only while its base text remains available.
+          const base = agent.context.find(item => item.kind === 'file' && item.ref === result.path && item.level === 'full' && item.revision === String(args.base_revision).trim());
+          if (base) {
+            agent.files.sawChangesFrom(result.path, String(args.base_revision).trim());
+            this.settleItems(agent, base.message);
+          }
           if (!result.unchanged) this.reopenApprovals(agent, result.path);
           return { ok: true, path: result.path, revision: result.revision, unchanged: result.unchanged };
         }
