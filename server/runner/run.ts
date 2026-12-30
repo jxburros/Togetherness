@@ -1646,7 +1646,7 @@ export class RunController {
   }
 
   /** What the agent was told, said and did, for the export. */
-  private record(agent: AgentRt, kind: 'system' | 'tools' | 'briefing' | 'update' | 'reply' | 'results' | 'notice', content: unknown): void {
+  private record(agent: AgentRt, kind: 'system' | 'tools' | 'briefing' | 'update' | 'reply' | 'results' | 'notice' | 'change' | 'call', content: unknown): void {
     this.db.run('INSERT INTO transcript (run_id, agent_id, turn, kind, content, ts) VALUES (?, ?, ?, ?, ?, ?)', this.id, agent.id, agent.turns, kind, JSON.stringify(content), Date.now());
   }
 
@@ -1706,6 +1706,7 @@ export class RunController {
         item.row ??= this.db.run('INSERT INTO context_items (run_id, agent_id, kind, ref, revision, level, how, from_call) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', this.id, agent.id, item.kind, item.ref, item.revision, item.level, item.how, id).lastInsertRowid;
       }
       agent.call = { id, lastPost };
+      this.record(agent, 'call', { id, model: agent.model, mode: agent.toolMode, length: agent.messages.length, signed: agent.messages.some(m => !!m.providerState) });
     });
   }
 
@@ -1878,6 +1879,7 @@ export class RunController {
     const before = this.recaps.get(agent);
     if (before) {
       this.recaps.delete(agent);
+      this.record(agent, 'change', { action: 'restart' });
       const { text, posts } = recap(this.db, this.id, agent.id, before, this.workspace, this.earlier!.handoffId, this.space?.objectNames(), {
         privately: privateMessagesOf(this.db, this.id).filter((message) => message.fromId === agent.id || message.to.includes(agent.name)).map((message) => formatPrivate(message, agent.name)),
         leading: this.leadership?.lines(),
@@ -1935,7 +1937,7 @@ export class RunController {
       if (agent.lead) await this.pickStep(agent, turn);
       const reply = await this.modelCall(agent, turn);
       turn.steps += 1;
-      this.record(agent, 'reply', { text: reply.text, reasoning: reply.reasoning || undefined, calls: reply.calls.map((call) => ({ name: call.name, arguments: call.arguments ?? call.raw })), truncated: reply.truncated || undefined });
+      this.record(agent, 'reply', { text: reply.text, reasoning: reply.reasoning || undefined, calls: reply.calls.map((call) => ({ id: call.id, name: call.name, arguments: call.arguments ?? call.raw, raw: call.raw })), truncated: reply.truncated || undefined });
       if (turn.fenced || this.status === 'ended') throw new Halt(this.status === 'ended' ? 'ended' : 'fenced');
 
       if (reply.truncated) {
@@ -1969,7 +1971,7 @@ export class RunController {
         ? { role: 'assistant', content: reply.text }
         : { role: 'assistant', content: reply.text, providerState: reply.providerState, toolCalls: reply.calls });
       agent.messages.push(...results);
-      this.record(agent, 'results', results.map((result) => ({ name: result.name, result: result.content })));
+      this.record(agent, 'results', results.map((result) => ({ id: result.toolCallId, name: result.name, result: result.content })));
       this.showMedia(agent, exhibits);
       if (turn.fenced) throw new Halt('fenced');
       // Nothing more to do until the round is over, and the next agent may need this connection.
@@ -2173,7 +2175,7 @@ export class RunController {
 
       // A reply that was cut off is never acted on, but what the agent had said and thought is kept.
       if (failure && (text || reasoning || calls.length)) {
-        this.record(agent, 'reply', { text, reasoning: reasoning || undefined, calls: calls.map((call) => ({ name: call.name, arguments: call.arguments ?? call.raw })), failed: failure.kind });
+        this.record(agent, 'reply', { text, reasoning: reasoning || undefined, calls: calls.map((call) => ({ id: call.id, name: call.name, arguments: call.arguments ?? call.raw, raw: call.raw })), failed: failure.kind });
       }
       agent.retrying = false;
       if (!failure) {
@@ -2978,7 +2980,10 @@ export class RunController {
   /** Replace pictures and files in the conversation with words. Returns true if there were any. */
   private dropMedia(agent: AgentRt, replacement: (entry: OpenMedia) => string, which: (entry: OpenMedia) => boolean): boolean {
     const dropped = agent.media.filter(which);
-    for (const entry of dropped) entry.message.content = `${entry.caption} ${replacement(entry)}`;
+    for (const entry of dropped) {
+      entry.message.content = `${entry.caption} ${replacement(entry)}`;
+      this.record(agent, 'change', { action: 'close media', index: agent.messages.indexOf(entry.message), content: entry.message.content });
+    }
     agent.media = agent.media.filter((entry) => !dropped.includes(entry));
     if (dropped.length) this.forgetSigned(agent);
     return dropped.length > 0;
@@ -4123,6 +4128,7 @@ export class RunController {
       const message = agent.messages[i]!;
       if (message.role === 'tool' && typeof message.content === 'string' && message.content.length > TRIM_OVER_CHARS) {
         message.content = JSON.stringify({ trimmed: true, note: 'This older tool result was removed to save context. Call the tool again if you need it.' });
+        this.record(agent, 'change', { action: 'trim', index: i, content: message.content });
         this.forgetItems(agent, (holder) => holder === message);
         trimmed = true;
       }
@@ -4160,6 +4166,7 @@ export class RunController {
       { role: 'user', content: 'Earlier turns were dropped because the conversation no longer fit the model. Reread files as needed before acting; the board follows as far as there is room.' },
       ...current,
     ];
+    this.record(agent, 'change', { action: 'drop turns', count: start, content: agent.messages[0]!.content });
     agent.turnStarts = [1];
     this.forgetSigned(agent);
     agent.files.forgetAll();

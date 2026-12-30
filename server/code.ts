@@ -97,7 +97,7 @@ export class CodeRunner {
   }
 }
 
-function work<T>(task: CodeTask, signal: AbortSignal): Promise<T> {
+export function work<T>(task: CodeTask, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) { reject(new FileError('The run was stopped.')); return; }
     const file = path.join(import.meta.dirname, `code-worker${path.extname(import.meta.filename)}`);

@@ -42,7 +42,10 @@ const MAX_TITLE_CHARS = 80;
 export { FACTORY_DEFAULTS };
 export type { RunDefaults };
 
+import { installedVersion } from '../updates.js';
+
 interface RunRow {
+  app_version: string | null;
   id: string;
   directive: string;
   folder: string;
@@ -380,6 +383,7 @@ export class RunManager {
         chosen(profiles, Object.values(profiles).some((group) => Object.values(group).some(Boolean))), chosen(reserved, reserved.activate || reserved.handoff || reserved.rules), chosen(takeover, takeover.mode !== 'wait' || Object.keys(takeover.agents).length > 0),
         chosen(decisions, JSON.stringify(decisions) !== JSON.stringify(NO_DECISIONS)),
       );
+      this.db.run('UPDATE runs SET app_version = ? WHERE id = ?', installedVersion(), id);
       if (machine) this.db.run('UPDATE runs SET machine = ? WHERE id = ?', JSON.stringify(machine), id);
       for (const seed of seeds) {
         this.db.run(
@@ -705,6 +709,7 @@ export class RunManager {
     return {
       run: {
         id: row.id,
+        appVersion: row.app_version,
         number: row.number,
         title: row.title,
         directive: row.directive,
