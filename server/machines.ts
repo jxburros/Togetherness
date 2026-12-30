@@ -25,7 +25,7 @@ import { resolveInside } from './workspace.js';
 
 interface Message { header: Record<string, any>; body: Buffer | null }
 export interface CatalogEntry {id:string; revision:number; name:string; kind:string; location:'Host'|'Workspace'; program:string; setup:string; platforms:string[]}
-export interface Selection {id:string; revision:number; file:string; timezone:string; action:string; input:Record<string,unknown>}
+export interface Selection {showSpace?:string; id:string; revision:number; file:string; timezone:string; action:string; input:Record<string,unknown>}
 interface RunnerModule {
   catalog: CatalogEntry[];
   DEFAULT_PORT: number; VERSION: string;

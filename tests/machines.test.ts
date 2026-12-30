@@ -35,6 +35,39 @@ async function machine() {
 const waits = { name: 'finish_turn', arguments: { action: 'wait' } };
 
 describe('a machine', () => {
+  it('serializes show writers, isolates other shows and releases cancelled or failed turns', async () => {
+    const runner = new Runner(tempDir('shows'));
+    const show = 'show-' + crypto.randomUUID();
+    const other = 'show-' + crypto.randomUUID();
+    const signal = new AbortController().signal;
+    const cancel = new AbortController();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const events: string[] = [];
+    const first = runner.withShow(show, signal, async (db: string) => {
+      events.push('first');
+      fs.writeFileSync(db, 'scene one');
+      await gate;
+      events.push('exit');
+    });
+    const skipped = runner.withShow(show, cancel.signal, () => events.push('cancelled'));
+    cancel.abort();
+    const broken = runner.withShow(show, signal, () => { throw Error('bad operation'); });
+    const last = runner.withShow(show, signal, (db: string) => {
+      events.push('last');
+      return fs.readFileSync(db, 'utf8');
+    });
+    await runner.withShow(other, signal, (db: string) => expect(fs.existsSync(db)).toBe(false));
+    expect(events).toEqual(['first']);
+    release();
+    await Promise.all([first, expect(skipped).rejects.toThrow(), expect(broken).rejects.toThrow('bad operation'), expect(last).resolves.toBe('scene one')]);
+    expect(events).toEqual(['first', 'exit', 'last']);
+    expect(runner.writers.size).toBe(0);
+    runner.wipe(show);
+    expect(fs.existsSync(runner.space(show))).toBe(false);
+    await expect(runner.withShow('../escape', signal, () => {})).rejects.toThrow();
+  });
+
   it('checks the catalog on its assigned runner and imports only requested output',async()=>{
     let step=0;
     h=await harness({brain:()=>({toolCalls:[step++ ? waits : {name:'node_js',arguments:{args:['-e',"const fs=require('fs'); fs.writeFileSync('kept.txt','workspace');fs.writeFileSync('hidden.txt','no')"],keep:['kept.txt']}}]})});

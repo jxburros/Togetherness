@@ -118,9 +118,15 @@ function measure(stats: any, call: any) {
 }
 
 function stream(name: string) {
-  if (/^(post_message|respond_to_post|private_message|finish_turn|send_private|global_post)$/.test(name)) return 'public';
+  if (/^(post_message|respond_to_post|private_message|finish_turn|send_private|global_post|send_private_message|post_to_global_board|pass_work|ask_decision)$/.test(name)) return 'public';
   if (/diary/.test(name)) return 'reflective';
-  return /^(write_file|edit_file|run_command|run_code)$/.test(name) ? 'code' : 'action';
+  return /^(write_file|edit_file|move_file|delete_file|run_command|run_code)$/.test(name) ? 'code' : 'action';
+}
+
+// Render agent output literally, even when it contains Markdown or an unfinished code block.
+function literal(text: string) {
+  const fence = '~'.repeat(Array.from(text.matchAll(/^ *~+/gm)).reduce((n, m) => Math.max(n, m[0].trim().length + 1), 3));
+  return fence+'\n'+text+'\n'+fence;
 }
 
 export async function study(data: any, out: string) {
@@ -160,16 +166,17 @@ export async function study(data: any, out: string) {
           const v=parse(t.result);
           return [v?.tool ?? t.name,v?.path,v?.revision,v?.lines,v?.ok===false?'refused':''].filter(Boolean).join(' ');
         }).join(', ') : r.kind;
-        const posts = (data.inPrompt ?? []).filter((p:any)=>p.agentId===agent.id && p.kind==='post' && p.fromCall===call.request).map((p:any)=>'#'+p.ref);
+        const posts = r !== call.added[0] ? [] : (data.inPrompt ?? []).filter((p:any)=>p.agentId===agent.id && p.kind==='post' && p.fromCall===call.request).map((p:any)=>'#'+p.ref);
         add('given'+r.id,r.id,'given',r.kind,{...ref,summary,posts});
         md.push('New · ['+summary+' #'+r.id+']('+ref.file+') · '+ref.chars+' characters '+posts.join(' '));
+        if (['briefing','notice','update'].includes(r.kind) && text.length <= 1200) md.push(literal(text));
       }
       if (!call.reply) { md.push('No reply recorded for request '+call.source); continue; }
       const {id,content:c}=call.reply;
       if (c.failed || c.truncated) md.push('Cut off · '+(c.failed || 'output limit'));
       for (const kind of ['reasoning','text']) if (c[kind]) {
         add(kind,id,'private',kind,{text:c[kind],failed:c.failed,truncated:c.truncated});
-        md.push('**'+kind+' #'+id+'**',c[kind]);
+        md.push('**'+kind+' #'+id+'**',literal(c[kind]));
       }
       for (const [i,t] of (c.calls ?? []).entries()) {
         const result = parse(call.results?.content[i]?.result);
@@ -183,7 +190,7 @@ export async function study(data: any, out: string) {
         const ref = keep(raw);
         const change = name==='write_file' && result?.ok && data.changes?.find((x:any)=>x.path===result.path && x.rev_after===result.revision && x.agent_name===agent.name);
         add('tool'+(i+1),id,stream(name),name,{...ref, text:raw.length<=2000 ? raw : undefined, called:t.name, refused:result?.ok===false, result:call.results?.id, executed:!!result });
-        md.push('**'+name+' #'+id+'**'+(result?.ok===false?' (refused)':'')+' [arguments, '+raw.length+' characters]('+ref.file+')',change ? patchOf(change) : raw);
+        md.push('**'+name+' #'+id+'**'+(result?.ok===false?' (refused)':'')+' [arguments, '+raw.length+' characters]('+ref.file+')',literal(change ? patchOf(change) : raw));
       }
       analysis.observe(call,agent);
     }
@@ -194,7 +201,12 @@ export async function study(data: any, out: string) {
       estimatedReadTokens:Math.ceil((stats.small+stats.medium+stats.large)/4),estimatedRepeatTokens:Math.ceil(stats.repeats/4),estimatedToolTokens:Math.ceil(stats.toolChars/4),
       providerInput:req.length?input:null,providerCached:req.length?cached:null,cachedShare:input?cached/input:null,inputPerReportedCall:req.length?input/req.length:null});
   }
-  for (const [i,card] of (data.cards??[]).entries()) records.push({id:'card'+(i+1),run:run.number,source:card.id??i,stream:'reflective',kind:'report card',card});
+  if (data.cards?.length) md.push('## Report cards');
+  for (const [i,card] of (data.cards??[]).entries()) {
+    const id='card'+(i+1);
+    records.push({id,run:run.number,source:card.id??i,stream:'reflective',kind:'report card',card});
+    md.push('### '+id+' '+(card.agentName ?? card.name ?? ''), literal(json(card.answers ?? card,null,2)));
+  }
   save('corpus.jsonl',records.map(r=>json(r)).join('\n')+'\n');
   const report = { measurements:measures, ...analysis.finish(), code:await checks(data) };
   save('analysis.json',json(report,null,2)+'\n');

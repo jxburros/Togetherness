@@ -260,8 +260,9 @@ function preset(entry, env, folder) {
     }
   }
   if (!file) throw Error('Install '+names.join(' or ')+' on this machine and check again.');
-  let prefix=prefixes[p]??[];
+  let prefix=[...(prefixes[p]??[])];
   let check=probes[p]??['--version'];
+  if(p==='sqlite3' || p==='duckdb') prefix=['.cache/catalog/work.db'];
   if (Object.hasOwn(samples,p)) {
     check=['-I','-c','import '+p+'; '+samples[p]+'; print(getattr('+p+',"__version__","available"))'];
     prefix=['-I'];
@@ -285,8 +286,13 @@ function preset(entry, env, folder) {
 
 // A new stdio session cannot retain access to a file hidden since the last call.
 async function mcp(runner, launch, cwd, env, request, signal) {
+  signal.throwIfAborted();
   const [program,args]=runner.shut([launch.file,...launch.prefix]);
   const child=spawn(program,args,{cwd,env,windowsHide:true,detached:!WINDOWS});
+  const exited = new Promise(resolve => {
+    child.once('exit', resolve);
+    child.once('error', resolve);
+  });
   const stop=()=>runner.kill(child);
   const timer=setTimeout(stop,60000);
   signal.addEventListener('abort',stop,{once:true});
@@ -317,7 +323,15 @@ async function mcp(runner, launch, cwd, env, request, signal) {
       });
       send(1,'initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'Togetherness',version:VERSION}});
     });
-  } finally { clearTimeout(timer); signal.removeEventListener('abort',stop); stop(); }
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort',stop);
+    // Let a stdio server finish flushing its database before handing the next writer the lock.
+    child.stdin.end();
+    const force = setTimeout(stop, 500);
+    await exited;
+    clearTimeout(force);
+  }
 }
 
 export class Runner {
@@ -333,6 +347,7 @@ export class Runner {
     this.walls = this.findWalls();
     /** Commands under way, by space: one at a time in each. */
     this.running = new Map();
+    this.writers = new Map();
     this.sent = new Map();
   }
 
@@ -541,6 +556,29 @@ export class Runner {
   }
 
 
+  // Agents keep independent working folders. Only the show database is shared for this run.
+  async withShow(id, signal, work) {
+    if (!/^show-[0-9a-f-]{36}$/.test(id)) throw Error('Missing run-local show identity.');
+    const previous = this.writers.get(id);
+    let release;
+    const turn = new Promise(resolve => { release = resolve; });
+    this.writers.set(id, turn);
+    try {
+      await previous;
+      signal.throwIfAborted();
+      const folder = this.space(id);
+      fs.mkdirSync(folder, {recursive:true});
+      if (!fs.lstatSync(folder).isDirectory()) throw Error('Invalid show folder.');
+      const db = path.join(folder, 'show.db');
+      const old = fs.lstatSync(db, {throwIfNoEntry:false});
+      if (old && (!old.isFile() || old.nlink !== 1)) throw Error('Invalid show database.');
+      return await work(db);
+    } finally {
+      release();
+      if (this.writers.get(id) === turn) this.writers.delete(id);
+    }
+  }
+
   catalogEnv(root, timezone) {
     const profile=path.join(root,'.cache','catalog');
     fs.mkdirSync(profile,{recursive:true});
@@ -634,7 +672,13 @@ export class Runner {
       if(entry.kind==='MCP server') {
         if (entry.program==='markitdown-mcp' && /https?:|ftp:|data:|file:|\\\\/i.test(JSON.stringify(selection.input))) throw Error('Only workspace paths can be converted.');
         const began=Date.now();
-        const reply=await mcp(this,choice,root,env,{name:selection.action,arguments:selection.input},stopped);
+        const invoke = () => mcp(this,choice,root,env,{name:selection.action,arguments:selection.input},stopped);
+        const reply = entry.program === 'puppet'
+          ? await this.withShow(selection.showSpace, stopped, db => {
+              choice.prefix[choice.prefix.length - 1] = db;
+              return invoke();
+            })
+          : await invoke();
         onOutput(Buffer.from(JSON.stringify(reply.result).slice(0,maxOutput)));
         return {code:reply.result?.isError?1:0,ms:Date.now()-began,...this.changes(space)};
       }
@@ -713,7 +757,12 @@ export class Runner {
             break;
           }
           case 'get': await send(socket, { ok: true }, this.get(header.space, header.path)); break;
-          case 'wipe': this.wipe(header.space ?? null); await send(socket, { ok: true }); break;
+          case 'wipe':
+            if (header.space == null) await Promise.all(this.writers.values());
+            else await this.writers.get(header.space);
+            this.wipe(header.space ?? null);
+            await send(socket, { ok: true });
+            break;
           case 'packs': await send(socket, { ok: true, missing: this.packsMissing(header.files) }); break;
           case 'pack': if(header.hash && hashOf(body ?? Buffer.alloc(0))!==header.hash) throw Error('Pack checksum mismatch.'); fs.writeFileSync(this.packFile(header.path), body ?? Buffer.alloc(0)); await send(socket, { ok: true }); break;
           default: await send(socket, { ok: false, error: `This runner does not know "${String(header.do).slice(0, 40)}". Use the one that came with your version of Togetherness.` });

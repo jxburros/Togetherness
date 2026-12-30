@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import type { AIError, ChatMessage, ContentPart, ToolCall, ToolSchema, Usage } from '@jxburros/ai-nugget';
 import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
 import { lockAgent, markMoved, LEVEL_WORDS, type ShownProfile } from '../agents.js';
@@ -463,6 +463,7 @@ export class RunController {
   private makers: Makers | null;
   /** The computer agents can run commands on. */
   private machine: MachineAccess | null;
+  private showSpace?: string;
   /** Fixed for the run: providers cache the tool list along with the conversation. */
   private tools: ToolSchema[];
   private waiters: Waiter[] = [];
@@ -949,6 +950,7 @@ export class RunController {
     }
     for (const id of [...this.agents.map((agent) => agent.id), USER_ID]) this.board.stopResponding(id);
     this.stopSignal.abort();
+    if (this.showSpace && this.machine) void this.machine.machines.clear(this.machine.id, this.showSpace);
     for (const entry of this.inflight.values()) entry.controller.abort();
     for (const waiter of this.waiters.splice(0)) waiter.reject(new Halt('ended'));
     for (const agent of this.agents) for (const id of [...agent.sessions.keys()]) this.endSession(agent, id);
@@ -2733,6 +2735,7 @@ export class RunController {
       const {workspace_outputs,...input}=args;
       if(entry.kind==='MCP server' && outsidePath(input,this.workspace.root)) return {ok:false,error:'Use paths inside the workspace.'};
       const selection:Selection={id:entry.id,revision:entry.revision,file:entry.file,action:kit.names.get(name)!,input,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+      if (entry.id === 'puppeteer') selection.showSpace = this.showSpace ??= 'show-' + randomUUID();
       return this.runCommand(agent,turn,{command:name,seconds:args.seconds,keep:entry.id==='writers_room' ? ['writers-room/journal',...(Array.isArray(workspace_outputs)?workspace_outputs:[])] : workspace_outputs??args.keep},{selection,kit});
     }
     if(!this.web) return {ok:false,error:'No web access for this run.'};
