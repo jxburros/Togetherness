@@ -116,6 +116,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       commands: !!machine && form.commands,
       privateMessages,
       leaders,
+      descriptions: form.descriptions,
       postsAs,
       web: { level: webLevel, sites: siteList(webSites) },
       tools: Object.fromEntries(given.map((entry) => [entry.tool.id, entry.who])),
@@ -148,6 +149,12 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       <Choice title="Check and run code" on={runCode} onToggle={(on) => changeForm({ runCode: on })} hint={meta.data?.browser === null
         ? `Only checking works here: running needs Edge or Chrome, and neither was found on ${host}.`
         : <>Programs run in a hidden browser on a copy of the folder, without internet. They cannot change your files. {libraries.data ? <>{libraries.data.python.have ? 'JavaScript and Python are ready' : 'JavaScript is ready; Python is not fetched yet'}, with {libraries.data.items.filter((item) => item.have).length} libraries to import. <a href="#/settings/libraries">Change that in Settings</a>.</> : null}</>} />
+      {given.length > 0 && <label>Descriptions of your tools
+        <select value={form.descriptions ?? 'auto'} onChange={e=>changeForm({descriptions:e.target.value as typeof form.descriptions})}>
+          <option value="auto">Automatic (on demand above about 3,000 tokens per agent)</option>
+          <option value="full">Always in full</option><option value="demand">On demand</option>
+        </select>
+      </label>}
       <ToolChoice state={outside.data} chosen={tools} team={team} onChange={(next) => changeForm({ tools: next })} />
       <div className="run-choice">
         <label>What agents may read on the internet

@@ -915,7 +915,7 @@ Notes, reminders and warnings that are put in front of one agent.
 - It never got a turn, so it has nothing to report on.
 - The app closed before the answer came.
 
-### Refusals (336)
+### Refusals (339)
 
 The answer to a tool call that was not carried out. Only the agent that made the call sees it.
 
@@ -930,6 +930,9 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - Canceled: the run or this provider was stopped, so this action was not carried out.
 - Ignored: finish_turn was already called in this response.
 - Not done. This step is {turn.step}.
+- Give a list of tool names.
+- Added tools are called through use_tool.
+- Give arguments as an object.
 - Nothing was changed. Files can be changed once the opening round is over; you will be told when it is. You can read files now.
 - Nothing was opened. Posts can be marked once the opening round is over; you can open them without responding.
 - Not marked. Posts can be marked once the opening round is over.
@@ -1717,6 +1720,7 @@ What a new run starts with when nothing is chosen. A choice that is off gives ag
 - `commands`: on
 - `privateMessages`: off
 - `leaders`: off
+- `descriptions`: auto
 - `postsAs`: alerts
 - `spending`: as_set
 - `webLevel`: off

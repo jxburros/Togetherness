@@ -21,6 +21,7 @@ export interface RunForm {
   commands: boolean;
   privateMessages: boolean;
   leaders: boolean;
+  descriptions: 'auto' | 'full' | 'demand';
   postsAs: 'alerts' | 'full';
   spending: Spending;
   /** The connection and model to go on with, as JSON, or '' for none. */
@@ -101,7 +102,7 @@ const sites = (): string => read(SITES_KEY) ?? STARTER_SITES.join('\n');
 function emptyForm(): RunForm {
   return {
     directive: '', agentIds: [], place: 'new', folder: '', ordering: 'random', capabilityView: 'hidden', reportCards: false, diary: false, sharedSpace: false, runCode: true, commands: true,
-    privateMessages: false, leaders: false, postsAs: 'alerts', spending: 'as_set', fallback: '', webLevel: 'off', webSites: sites(), tools: {}, board: '', limits: {},
+    privateMessages: false, leaders: false, descriptions: 'auto', postsAs: 'alerts', spending: 'as_set', fallback: '', webLevel: 'off', webSites: sites(), tools: {}, board: '', limits: {},
     standbyIds: [], profiles: NO_PROFILES, reserved: NOTHING_RESERVED, takeover: NO_TAKEOVER, decisions: NO_DECISIONS,
   };
 }

@@ -37,6 +37,7 @@ export interface RunForm {
   commands: boolean;
   privateMessages: boolean;
   leaders: boolean;
+  descriptions: 'auto' | 'full' | 'demand';
   postsAs: 'alerts' | 'full';
   webLevel: 'off' | 'ask' | 'sites';
   webSites: string;
@@ -97,6 +98,7 @@ export function cleanForm(input: unknown): RunForm {
     commands: from.commands !== false,
     privateMessages: from.privateMessages === true,
     leaders: from.leaders === true,
+    descriptions: from.descriptions === 'full' || from.descriptions === 'demand' ? from.descriptions : 'auto',
     postsAs: from.postsAs === 'full' ? 'full' : 'alerts',
     spending: SPENDINGS.find((one) => one === from.spending) ?? 'as_set',
     fallback: text('fallback', 1000),
@@ -233,7 +235,7 @@ export class Setups {
   ofRun(runId: string): { form: RunForm; notes: string[] } {
     const run = this.db.get<{
       directive: string; folder: string; max_calls: number; max_minutes: number; turn_steps: number; options: string | null; capability_view: string | null; report_cards: number; diary: number; shared_space: number;
-      run_code: number; private_messages: number; leaders: number; web: string | null; global_board_id: string | null; own_folder: number; cleared_at: number | null; posts_as: string | null; posting_order: string | null; outside: string | null; spending: string | null; fallback: string | null;
+      run_code: number; private_messages: number; leaders: number; web: string | null; global_board_id: string | null; own_folder: number; cleared_at: number | null; descriptions: 'auto' | 'full' | 'demand' | null; posts_as: string | null; posting_order: string | null; outside: string | null; spending: string | null; fallback: string | null;
       profiles: string | null; reserved: string | null; takeover: string | null; decisions: string | null; machine: string | null;
     }>('SELECT * FROM runs WHERE id = ? AND deleted_at IS NULL', runId);
     if (!run) throw new InputError('Unknown run.');
@@ -253,6 +255,7 @@ export class Setups {
       folder: named || run.own_folder === 1 ? '' : run.folder,
       ordering: Array.isArray(order) ? 'chosen' : 'random',
       capabilityView: run.capability_view, reportCards: run.report_cards === 1, diary: run.diary === 1, sharedSpace: run.shared_space === 1, runCode: run.run_code === 1, commands: run.machine !== null || !space?.machineId, privateMessages: run.private_messages === 1, leaders: run.leaders === 1,
+      descriptions: run.descriptions ?? 'full',
       postsAs: run.posts_as === 'alerts' ? 'alerts' : 'full',
       spending: run.spending ?? 'as_set', fallback: run.fallback ?? '',
       webLevel: web?.level ?? 'off', webSites: web?.sites.join('\n') ?? '',

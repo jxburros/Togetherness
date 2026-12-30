@@ -374,7 +374,9 @@ export class ReportCards {
         continue;
       }
       for (const { name, result } of parseJson<Array<{ name: string; result: string }>>(row.content, [])) {
-        if (parseJson<{ ok?: boolean }>(result, {}).ok === false) refused.set(name, (refused.get(name) ?? 0) + 1);
+        const entry = parseJson<{ ok?: boolean; tool?: string }>(result, {});
+        const actual = name === 'use_tool' && entry.tool ? entry.tool : name;
+        if (entry.ok === false) refused.set(actual, (refused.get(actual) ?? 0) + 1);
       }
     }
     const returned = this.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM handoffs WHERE run_id = ? AND proposer_id = ? AND status = 'objected'", runId, who.agentId)!.n;

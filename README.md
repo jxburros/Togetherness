@@ -559,6 +559,8 @@ The run's page keeps the recording, with sound, under **What agents saw and hear
 
 ### Your tools
 
+**Descriptions of your tools** on New run offers the full list or a short directory with `open_tools` and `use_tool`. Automatic uses the directory above about 3,000 tokens per agent. Agents led by a decision model always have the full list.
+
 You can give agents programs of your own, such as [Vixl](https://github.com/jxburros/Vixl), to do what they otherwise cannot. Agents get none unless you choose so for a run.
 
 1. **Add it** under **Your tools** in Settings. If Vixl is installed, **Add Vixl** fills in the form. For another program, give its path and arguments, one per line; `{folder}` stands for the folder it should work in. The app starts the program once, in an empty folder, to see what it offers.

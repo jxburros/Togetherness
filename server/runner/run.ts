@@ -22,6 +22,7 @@ import { BoundaryError, ConflictError, FileError, resolveInside, Workspace } fro
 import { changedLines, FileAwareness, type FileNews } from './awareness.js';
 import { RETRY_BASE_MS, type ProviderGate } from './gate.js';
 import type { Conversation } from './cards.js';
+import { onDemand, directory, unknownName, validateAdded } from './demand.js';
 import { readRange } from './read-range.js';
 import { recap } from './recap.js';
 import { mergeLimits, RULES, type Limits } from './limits.js';
@@ -226,6 +227,7 @@ interface AgentRt extends AgentSeed {
   idleWake: boolean;
   /** Its tools: the run's, and those of the user's programs it has been given. Fixed, like the run's. */
   tools: ToolSchema[];
+  demand: boolean;
   kits: Kit[];
   /** Those programs at work for this agent, by the kit's id. */
   sessions: Map<string, Session>;
@@ -518,7 +520,7 @@ export class RunController {
     /** Null when the run does not let agents run code. */
     private code: CodeRunner | null = null,
     options: {
-      privateMessages?: boolean; leaders?: boolean; alerts?: boolean; machine?: MachineAccess; makers?: Makers; web?: { access: WebAccess; reader: WebReader } | null; spending?: Spending; fallback?: Fallback | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> };
+      descriptions?: string; privateMessages?: boolean; leaders?: boolean; alerts?: boolean; machine?: MachineAccess; makers?: Makers; web?: { access: WebAccess; reader: WebReader } | null; spending?: Spending; fallback?: Fallback | null; outside?: { tools: OutsideTools; kits: Array<{ kit: Kit; agents: string[] | null }> };
       /** Which parts of profiles agents are shown. */
       profiles?: ProfileView;
       /** What only leadership can do. */
@@ -560,10 +562,11 @@ export class RunController {
     const make = (seed: AgentSeed): AgentRt => {
       const row = this.providers.row(seed.connectionId);
       const kits = (options.outside?.kits ?? []).filter(({ agents }) => agents === null || agents.includes(seed.id)).map(({ kit }) => kit);
+      const demand = onDemand(kits, options.descriptions, !!seed.lead);
       return {
         ...seed,
-        kits,
-        tools: [...this.tools, ...kits.flatMap((kit) => kit.schemas)],
+        kits, demand,
+        tools: [...this.tools, ...(demand ? directory(kits) : kits.flatMap((kit) => kit.schemas))],
         sessions: new Map(),
         // A team that is brought back waits for the message that says why.
         toolMode: row ? this.providers.toolModeOf(row) : 'native',
@@ -655,7 +658,7 @@ export class RunController {
     if (leaders) {
       const id = (name: string) => this.agents.find((agent) => agent.name === name)!.id;
       this.leadership = new Leadership(db, hub, this.id, this.names, {
-        tools: [...new Set([...this.agents, ...this.bench].flatMap((agent) => agent.tools.map((tool) => tool.name)))],
+        tools: [...new Set([...this.agents, ...this.bench].flatMap((agent) => [...agent.tools.map((tool) => tool.name), ...agent.kits.flatMap(k => [...k.names.keys()])]))],
         present: () => this.agents.filter((agent) => !agent.blocked && this.votes(agent)).map((agent) => agent.name),
         standby: () => this.bench.map((agent) => agent.name),
         activated: (name) => this.agents.some((agent) => agent.name === name && agent.standby),
@@ -1656,7 +1659,7 @@ export class RunController {
   /** The agent's standing instructions, built once: they must not vary between its requests. */
   private systemFor(agent: AgentRt): string {
     if (agent.system === null) {
-      const run = { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: agent.tools, outside: agent.kits, capabilityView: this.capabilityView, teammates: this.agents.filter((other) => other !== agent), ownProfile: this.profiles.own };
+      const run = { directive: this.directive, teamSize: this.agents.length, toolMode: agent.toolMode, tools: agent.tools, outside: agent.demand ? [] : agent.kits, capabilityView: this.capabilityView, teammates: this.agents.filter((other) => other !== agent), ownProfile: this.profiles.own };
       agent.system = systemPrompt(agent, run);
       this.record(agent, 'system', agent.system);
       // A tool that is there steers as well as a sentence does, so the record has them as they were given: names, descriptions and order.
@@ -2277,7 +2280,39 @@ export class RunController {
     }
     if (turn.finished) return { ok: false, error: 'Ignored: finish_turn was already called in this response.' };
     if (turn.step && call.name !== turn.step) return { ok: false, error: `Not done. This step is ${turn.step}.` };
+    if (agent.demand && (call.name === 'open_tools' || call.name === 'use_tool')) {
+      const wrapper = outsideArguments(call);
+      if (!wrapper.ok) return wrapper;
+      const blocked = this.restricted(agent, call.name, wrapper.args, turn);
+      if (blocked) return { ok: false, error: blocked };
+      const { names, name, arguments: input } = wrapper.args;
+      if (call.name === 'open_tools') {
+        if (!Array.isArray(names) || !names.length || names.some(n => typeof n !== 'string')) return { ok:false, error:'Give a list of tool names.' };
+        const tools = [];
+        for (const wanted of new Set(names)) {
+          const kit = agent.kits.find(k => k.names.has(wanted));
+          if (!kit) return unknownName(agent.kits,wanted);
+          tools.push({ ...kit.schemas.find(s => s.name === wanted), instructions:kit.instructions });
+        }
+        return { ok:true, tools };
+      }
+      if (typeof name !== 'string' || !agent.kits.some(k => k.names.has(name))) return unknownName(agent.kits, String(name));
+      const real = { ...call, name, arguments: input, raw: undefined };
+      return { ...await this.executeAdded(agent, turn, real, exhibits), tool: name };
+    }
+    if (agent.demand && agent.kits.some(k => k.names.has(call.name))) return {ok:false, error:'Added tools are called through use_tool.'};
+    return this.executeAdded(agent,turn,call,exhibits);
+  }
+
+  private async executeAdded(agent: AgentRt, turn: Turn, call: ToolCall, exhibits: Exhibit[]): Promise<Record<string, unknown>> {
     const kit = agent.kits.find((one) => one.names.has(call.name));
+    if (kit && agent.demand) {
+      const result = validateAdded(kit,call);
+      const spec = kit.schemas.find(s => s.name === call.name)!;
+      if (!call.arguments || typeof call.arguments !== 'object' || Array.isArray(call.arguments) || !result.ok) {
+        return { ok:false, error:result.ok ? 'Give arguments as an object.' : result.message, parameters:spec.parameters };
+      }
+    }
     const checked = kit ? outsideArguments(call) : checkArguments(call, agent.tools);
     if (!checked.ok) {
       this.log(agent, 'error', `${agent.name}: ${checked.error}`);
@@ -3129,7 +3164,7 @@ export class RunController {
     const posts = [...new Set((Array.isArray(args.posts) ? args.posts : []).map(Number))];
     const missing = posts.find((number) => !this.board.has(number));
     if (missing !== undefined) return { ok: false, error: `There is no post #${missing}.` };
-    const narrow = by ? readNarrow(args, helper.tools.map((tool) => tool.name)) : null;
+    const narrow = by ? readNarrow(args, [...helper.tools.map((tool) => tool.name), ...helper.kits.flatMap(k => [...k.names.keys()])]) : null;
     const block = this.blockFor(helper);
     if (block) return { ok: false, error: `${helper.name} cannot be activated now: ${block.detail}` };
     // An impossible task is refused before anything is spent.
