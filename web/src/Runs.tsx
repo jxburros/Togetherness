@@ -75,7 +75,10 @@ export function Runs({ runs: newest }: { runs: RunList | null }) {
     <section>
       <div className="row between wrap">
         <h1>{archived ? 'Archived runs' : 'Runs'}</h1>
-        {archived || newest?.archived ? <button className="btn" onClick={() => { setArchived(!archived); setLimit(PAGE); }}>{archived ? 'Back to runs' : `Archived runs (${newest!.archived})`}</button> : null}
+        <div className="row wrap">
+          <a className="btn" download href="/api/transcripts/export" title="Every run's transcripts in one zip, archived runs included: what each agent was told, said and did. They hold what the agents read, so look through them before you share them.">Export all transcripts</a>
+          {archived || newest?.archived ? <button className="btn" onClick={() => { setArchived(!archived); setLimit(PAGE); }}>{archived ? 'Back to runs' : `Archived runs (${newest!.archived})`}</button> : null}
+        </div>
       </div>
       <div className="row wrap list-tools">
         <input type="search" className="grow" aria-label="Find a run" placeholder="Find by title, number, directive, agent or folder" value={typed} onChange={(event) => setTyped(event.target.value)} />

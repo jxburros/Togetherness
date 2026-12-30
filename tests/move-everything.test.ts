@@ -51,7 +51,7 @@ const NOT_PAGES: Record<string, string> = {
   '/events': 'a stream', '/meta': 'about the app and the computer', '/updates': 'about the app', '/move': 'what would be moved from here', '/move/here': 'about this computer', '/move/file': 'the move itself',
   '/libraries': 'on the computer', '/machines': 'compared as a table', '/machine-packs': 'on the computer', '/search': 'worked out from the tables', '/search/state': 'worked out from the tables', '/machines/runner': 'a file of the app', '/tools': 'stay behind', '/connections/:id/available-models': 'asks the provider', '/connections/:id/price-updates': 'asks the catalog',
   '/fs': 'the disk of the computer', '/folders': 'checked by itself below', '/folders/leftovers': 'the disk of the computer', '/runs/:id/clear': 'the disk of the computer',
-  '/agents/:id/export': 'compared as an export', '/runs/:id/export': 'compared as an export',
+  '/agents/:id/export': 'compared as an export', '/runs/:id/export': 'compared as an export', '/transcripts/export': 'compared as an export',
   '/pictures/:id': 'compared below', '/runs/:id/changes/:change': 'compared below', '/runs/:id/file': 'compared below', '/runs/:id/code/:ran': 'compared below', '/runs/:id/tool-calls/:call': 'compared below',
   '/runs/:id/looks/:look': 'compared below', '/runs/:id/looks/:look/clip': 'compared below', '/runs/:id/handoffs/:handoff/file': 'compared below', '/runs/:id/made/:made': 'compared below', '/runs/:id/posts/:post/seen': 'compared below',
 };
@@ -286,7 +286,7 @@ async function pages(app: RunningApp, made: Made): Promise<Record<string, unknow
 async function exportsOf(app: RunningApp, made: Pick<Made, 'runs' | 'ids'>, more: string[] = []): Promise<Record<string, Map<string, string>>> {
   const found: Record<string, Map<string, string>> = {};
   const text = (name: string) => /\.(json|html|md|patch|txt)$/.test(name);
-  for (const route of [...made.runs.map((id) => `/runs/${id}/export`), ...Object.values(made.ids).map((id) => `/agents/${id}/export`), ...more]) {
+  for (const route of [...made.runs.map((id) => `/runs/${id}/export`), ...Object.values(made.ids).map((id) => `/agents/${id}/export`), ...(made.runs.length ? ['/transcripts/export'] : []), ...more]) {
     const response = await fetch(`${app.url}/api${route}`);
     expect(response.status, route).toBe(200);
     const data = Buffer.from(await response.arrayBuffer());
