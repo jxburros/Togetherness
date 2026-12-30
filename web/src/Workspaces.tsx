@@ -113,7 +113,7 @@ function MachineRow({ machine, onEdit }: { machine: MachineView; onEdit: () => v
   );
 }
 
-function MachineForm({ machine, onClose }: { machine: MachineView | null; onClose: () => void }) {
+export function MachineForm({ machine, onClose }: { machine: MachineView | null; onClose: () => void }) {
   const [name, setName] = useState(machine?.name ?? '');
   const [kind, setKind] = useState<MachineView['kind']>(machine?.kind ?? 'vm');
   const [address, setAddress] = useState(machine ? `${machine.address}:${machine.port}` : '');

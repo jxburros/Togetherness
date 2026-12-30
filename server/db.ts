@@ -888,7 +888,8 @@ export class Db {
     // How many pictures, minutes or pages a request was, and the price of one when it was sent.
     add('requests', [['units', 'REAL NOT NULL DEFAULT 0'], ['rate_unit', 'REAL NOT NULL DEFAULT 0']]);
     // The machine agents can run commands on, as { id, name }. Null for none.
-    add('runs', [['machine', 'TEXT']]);
+    add('outside_tools', [['catalog', 'TEXT']]);
+    add('runs', [['machine', 'TEXT'], ['app_version', 'TEXT'], ['descriptions', 'TEXT']]);
     if (!this.get("SELECT 1 FROM workspaces WHERE path IS NULL")) this.run("INSERT INTO workspaces (id, name, path, created_at) VALUES ('main', 'Main', NULL, 0)");
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {

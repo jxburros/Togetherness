@@ -46,7 +46,6 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const missingSites = STARTER_SITES.filter((site) => !siteList(webSites).includes(site));
   const libraries = useLive<LibrariesState>('/libraries', ['libraries']);
   const outside = useLive<ToolsState>('/tools', ['outside-tools']);
-  const given = toolsGiven(tools, outside.data?.tools ?? [], chosenIds(form.agentIds, agents.data ?? []));
   const openBoards = (boards.data ?? []).filter((candidate) => !candidate.archived);
   // A remembered board may have been archived since.
   const chosenBoard = board === 'new' || openBoards.some((candidate) => candidate.id === board) ? board : '';
@@ -88,6 +87,8 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     : place === 'other' ? [...spaces].filter((one) => one.path && (folder === one.path || folder.startsWith(`${one.path}/`) || folder.startsWith(`${one.path}\\`))).sort((a, b) => b.path!.length - a.path!.length)[0]
       : spaces.find((one) => one.id === folders.data?.folders.find((candidate) => candidate.id === place)?.workspaceId);
   const machine = machines.data?.find((one) => one.id === space?.machineId) ?? null;
+  const eligible = (outside.data?.tools ?? []).filter(t=>!t.catalog || (t.catalog.location==='Host' ? webLevel!=='off' : form.commands && t.catalog.machineId===machine?.id));
+  const given = toolsGiven(tools, eligible, chosenIds(form.agentIds, agents.data ?? []));
   const keepers = team.filter((agent) => secrets[agent.id]?.trim());
 
   const placeholders = defaults ? { ...defaults, maxCalls: defaultCalls, maxMinutes: defaults.minutes } : {};
@@ -116,6 +117,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       commands: !!machine && form.commands,
       privateMessages,
       leaders,
+      descriptions: form.descriptions,
       postsAs,
       web: { level: webLevel, sites: siteList(webSites) },
       tools: Object.fromEntries(given.map((entry) => [entry.tool.id, entry.who])),
@@ -148,7 +150,14 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
       <Choice title="Check and run code" on={runCode} onToggle={(on) => changeForm({ runCode: on })} hint={meta.data?.browser === null
         ? `Only checking works here: running needs Edge or Chrome, and neither was found on ${host}.`
         : <>Programs run in a hidden browser on a copy of the folder, without internet. They cannot change your files. {libraries.data ? <>{libraries.data.python.have ? 'JavaScript and Python are ready' : 'JavaScript is ready; Python is not fetched yet'}, with {libraries.data.items.filter((item) => item.have).length} libraries to import. <a href="#/settings/libraries">Change that in Settings</a>.</> : null}</>} />
-      <ToolChoice state={outside.data} chosen={tools} team={team} onChange={(next) => changeForm({ tools: next })} />
+      {given.length > 0 && <label>Descriptions of your tools
+        <select value={form.descriptions ?? 'auto'} onChange={e=>changeForm({descriptions:e.target.value as typeof form.descriptions})}>
+          <option value="auto">Automatic (on demand above about 3,000 tokens per agent)</option>
+          <option value="full">Always in full</option><option value="demand">On demand</option>
+        </select>
+      </label>}
+      {eligible.length !== (outside.data?.tools.length ?? 0) && <p className="small muted">Workspace tools need commands enabled on their paired machine. Research tools need internet access. Unavailable tools are left out.</p>}
+      <ToolChoice state={outside.data ? {...outside.data,tools:eligible} : null} chosen={tools} team={team} onChange={(next) => changeForm({ tools: next })} />
       <div className="run-choice">
         <label>What agents may read on the internet
           <select value={webLevel} onChange={(event) => changeForm({ webLevel: event.target.value as WebLevel })}>{WEB_LEVELS.map(([level, title]) => <option key={level} value={level}>{title}</option>)}</select>

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Installation } from './catalog.js';
 import type { ToolSchema } from '@jxburros/ai-nugget';
 import { newId, parseJson, type Db } from './db.js';
 import type { EventHub } from './events.js';
@@ -23,10 +24,11 @@ const MAX_INSTRUCTION_CHARS = 4000;
 /** Kinds of file that would run when somebody opens them. */
 const RUNS = /^\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msix|scr|pif|cpl|dll|sys|lnk|url|reg|hta|jar|sh|bash|command|app|desktop|so|dylib|appimage|deb|rpm)$/;
 
-interface OutsideRow { id: string; name: string; command: string; args: string; endings: string; off: string; served: string; checked_at: number; created_at: number }
+interface OutsideRow { catalog: string | null; id: string; name: string; command: string; args: string; endings: string; off: string; served: string; checked_at: number; created_at: number }
 
 /** One program as a run uses it. */
 export interface Kit {
+  catalog?: Installation;
   id: string;
   name: string;
   program: ToolProgram;
@@ -180,7 +182,8 @@ export class OutsideTools {
         const kit = this.kitOf(row);
         return {
           id: row.id, name: row.name, command: row.command, args: parseJson<string[]>(row.args, []), endings: parseJson<string[]>(row.endings, []), version: served.version, checkedAt: row.checked_at,
-          missing: !fs.existsSync(row.command),
+          catalog: kit.catalog,
+          missing: kit.catalog ? kit.catalog.status !== 'Ready' : !fs.existsSync(row.command),
           tools: served.tools.map((tool) => ({ name: tool.name, description: tool.description, on: !off.includes(tool.name) })),
           /** What its descriptions add to every call of an agent that has it, roughly. */
           tokens: Math.round((JSON.stringify(kit.schemas).length + kit.instructions.length) / 4),
@@ -195,14 +198,15 @@ export class OutsideTools {
   private kitOf(row: OutsideRow): Kit {
     const served = parseJson<Served>(row.served, { version: '', instructions: '', tools: [] });
     const off = parseJson<string[]>(row.off, []);
-    const taken = new Set(BUILT_IN_NAMES);
+    const catalog=parseJson<Installation | undefined>(row.catalog,undefined);
+    const taken = new Set([...BUILT_IN_NAMES,'open_tools','use_tool']);
     const names = new Map<string, string>();
     const schemas = served.tools.filter((tool) => !off.includes(tool.name)).map((tool): ToolSchema => {
-      const name = offered(row.name, tool.name, taken);
+      const name = catalog && catalog.kind !== 'MCP server' ? catalog.id : offered(catalog?.name ?? row.name, tool.name, taken);
       names.set(name, tool.name);
       return { name, description: tool.description.slice(0, MAX_DESCRIPTION_CHARS) || `${tool.name}, from ${row.name}.`, parameters: simpleSchema(tool.inputSchema) as ToolSchema['parameters'] };
     });
-    return { id: row.id, name: row.name, program: { name: row.name, command: row.command, args: parseJson<string[]>(row.args, []) }, endings: parseJson<string[]>(row.endings, []), instructions: served.instructions.trim().slice(0, MAX_INSTRUCTION_CHARS), schemas, names };
+    return { catalog, id: row.id, name: row.name, program: { name: row.name, command: row.command, args: parseJson<string[]>(row.args, []) }, endings: parseJson<string[]>(row.endings, []), instructions: served.instructions.trim().slice(0, MAX_INSTRUCTION_CHARS), schemas, names };
   }
 
   // ---- the list ----
@@ -218,7 +222,7 @@ export class OutsideTools {
   }
 
   async change(id: string, input: { name?: unknown; command?: unknown; args?: unknown; endings?: unknown; trusted?: unknown }): Promise<void> {
-    this.row(id);
+    if(this.row(id).catalog) throw new InputError('Catalog installations are managed in Add tools.');
     this.idle(id);
     const { program, endings } = this.read(input, id);
     const served = await this.ask(program);
@@ -232,6 +236,7 @@ export class OutsideTools {
   /** Ask the program again what it offers, for example after an update. */
   async check(id: string): Promise<void> {
     const row = this.row(id);
+    if(row.catalog) throw new InputError('Check catalog installations in Add tools.');
     const served = await this.ask({ name: row.name, command: row.command, args: parseJson<string[]>(row.args, []) });
     this.db.run('UPDATE outside_tools SET served = ?, checked_at = ? WHERE id = ?', JSON.stringify(served), Date.now(), id);
     this.hub.emit('outside-tools');
@@ -250,6 +255,7 @@ export class OutsideTools {
   remove(id: string): void {
     this.row(id);
     this.idle(id);
+    if(id.startsWith('catalog:')) this.db.run('DELETE FROM secrets WHERE connection_id = ?',id);
     this.db.run('DELETE FROM outside_tools WHERE id = ?', id);
     this.hub.emit('outside-tools');
   }
@@ -302,7 +308,7 @@ export class OutsideTools {
   // ---- for runs ----
 
   /** What New run sent: for each program `true` for everyone, or the ids of the agents that get it. */
-  grants(input: unknown, agentIds: string[]): Grant[] {
+  grants(input: unknown, agentIds: string[], machineId?:string|null, commands=false, web=false): Grant[] {
     if (input === undefined || input === null) return [];
     if (typeof input !== 'object' || Array.isArray(input)) throw new InputError('Choose who gets each tool.');
     return Object.entries(input as Record<string, unknown>).flatMap(([id, who]): Grant[] => {
@@ -311,7 +317,12 @@ export class OutsideTools {
       const agents = who === true ? null : [...new Set(who.map(String))];
       if (agents?.some((agent) => !agentIds.includes(agent))) throw new InputError(`${name} was given to an agent that is not on this run.`);
       if (agents && !agents.length) return [];
-      if (!fs.existsSync(command)) throw new InputError(`${name} is not at ${command} any more. Change it in Settings, or leave it out.`);
+      const catalog=this.kit(id)?.catalog;
+      if(catalog) {
+        if(catalog.status!=='Ready') throw new InputError(name+' needs setup. Check it in Your tools.');
+        if(catalog.machineId && (!commands || catalog.machineId!==machineId)) throw new InputError(name+' requires commands on its assigned workspace machine.');
+        if(!catalog.machineId && !web) throw new InputError(name+' needs web access on this run.');
+      } else if (!fs.existsSync(command)) throw new InputError(`${name} is not at ${command} any more. Change it in Settings, or leave it out.`);
       return [{ id, name, agents }];
     });
   }

@@ -48,6 +48,7 @@ const PAGES = [
 ];
 /** Routes that are not compared as pages, and why. */
 const NOT_PAGES: Record<string, string> = {
+  '/catalog': 'bundled with the runner',
   '/events': 'a stream', '/meta': 'about the app and the computer', '/updates': 'about the app', '/move': 'what would be moved from here', '/move/here': 'about this computer', '/move/file': 'the move itself',
   '/libraries': 'on the computer', '/machines': 'compared as a table', '/machine-packs': 'on the computer', '/search': 'worked out from the tables', '/search/state': 'worked out from the tables', '/machines/runner': 'a file of the app', '/tools': 'stay behind', '/connections/:id/available-models': 'asks the provider', '/connections/:id/price-updates': 'asks the catalog',
   '/fs': 'the disk of the computer', '/folders': 'checked by itself below', '/folders/leftovers': 'the disk of the computer', '/runs/:id/clear': 'the disk of the computer',
@@ -404,7 +405,7 @@ async function fill() {
   db.run("INSERT INTO code_runs (run_id, agent_id, agent_name, path, language, code, args, output, error, ms, ts) VALUES (?, ?, ?, NULL, 'javascript', 'console.log(1)', '[]', '1\n', NULL, 5, ?)", run, ...who, now);
   db.run("INSERT INTO web_reads (run_id, agent_id, agent_name, url, final_url, title, error, ts) VALUES (?, ?, ?, 'https://example.org/', NULL, 'Example', NULL, ?)", run, ...who, now);
   db.run("INSERT INTO web_requests (post_id, run_id, agent_id, agent_name, url, host, ts) VALUES (?, ?, ?, ?, 'https://example.com/a', 'example.com', ?)", db.get<{ id: number }>('SELECT id FROM posts WHERE run_id = ? AND number = 2', run)!.id, run, ...who, now);
-  db.run("INSERT INTO outside_tools VALUES ('t', 'Tool', '/bin/sh', '[]', '[]', '[]', '[]', 0, 0)");
+  db.run("INSERT INTO outside_tools (id,name,command,args,endings,off,served,checked_at,created_at) VALUES ('t', 'Tool', '/bin/sh', '[]', '[]', '[]', '[]', 0, 0)");
   db.run("INSERT INTO outside_calls (run_id, agent_id, agent_name, program, tool, args, result, failed, files, ms, ts) VALUES (?, ?, ?, 'Tool', 'do', '{}', 'ok', 0, '[]', 3, ?)", run, ...who, now);
   db.run("INSERT INTO devices (id, token_hash, place, name, created_at, last_seen) VALUES ('d', 'hash', 'away', 'Phone', ?, ?)", now, now);
   db.run("INSERT OR IGNORE INTO global_reads (board_id, thread, run_id, team, agent_id, agent_name, ts) VALUES (?, 1, ?, 1, ?, ?, ?)", board, run, ...who, now);

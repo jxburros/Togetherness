@@ -1,3 +1,4 @@
+import { replay, prompt, study } from '../scripts/study.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -43,6 +44,23 @@ async function files(route: string): Promise<Map<string, string>> {
 const text = (all: Map<string, string>) => [...all.values()].join('\n');
 
 describe('exporting parts of a run', () => {
+  it('replays actual provider requests and makes identical studies', async () => {
+    const ids = await team();
+    const {run:{id}}=await run([...ids]);
+    const exported=await files('/runs/'+id+'/export');
+    const data=JSON.parse(exported.get('run.json')!);
+    expect(data.run.appVersion).toMatch(/^\d+\./);
+    for(const [i,agent] of data.agents.entries()){
+      const calls=[...replay(data, agent, i)];
+      const actual=h!.fake.requests.filter(r=>String(r.messages[0]?.content).includes('You are '+agent.name));
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.map(c=>prompt(c).messages)).toEqual(actual.map(r=>r.messages));
+    }
+    const a=tempDir('study'),b=tempDir('study');
+    await study(data,a);
+    await study(data,b);
+    for(const name of ['study.md','corpus.jsonl','analysis.json']) expect(fs.readFileSync(path.join(a,name))).toEqual(fs.readFileSync(path.join(b,name)));
+  });
   it('holds only what was chosen, inside the report and the data too', async () => {
     const { run: { id } } = await run([...await team()]);
     const offered = await h!.api('GET', `/runs/${id}/export/parts`);

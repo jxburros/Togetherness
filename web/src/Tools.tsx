@@ -1,3 +1,4 @@
+import { CatalogPicker, type CatalogItem } from './CatalogPicker';
 import { useState } from 'react';
 import { Hint } from './ui';
 import type { AgentView } from './Agents';
@@ -5,6 +6,7 @@ import { api, count, timeOfDay, useAction, useLive } from './api';
 import { useHost } from './session';
 
 export interface OutsideTool {
+  catalog?: CatalogItem;
   id: string;
   name: string;
   command: string;
@@ -61,7 +63,7 @@ export function ToolChoice({ state, chosen, team, onChange }: { state: ToolsStat
                   <option value="some">Only for some</option>
                 </select>
               ) : null}
-              <span className="muted small">{tool.missing ? 'The program is not where it was. Change it in Settings.' : `${count(tool.tools.filter((one) => one.on).length, 'tool')}, about ${tool.tokens.toLocaleString('en-US')} tokens on each call`}</span>
+              <span className="muted small">{tool.missing ? (tool.catalog?.action || 'The program is not where it was. Change it in Settings.') : `${count(tool.tools.filter((one) => one.on).length, 'tool')}, about ${tool.tokens.toLocaleString('en-US')} tokens in full`}</span>
             </div>
             {Array.isArray(who) && team.length > 1 ? (
               <div className="row wrap">
@@ -74,7 +76,7 @@ export function ToolChoice({ state, chosen, team, onChange }: { state: ToolsStat
           </div>
         );
       })}
-      <Hint about="your tools">{state.tools.length ? 'They work on a copy of the folder, and the app saves what they make. Agents without a tool are not told that others have it. ' : state.vixl ? 'Programs of yours that agents can use. Vixl is installed and can be added. ' : 'Programs of yours that agents can use. None are added yet. '}<a href="#/settings/tools">{state.tools.length ? 'Change the list in Settings' : 'Add one in Settings'}</a>.</Hint>
+      <Hint about="your tools">{state.tools.length ? 'Workspace programs work on a copy of the folder. Research tools use this run’s web permissions. Agents without a tool are not told that others have it. ' : state.vixl ? 'Programs of yours that agents can use. Vixl is installed and can be added. ' : 'Programs of yours that agents can use. None are added yet. '}<a href="#/settings/tools">{state.tools.length ? 'Change the list in Settings' : 'Add one in Settings'}</a>.</Hint>
     </div>
   );
 }
@@ -90,17 +92,20 @@ export function ToolSettings() {
   return (
     <section className="tool-settings">
       <h2>Your tools</h2>
-      <p>Programs on {host} that you can give to agents on New run, so that they can do things they otherwise cannot. A tool has to speak the Model Context Protocol (MCP) over its own input and output, as Vixl does. Tools at a web address cannot be added.</p>
+      <p>Adding a tool makes it available on New run. Choose which agents get it there.</p>
+      {data.canChange && <CatalogPicker installed={data.tools}/>}
+      <h3>Custom tools on {host}</h3>
+      <p>Custom programs use the Model Context Protocol (MCP) over standard input and output.</p>
       <p className="small muted">{data.blocksNetwork
         ? `${host.charAt(0).toUpperCase()}${host.slice(1)} runs them without any network.`
         : `They are told to stay offline, but ${host} cannot enforce that. Only add programs that you know keep to it.`}</p>
-      {data.tools.map((tool) => editing?.id === tool.id
+      {data.tools.filter(tool=>!tool.catalog).map((tool) => editing?.id === tool.id
         ? <ToolForm key={tool.id} id={tool.id} entry={editing.entry} onDone={() => setEditing(null)} />
         : <Tool key={tool.id} tool={tool} canChange={data.canChange} onEdit={() => setEditing({ id: tool.id, entry: tool })} />)}
       {editing && editing.id === null ? <ToolForm key={editing.entry.name} id={null} entry={editing.entry} onDone={() => setEditing(null)} /> : data.canChange ? (
         <div className="row wrap">
-          {data.vixl ? <button className="btn primary" onClick={() => setEditing({ id: null, entry: data.vixl! })}>Add Vixl</button> : null}
-          <button className="btn" onClick={() => setEditing({ id: null, entry: EMPTY })}>Add {data.vixl ? 'another' : 'a'} tool</button>
+          {data.vixl ? <button className="btn primary" onClick={() => setEditing({ id: null, entry: data.vixl! })}>Add Vixl on host</button> : null}
+          <button className="btn" onClick={() => setEditing({ id: null, entry: EMPTY })}>Custom tool</button>
         </div>
       ) : <p className="small muted">Programs can only be added or changed in a browser on {host} itself.</p>}
     </section>
@@ -114,7 +119,7 @@ function Tool({ tool, canChange, onEdit }: { tool: OutsideTool; canChange: boole
   return (
     <div className="outside-tool">
       <div className="row wrap">
-        <span className="grow"><strong>{tool.name}</strong> <span className="small muted">{[tool.version, on === tool.tools.length ? count(on, 'tool') : `${on} of ${tool.tools.length} tools`, `about ${tool.tokens.toLocaleString('en-US')} tokens on each call`].filter(Boolean).join(', ')}</span></span>
+        <span className="grow"><strong>{tool.name}</strong> <span className="small muted">{[tool.version, on === tool.tools.length ? count(on, 'tool') : `${on} of ${tool.tools.length} tools`, `about ${tool.tokens.toLocaleString('en-US')} tokens in full`].filter(Boolean).join(', ')}</span></span>
         {canChange ? <button className="btn small" disabled={action.busy} onClick={() => action.run(() => api('POST', `/tools/${tool.id}/check`))}>{action.busy ? 'Working…' : 'Check again'}</button> : null}
         {canChange ? <button className="btn small" disabled={action.busy} onClick={onEdit}>Change</button> : null}
         {removing ? (

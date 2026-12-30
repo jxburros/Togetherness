@@ -184,7 +184,7 @@ export interface Network {
  * once to check it and again to connect would let a site answer with a harmless
  * address the first time and one at home the second.
  */
-export function askSite(network: Network = {}): Ask {
+export function askSite(network: Network = {}, headers: Record<string,string> = {}): Ask {
   const resolve = network.resolve ?? ((host) => dns.promises.lookup(host, { all: true }));
   const allowed = network.allowed ?? isPublic;
   return (url, signal) => new Promise((done, fail) => {
@@ -199,11 +199,35 @@ export function askSite(network: Network = {}): Ask {
     };
     const request = https.request(url, {
       method: 'GET', agent: false, lookup, signal, ...(network.ca ? { ca: network.ca } : {}), ...(network.port ? { port: network.port } : {}),
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Togetherness)', Accept: 'text/html, text/plain, application/json, text/*;q=0.9, */*;q=0.1', 'Accept-Encoding': 'gzip, deflate, br', 'Accept-Language': 'en, *;q=0.5' },
+      headers: { ...headers, 'User-Agent': 'Mozilla/5.0 (compatible; Togetherness)', Accept: 'text/html, text/plain, application/json, text/*;q=0.9, */*;q=0.1', 'Accept-Encoding': 'gzip, deflate, br', 'Accept-Language': 'en, *;q=0.5' },
     }, (response: IncomingMessage) => done({ status: response.statusCode ?? 0, headers: response.headers, body: response }));
     request.on('error', fail);
     request.end();
   });
+}
+
+export function researchAddress(id:string,query:string) {
+  const url=new URL(id==='web_search'?'https://api.search.brave.com/res/v1/web/search':'https://api.openalex.org/works');
+  url.searchParams.set(id==='web_search'?'q':'search',query.slice(0,400));
+  url.searchParams.set(id==='web_search'?'count':'per_page','8');
+  return url;
+}
+
+/** The logged address is always keyless. Never forward credentials on redirects. */
+export async function research(id:string,key:string,query:string,stop:AbortSignal) {
+  const brave=id==='web_search';
+  const url=researchAddress(id,query);
+  if(!brave) url.searchParams.set('api_key',key);
+  const answer=await askSite({},brave?{'X-Subscription-Token':key}:{})(url,AbortSignal.any([stop,AbortSignal.timeout(FETCH_MS)]));
+  if(answer.status!==200){answer.body.destroy(); throw new WebError('Research request failed ('+answer.status+').');}
+  const body=JSON.parse((await contentOf(url,answer)).toString('utf8').replaceAll(key,'[removed]'));
+  const results=brave?body.web?.results:body.results;
+  if(!Array.isArray(results)) throw new WebError('Unexpected search response.');
+  return results.slice(0,8).map(item=>({
+    title:String(item.title??item.display_name??'').slice(0,300),
+    url:String(item.url??item.doi??item.id??'').slice(0,1000),
+    detail:String(item.description??item.publication_year??'').slice(0,600),
+  })).filter(item=>/^https?:\/\//i.test(item.url));
 }
 
 export interface WebPage { url: string; title: string | null; text: string }

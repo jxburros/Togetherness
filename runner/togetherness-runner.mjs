@@ -27,7 +27,7 @@ import path from 'node:path';
 import tls from 'node:tls';
 
 export const PROTOCOL = 1;
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 export const DEFAULT_PORT = 47400;
 const CIPHERS = 'ECDHE-PSK-CHACHA20-POLY1305:ECDHE-PSK-AES256-CBC-SHA384';
 const IDENTITY = 'togetherness';
@@ -112,6 +112,195 @@ export function isNear(address) {
 
 const inspect = (command, args, env) => { const ran = spawnSync(command, args, { env, encoding: 'utf8', timeout: 5000, windowsHide: true, shell: false }); return ran.status === 0 ? `${ran.stdout}${ran.stderr}`.trim().split('\n')[0].trim() : null; };
 const TOOLS = [['node', ['--version']], ['npm', ['--version']], ['python3', ['--version']], ['go', ['version']], ['cargo', ['--version']], ['rustc', ['--version']], ['git', ['--version']], ['gcc', ['--version']], ['make', ['--version']], ['java', ['-version']], ['dotnet', ['--version']]];
+
+// Each entry is [name, interface, location, executable or import, offline setup].
+export const catalog = [
+  ["Vixl","MCP server","Workspace","vixl","Use offline fonts and a run-local design folder"],
+  ["Writers Room","MCP server","Workspace","writers-room","Sync the project journal between agent copies"],
+  ["ByAuthorX","MCP server","Workspace","byauthorx","Start headless and allow .byax outputs"],
+  ["Puppeteer","MCP server","Workspace","puppeteer","Use a run-local show database with one writer and JSON exports"],
+  ["Song Stencil","CLI","Workspace","song-stencil","Include score validation and conversion reports"],
+  ["CardSpoke","CLI","Workspace","cardspoke","Use a fresh notebook per run, never the personal profile"],
+  ["Web search","Search API","Host","brave","Reuse a configured search provider or connect one"],
+  ["OpenAlex","Research API","Host","openalex","Use the OpenAlex endpoint and reuse a saved key or prompt once if needed"],
+  ["Package manager","Offline CLI","Workspace","npm","Detect package formats from project files and use staged caches only"],
+  ["Calc MCP","MCP server","Workspace","calc-mcp","Check exact arithmetic"],
+  ["GNU Units MCP","MCP server","Workspace","gnu-units-mcp","Bundle the units database"],
+  ["Time MCP","MCP server","Workspace","mcp-server-time","Use the host’s time zone as the default"],
+  ["Pint","Python library","Workspace","pint","Include unit definitions"],
+  ["NetworkX","Python library","Workspace","networkx","Check a sample shortest path"],
+  ["qsv","CLI","Workspace","qsv","Enable local CSV operations"],
+  ["DuckDB","Database CLI","Workspace","duckdb","Include approved extensions offline"],
+  ["SQLite","Database CLI","Workspace","sqlite3","Use a run-local database"],
+  ["NumPy","Python library","Workspace","numpy","Check array operations"],
+  ["SciPy","Python library","Workspace","scipy","Resolve compatible NumPy binaries"],
+  ["Pandas","Python library","Workspace","pandas","Use the managed Python environment"],
+  ["Polars","Python library","Workspace","polars","Match the machine’s CPU features"],
+  ["Matplotlib","Python library","Workspace","matplotlib","Use a headless PNG renderer"],
+  ["MCP Visual Chart","MCP server","Workspace","mcp-visual-chart","Disable viewer launch and constrain chart output paths"],
+  ["SimPy","Python library","Workspace","simpy","Run a sample event"],
+  ["PyBullet","Python library","Workspace","pybullet","Use headless physics mode"],
+  ["OpenSpiel","Python library","Workspace","pyspiel","Load a bundled sample game"],
+  ["Graphviz","CLI","Workspace","dot","Include the dot renderer and fonts"],
+  ["Mermaid MCP","MCP server","Workspace","mermaid-mcp","Check syntax using bundled references"],
+  ["Mermaid CLI","CLI","Workspace","mmdc","Reuse workspace Chromium for rendering"],
+  ["OpenCV","Python library","Workspace","cv2","Use the headless build"],
+  ["Blender","Application / CLI","Workspace","blender","Use background rendering with CPU fallback"],
+  ["OpenSCAD","Application / CLI","Workspace","openscad","Test a headless mesh export"],
+  ["FreeCAD","Application / CLI","Workspace","FreeCADCmd","Detect the console executable and test a model export"],
+  ["Godot","Game engine","Workspace","godot","Match offline export templates to the engine version"],
+  ["FFmpeg","CLI","Workspace","ffmpeg","Include ffprobe and report available codecs"],
+  ["SoX","CLI","Workspace","sox","Check local audio formats"],
+  ["FluidSynth","Synthesizer CLI","Workspace","fluidsynth","Locate a licensed SoundFont or ask for one file"],
+  ["Microsoft MarkItDown","MCP server","Workspace","markitdown-mcp","Accept workspace files only and disable URL retrieval"],
+  ["Vale","CLI","Workspace","vale","Bundle a default local style"],
+  ["LanguageTool","Local service","Workspace","languagetool","Use a private workspace process and bundled language data"],
+  ["Hunspell","CLI","Workspace","hunspell","Select a dictionary from the project language"],
+  ["WordNet","Lexical database","Workspace","wn","Bundle corpus data and a local lookup adapter"],
+  ["Pandoc","CLI","Workspace","pandoc","Enable local format conversion"],
+  ["PyMuPDF","Python library","Workspace","pymupdf","Check text extraction on a sample PDF"],
+  ["Tesseract","OCR CLI","Workspace","tesseract","Preload language data for the default language"],
+  ["LaTeX","Typesetting CLI","Workspace","pdflatex","Use an offline TeX distribution with automatic downloads disabled"],
+  ["Typst","Typesetting CLI","Workspace","typst","Cache fonts and approved packages"],
+  ["Calibre","CLI","Workspace","ebook-convert","Detect ebook-convert and use a temporary profile"],
+  ["Apache Tika","Java CLI","Workspace","tika","Include a compatible Java runtime and local parsers"],
+  ["Bash","Shell","Workspace","bash","Detect Bash inside the runner environment"],
+  ["PowerShell","Shell","Workspace","pwsh","Detect pwsh and launch without profiles"],
+  ["Python","Runtime","Workspace","python3","Create an isolated environment from offline wheels"],
+  ["Node.js","Runtime","Workspace","node","Separate project execution from the runner’s own Node installation"],
+  ["Rust","Toolchain","Workspace","cargo","Include rustc, Cargo and the offline crate cache"],
+  ["Go","Toolchain","Workspace","go","Use the staged module cache with network lookups disabled"],
+  [".NET","SDK / runtime","Workspace","dotnet","Match project SDK requirements and use a local NuGet feed"],
+  ["GCC","Compiler","Workspace","gcc","Include matching headers and linker"],
+  ["Clang","Compiler","Workspace","clang","Include compatible system libraries and linker"],
+  ["Git","Version control CLI","Workspace","git","Initialize disposable local history without host remotes or credentials"],
+  ["Playwright","Browser automation","Workspace","playwright","Match browser binaries to the installed Playwright release"],
+  ["Chromium","Browser","Workspace","chromium","Launch headless with a fresh profile and browser sandbox enabled"],
+  ["pytest","Python test runner","Workspace","pytest","Install into the project environment"],
+  ["Vitest","Node test runner","Workspace","vitest","Use the project’s locked version if available"],
+  ["Tree-sitter","Parser library","Workspace","tree_sitter","Bundle grammars for detected project languages"],
+  ["Ruff","CLI","Workspace","ruff","Check and format Python files"],
+  ["Biome","CLI","Workspace","biome","Detect the workspace platform binary"],
+  ["Prettier","CLI","Workspace","prettier","Use local formatters and staged plugins"],
+  ["ShellCheck","CLI","Workspace","shellcheck","Check a sample shell script"],
+  ["JSON Schema validator","Validator library","Workspace","ajv","Use Ajv with local schema references"],
+  ["axe-core","Browser library","Workspace","axe-core","Inject into a workspace test page through Playwright"],
+  ["Lighthouse","CLI","Workspace","lighthouse","Audit a workspace-local page using Chromium"],
+].map(([name,kind,location,program,setup])=>({
+  id: name.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,''),
+  revision:1, name,kind,location,program,setup, platforms:['win32','linux','darwin'],
+}));
+
+const samples = {
+  pint: "assert pint.UnitRegistry()('1 m').to('cm').magnitude==100",
+  networkx: "assert networkx.shortest_path(networkx.path_graph(3),0,2)==[0,1,2]",
+  numpy: "assert numpy.arange(4).sum()==6",
+  scipy: "from scipy.linalg import det; assert det([[1.,0.],[0.,1.]])==1.",
+  pandas: "assert pandas.Series([1,2]).sum()==3",
+  polars: "assert polars.Series([1,2]).sum()==3",
+  matplotlib: "matplotlib.use('Agg'); import matplotlib.pyplot as p; p.plot([0,1]); p.savefig('check.png')",
+  simpy: "e=simpy.Environment(); e.run(until=e.timeout(1)); assert e.now==1",
+  pybullet: "pybullet.connect(pybullet.DIRECT); pybullet.stepSimulation(); pybullet.disconnect()",
+  pyspiel: "assert pyspiel.load_game('tic_tac_toe').num_players()==2",
+  cv2: "import numpy; assert cv2.imencode('.png',numpy.zeros((2,2),dtype='uint8'))[0]",
+  pymupdf: "d=pymupdf.open(); p=d.new_page(); p.insert_text((72,72),'ok'); assert 'ok' in p.get_text()",
+  tree_sitter: "tree_sitter.Parser()",
+};
+const probes = {
+  go:['version'], dot:['-V'], ffmpeg:['-hide_banner','-codecs'], sox:['--help'], tesseract:['--list-langs'],
+  duckdb:[':memory:', 'select 2+2'], sqlite3:[':memory:', 'select 2+2'], hunspell:['-D'],
+  bash:['--noprofile','--norc','-c','echo "$BASH_VERSION"'], pwsh:['-NoProfile','-Command','$PSVersionTable.PSVersion.ToString()'],
+  git:['init','--quiet'], godot:['--headless','--version'], blender:['--background','--factory-startup','--version'],
+  chromium:['--headless','--disable-background-networking','--user-data-dir=profile','--dump-dom','about:blank'],
+  shellcheck:['check.sh'], openscad:['-o','test.stl','test.scad'], pdflatex:['-no-shell-escape','-interaction=batchmode','test.tex'],
+  typst:['compile','test.typ'], pandoc:['test.md','-o','test.html'], mmdc:['-i','test.mmd','-o','test.svg'],
+  gcc:['-fsyntax-only','test.c'],clang:['-fsyntax-only','test.c'],wn:['dog','-synsn'],
+  playwright:['-e',"const p=require('playwright');(async()=>{const b=await p.chromium.launch({chromiumSandbox:true});await b.close()})()"],
+  ajv:['-e',"if(!new (require('ajv'))().validate({type:'integer'},2))process.exit(1)"],
+  'axe-core':['-e',"const p=require('playwright');(async()=>{const b=await p.chromium.launch({chromiumSandbox:true});const t=await b.newPage();await t.addScriptTag({content:require('axe-core').source});await t.evaluate(()=>axe.run());await b.close()})()"],
+};
+const prefixes = {
+  vixl:['mcp','--workspace','.', '--offline'], 'writers-room':['mcp'], byauthorx:['mcp','--headless'], puppeteer:['mcp'],
+  blender:['--background','--factory-startup'], godot:['--headless'], pwsh:['-NoProfile','-NonInteractive'],
+  bash:['--noprofile','--norc'], chromium:['--headless','--disable-background-networking','--user-data-dir=.browser-profile'],
+  pdflatex:['-no-shell-escape'], cargo:['--offline'], dotnet:[], pytest:['-m','pytest'],
+};
+function executable(names, env) {
+  for (const name of names) for (const folder of (env.PATH ?? env.Path ?? '').split(path.delimiter)) {
+    if (!path.isAbsolute(folder)) continue;
+    for (const suffix of WINDOWS ? ['.exe','.com'] : ['']) {
+      const file=path.join(folder,name+suffix);
+      try { if (fs.statSync(file).isFile()) { fs.accessSync(file,fs.constants.X_OK); return file; } } catch {}
+    }
+  }
+}
+
+function preset(entry, env, folder) {
+  const p=entry.program;
+  const python=Object.hasOwn(samples,p) || p==='pytest' || p==='python3';
+  const node=['ajv','axe-core','playwright'].includes(p);
+  const names=python ? (WINDOWS ? ['python','python3']:['python3','python']) : node?['node']:
+    p==='chromium'?['chromium','chromium-browser','google-chrome']:p==='FreeCADCmd'?['FreeCADCmd','freecadcmd']:[p];
+  const file=executable(names,env);
+  if (!file) throw Error('Install '+names.join(' or ')+' on this machine and check again.');
+  let prefix=prefixes[p]??[];
+  let check=probes[p]??['--version'];
+  if (Object.hasOwn(samples,p)) {
+    check=['-I','-c','import '+p+'; '+samples[p]+'; print(getattr('+p+',"__version__","available"))'];
+    prefix=['-I'];
+  } else if (p==='pytest') check=['-m','pytest','--version'];
+  if (p==='ffmpeg' && !executable(['ffprobe'],env)) throw Error('Install ffprobe alongside FFmpeg.');
+  if (p==='cargo' && !executable(['rustc'],env)) throw Error('Install rustc alongside Cargo.');
+  if (p==='fluidsynth') {
+    const sf=process.env.TOGETHERNESS_SOUNDFONT;
+    if(!sf || !fs.existsSync(sf)) throw Error('Set TOGETHERNESS_SOUNDFONT to a licensed .sf2 file on this machine.');
+    prefix=['-ni','-a','file',sf];
+  }
+  if (p==='mcp-server-time') prefix=['--local-timezone='+env.TZ];
+  if (p==='npm') {
+    if (fs.existsSync(path.join(folder,'Cargo.toml'))) return preset(catalog.find(x=>x.program==='cargo'),env,folder);
+    if (fs.existsSync(path.join(folder,'go.mod'))) return preset(catalog.find(x=>x.program==='go'),env,folder);
+    prefix=['--offline','--ignore-scripts'];
+  }
+  return {file, prefix, check};
+}
+
+// A new stdio session cannot retain access to a file hidden since the last call.
+async function mcp(runner, launch, cwd, env, request, signal) {
+  const [program,args]=runner.shut([launch.file,...launch.prefix]);
+  const child=spawn(program,args,{cwd,env,windowsHide:true,detached:!WINDOWS});
+  const stop=()=>runner.kill(child);
+  const timer=setTimeout(stop,60000);
+  signal.addEventListener('abort',stop,{once:true});
+  child.stderr.resume();
+  child.stdin.on('error',()=>{});
+  const send=(id,method,params)=>child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');
+  try {
+    return await new Promise((resolve,reject)=>{
+      child.once('error',reject);
+      child.once('close',()=>reject(Error('MCP server closed before replying. Check its offline setup.')));
+      let buffer='',bytes=0,version='';
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data',chunk=>{
+        bytes+=chunk.length;
+        if(bytes>4000000) return reject(Error('MCP response too large.'));
+        buffer+=chunk;
+        while(buffer.includes('\n')){
+          const n=buffer.indexOf('\n'),line=buffer.slice(0,n);buffer=buffer.slice(n+1);
+          let msg;
+          try { msg=JSON.parse(line); } catch { continue; }
+          if(msg.error) return reject(Error(String(msg.error.message).slice(0,500)));
+          if(msg.id===1) {
+            version=String(msg.result?.serverInfo?.version??'MCP');
+            send(undefined,'notifications/initialized',{});
+            send(2,request?'tools/call':'tools/list',request??{});
+          } else if(msg.id===2) resolve({version,result:msg.result});
+        }
+      });
+      send(1,'initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'Togetherness',version:VERSION}});
+    });
+  } finally { clearTimeout(timer); signal.removeEventListener('abort',stop); stop(); }
+}
 
 export class Runner {
   constructor(dir) {
@@ -298,7 +487,7 @@ export class Runner {
   }
 
   packsMissing(files) {
-    return files.filter(([name, bytes]) => { const stat = fs.lstatSync(this.packFile(name), { throwIfNoEntry: false }); return !stat?.isFile() || stat.size !== bytes; }).map(([name]) => name);
+    return files.filter(([name, bytes, hash]) => { const stat = fs.lstatSync(this.packFile(name), { throwIfNoEntry: false }); return !stat?.isFile() || stat.size !== bytes || (hash && hashOf(fs.readFileSync(this.packFile(name)))!==hash); }).map(([name]) => name);
   }
 
   // ---- commands ----
@@ -331,16 +520,69 @@ export class Runner {
     else try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
   }
 
+
+  catalogEnv(root, timezone) {
+    const profile=path.join(root,'.cache','catalog');
+    fs.mkdirSync(profile,{recursive:true});
+    return {...this.environment(),HOME:profile,USERPROFILE:profile,TMPDIR:profile,TEMP:profile,TMP:profile,
+      TZ:timezone??'UTC',MPLBACKEND:'Agg',VIXL_OFFLINE:'1',GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0',
+      CALIBRE_CONFIG_DIRECTORY:profile, DOTNET_CLI_TELEMETRY_OPTOUT:'1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE:'1',
+      MIKTEX_AUTOINSTALL:'0',NUGET_PACKAGES:path.join(this.packs,'nuget'),PIP_NO_INDEX:'1'};
+  }
+
+  async inspectEntry(key,timezone,signal) {
+    const entry=catalog.find(e=>e.id===key && e.location==='Workspace');
+    if(!entry || !entry.platforms.includes(process.platform)) return {status:'Unsupported',action:'Choose a supported workspace machine.'};
+    const root=fs.mkdtempSync(path.join(this.spaces,'check-'));
+    try {
+      const env=this.catalogEnv(root,timezone);
+      const launch=preset(entry,env,root);
+      const meta={file:launch.file,platform:process.platform,arch:process.arch};
+      if(entry.kind==='MCP server'){
+        const {version,result}=await mcp(this,launch,root,env,null,signal);
+        if(!result?.tools?.length) throw Error('This MCP server offered no tools.');
+        return {...meta,status:'Ready',version,tools:result.tools.slice(0,60)};
+      }
+      const examples={'check.sh':'#!/bin/sh\necho OK\n','test.c':'int main(void){return 0;}','test.scad':'cube(1);','test.tex':'\\documentclass{article}\\begin{document}OK\\end{document}','test.md':'# Test','test.typ':'= Test','test.mmd':'graph TD\nA-->B'};
+      for(const [name,text] of Object.entries(examples)) fs.writeFileSync(path.join(root,name),text);
+      const [exe,args]=this.shut([launch.file,...launch.check]);
+      const result=spawnSync(exe,args,{cwd:root,env,encoding:'utf8',timeout:15000,maxBuffer:2000000,windowsHide:true});
+      if(result.status!==0) throw Error('Check '+entry.program+' and its data files. '+String(result.error?.message??result.stderr??'').slice(-280));
+      const version=(!Object.hasOwn(samples,entry.program) && probes[entry.program] && !['go','playwright','ajv','axe-core'].includes(entry.program) ? spawnSync(exe,this.shut([launch.file,'--version'])[1],{cwd:root,env,encoding:'utf8',timeout:4000,windowsHide:true}).stdout?.trim().split('\n')[0] : '') || (result.stdout+result.stderr).trim().split('\n')[0]?.trim() || '';
+      return {...meta,status:'Ready',version:version.slice(0,160)||'checked'};
+    } catch(error) {
+      return {status:'Needs setup',action:error.message};
+    } finally {fs.rmSync(root,{force:true,recursive:true,maxRetries:3});}
+  }
+
   /** Run one command. `onOutput` gets what it prints as it comes; what is over the limit is counted and dropped. */
-  async exec({ space, command, seconds, maxOutput }, onOutput, stopped) {
+  async exec({ space, command, seconds, maxOutput, selection }, onOutput, stopped) {
     const root = this.space(space);
     if (!fs.existsSync(root)) fs.mkdirSync(root, { recursive: true });
     if (typeof command !== 'string' || !command.trim() || command.length > 20_000) throw new Error('There is no command to run.');
     if (this.running.has(space)) throw new Error('A command is still running here.');
     const shell = WINDOWS ? [process.env.COMSPEC ?? 'cmd.exe', '/d', '/s', '/c', `"${command}"`] : [fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh', '-c', command];
-    const [program, args] = this.shut(shell);
+    let env=this.environment();
+    let launch=shell;
+    if (selection) {
+      const entry=catalog.find(e=>e.id===selection.id && e.location==='Workspace' && e.revision===selection.revision);
+      if (!entry) throw Error('Unknown workspace tool. Check the runner version.');
+      env=this.catalogEnv(root,selection.timezone);
+      const choice=preset(entry,env,root);
+      if (entry.program!=='npm' && choice.file!==selection.file) throw Error('The installation changed. Check it again before a new run.');
+      if(entry.kind==='MCP server') {
+        const began=Date.now();
+        const reply=await mcp(this,choice,root,env,{name:selection.action,arguments:selection.input},stopped);
+        onOutput(Buffer.from(JSON.stringify(reply.result).slice(0,maxOutput)));
+        return {code:reply.result?.isError?1:0,ms:Date.now()-began,...this.changes(space)};
+      }
+      const argv=selection.input.args??[];
+      if(!Array.isArray(argv)||argv.some(arg=>typeof arg!=='string'||arg.includes('\0'))) throw Error('Expected a list of arguments.');
+      launch=[choice.file,...choice.prefix,...argv];
+    }
+    const [program, args] = this.shut(launch);
     const began = Date.now();
-    const child = spawn(program, args, { cwd: root, env: this.environment(), stdio: ['ignore', 'pipe', 'pipe'], detached: !WINDOWS, windowsHide: true, windowsVerbatimArguments: WINDOWS });
+    const child = spawn(program, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], detached: !WINDOWS, windowsHide: true, windowsVerbatimArguments: WINDOWS && !selection });
     this.running.set(space, child);
     let left = Math.min(Math.max(Number(maxOutput) || 0, 1000), 4_000_000);
     let dropped = 0;
@@ -385,6 +627,7 @@ export class Runner {
     for await (const { header, body } of receive(socket)) {
       try {
         switch (header.do) {
+          case 'inspect': await send(socket,{ok:true,entry:await this.inspectEntry(header.key,header.timezone,gone.signal)}); break;
           case 'hello': await send(socket, { ok: true, ...this.about(), internet: await this.reachesInternet() }); break;
           case 'need': await send(socket, { ok: true, missing: this.need(header.space, header.files) }); break;
           case 'put': {
@@ -393,6 +636,7 @@ export class Runner {
             await send(socket, { ok: true });
             break;
           }
+          case 'catalog_exec':
           case 'exec': {
             this.space(header.space);
             this.keep(header.space);
@@ -403,7 +647,7 @@ export class Runner {
           case 'get': await send(socket, { ok: true }, this.get(header.space, header.path)); break;
           case 'wipe': this.wipe(header.space ?? null); await send(socket, { ok: true }); break;
           case 'packs': await send(socket, { ok: true, missing: this.packsMissing(header.files) }); break;
-          case 'pack': fs.writeFileSync(this.packFile(header.path), body ?? Buffer.alloc(0)); await send(socket, { ok: true }); break;
+          case 'pack': if(header.hash && hashOf(body ?? Buffer.alloc(0))!==header.hash) throw Error('Pack checksum mismatch.'); fs.writeFileSync(this.packFile(header.path), body ?? Buffer.alloc(0)); await send(socket, { ok: true }); break;
           default: await send(socket, { ok: false, error: `This runner does not know "${String(header.do).slice(0, 40)}". Use the one that came with your version of Togetherness.` });
         }
       } catch (error) {

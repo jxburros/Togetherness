@@ -35,10 +35,15 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: 'read_file',
-    description: 'Read a text file from the working folder. Returns its content and its revision.',
+    description: 'Read a text file from the working folder. Returns whole lines and the revision of the entire file. A long result can continue at the line given.',
     parameters: {
       type: 'object',
-      properties: { path: { type: 'string', description: 'Path relative to the working folder, e.g. "src/app.js".' } },
+      properties: {
+        path: { type: 'string', description: 'Path relative to the working folder, e.g. "src/app.js".' },
+        again: { type: 'boolean', description: 'Return the text even when it is already in your conversation.' },
+        from_line: { type: 'integer', description: 'First line to return, starting at 1.' },
+        to_line: { type: 'integer', description: 'Last line to return, inclusive.' },
+      },
       required: ['path'],
     },
   },
@@ -749,7 +754,7 @@ export function checkArguments(call: ToolCall, offered: ToolSchema[] = TOOL_SCHE
       if (Array.isArray(record[key]) && !record[key].every(Number.isInteger)) return { ok: false, error: `Tool ${call.name}: ${key} takes post numbers, such as 12.` };
     }
     // Optional arguments some models fill in with nothing. (move_file's required `to` is then reported as missing.)
-    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'from_page', 'regex', 'match_case', 'from', 'to', 'open', 'start', 'show_page', 'do', 'agent', 'powers', 'vote', 'what', 'tool', 'agents', 'rule', 'reason', 'view', 'posts', 'author', 'file', 'since', 'order', 'responding', 'next_time', 'seen_by_author_of', 'until_answered', 'minutes', 'power', 'can_pass', 'title', 'give', 'task', 'files', 'change_only', 'read_only', 'without_tools', 'lift_limits', 'done', 'watch_for', 'compare']) if (record[key] === null || record[key] === '') delete record[key];
+    for (const key of ['ask', 'choices', 'choice', 'note', 'screen', 'steps', 'whole_page', 'thread', 'search', 'page', 'title', 'entry', 'element', 'region', 'print', 'print_from', 'selector', 'styles', 'text_from', 'again', 'from_line', 'to_line', 'from_page', 'regex', 'match_case', 'from', 'to', 'open', 'start', 'show_page', 'do', 'agent', 'powers', 'vote', 'what', 'tool', 'agents', 'rule', 'reason', 'view', 'posts', 'author', 'file', 'since', 'order', 'responding', 'next_time', 'seen_by_author_of', 'until_answered', 'minutes', 'power', 'can_pass', 'title', 'give', 'task', 'files', 'change_only', 'read_only', 'without_tools', 'lift_limits', 'done', 'watch_for', 'compare']) if (record[key] === null || record[key] === '') delete record[key];
     if (['search_files', 'check_code', 'run_code'].includes(call.name) && !record.path) delete record.path;
     if (call.name === 'run_code') for (const key of ['code', 'language', 'args']) if (record[key] === null || record[key] === '') delete record[key];
     if (record.reply_to === null || record.reply_to === '') delete record.reply_to;

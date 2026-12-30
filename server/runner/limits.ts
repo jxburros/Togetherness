@@ -24,6 +24,7 @@ export interface Limits {
   secondChanceSeconds: number;
   /** Largest file an agent may read or write, in kilobytes. */
   maxFileKb: number;
+  maxReadChars: number;
   /** Longest board post, in characters. */
   maxPostChars: number;
   /** Most files list_files will return. */
@@ -53,6 +54,7 @@ export const FACTORY_DEFAULTS: RunDefaults = {
   openingSeconds: 90,
   secondChanceSeconds: 60,
   maxFileKb: 512,
+  maxReadChars: 40_000,
   maxPostChars: 8000,
   maxListEntries: 500,
   maxWebPages: 100,
@@ -80,6 +82,7 @@ export const RULES: Record<keyof Limits | 'calls' | 'minutes', Rule> = {
   digestSeconds: { label: 'Time before general posts are read', integer: false, min: 0, max: 86_400 },
   openingSeconds: { label: 'First-post time', integer: false, min: 1, max: 86_400 },
   secondChanceSeconds: { label: 'Second-chance time', integer: false, min: 1, max: 86_400 },
+  maxReadChars: { label: 'Longest read', integer: true, min: 0, max: 104_857_600 },
   maxFileKb: { label: 'Largest file (KB)', integer: true, min: 1, max: 102_400 },
   maxPostChars: { label: 'Longest post', integer: true, min: 100, max: 1_000_000 },
   maxListEntries: { label: 'Files listed', integer: true, min: 1, max: 100_000 },

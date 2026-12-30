@@ -23,7 +23,10 @@ import { resolveInside } from './workspace.js';
  */
 
 interface Message { header: Record<string, any>; body: Buffer | null }
+export interface CatalogEntry {id:string; revision:number; name:string; kind:string; location:'Host'|'Workspace'; program:string; setup:string; platforms:string[]}
+export interface Selection {id:string; revision:number; file:string; timezone:string; action:string; input:Record<string,unknown>}
 interface RunnerModule {
+  catalog: CatalogEntry[];
   DEFAULT_PORT: number; VERSION: string;
   readCode(text: unknown): string | null;
   clientOptions(code: string): tls.ConnectionOptions;
@@ -275,6 +278,15 @@ export class Machines {
   }
 
   /** Take one agent's copy away after its run. If the machine is off, it stays there until the machine is emptied. */
+  async catalog() { return (await runner()).catalog; }
+
+  async inspect(id:string,key:string) {
+    const row=this.row(id);
+    const line=await Line.open(row);
+    try {return (await line.ask({do:'inspect',key,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone},null,75000)).header.entry;}
+    finally {line.close();}
+  }
+
   async clear(id: string, space: string): Promise<void> {
     const row = this.db.get<MachineRow>('SELECT * FROM machines WHERE id = ?', id);
     if (row) await this.once(row, { do: 'wipe', space }).catch(() => undefined);
@@ -287,9 +299,11 @@ export class Machines {
       const line = await Line.open(row);
       try {
         const known = new Map(files.map((file) => [file.path, file]));
-        const missing = ((await line.ask({ do: 'packs', files: files.map((file) => [file.path, file.bytes]) })).header.missing as unknown[]).map(String).filter((name) => known.has(name));
+        const {hashOf}=await runner();
+        const digest=new Map(files.map(file=>[file.path,hashOf(file.read())]));
+        const missing = ((await line.ask({ do: 'packs', files: files.map((file) => [file.path, file.bytes, digest.get(file.path)]) })).header.missing as unknown[]).map(String).filter((name) => known.has(name));
         for (const [index, name] of missing.entries()) {
-          await line.ask({ do: 'pack', path: name }, known.get(name)!.read());
+          await line.ask({ do: 'pack', path: name, hash:digest.get(name) }, known.get(name)!.read());
           onStep(index + 1, missing.length);
         }
         return missing.length;
@@ -305,7 +319,7 @@ export class Machines {
    * named in `keep`, are put back into `root`, which is itself a copy: the
    * caller decides what of it reaches the working folder.
    */
-  async run(id: string, space: string, root: string, files: string[], request: { command: string; seconds: number; keep: string[] }, signal: AbortSignal): Promise<CommandResult> {
+  async run(id: string, space: string, root: string, files: string[], request: { command: string; seconds: number; keep: string[]; selection?:Selection }, signal: AbortSignal): Promise<CommandResult> {
     const row = this.db.get<MachineRow>('SELECT * FROM machines WHERE id = ?', id);
     if (!row) throw new MachineError('The machine was taken off the list.');
     const { hashOf } = await runner();
@@ -317,12 +331,12 @@ export class Machines {
       const missing = ((await line.ask({ do: 'need', space, files: manifest })).header.missing as unknown[]).map(String);
       for (const name of missing) if (known.has(name)) await line.ask({ do: 'put', space, path: name }, fs.readFileSync(at(name)));
       const output = new Output();
-      const { header } = await line.ask({ do: 'exec', space, command: request.command, seconds: request.seconds, maxOutput: 2_000_000 }, null, (request.seconds + 60) * 1000, (data) => output.add(data));
+      const { header } = await line.ask({ do: request.selection ? 'catalog_exec' : 'exec', selection:request.selection, space, command: request.command, seconds: request.seconds, maxOutput: 2_000_000 }, null, (request.seconds + 60) * 1000, (data) => output.add(data));
       const listed = (value: unknown) => (Array.isArray(value) ? value : []).filter((one): one is { path: string; bytes: number } => typeof one?.path === 'string' && one.path.length < 1000 && typeof one.bytes === 'number');
       const made = listed(header.made);
       const notes: string[] = [];
       const back: { changed: string[]; kept: string[] } = { changed: [], kept: [] };
-      const bring = [...listed(header.changed).filter((one) => known.has(one.path)).map((one) => ({ ...one, into: 'changed' as const })), ...made.filter((one) => wanted(one.path, request.keep)).map((one) => ({ ...one, into: 'kept' as const }))];
+      const bring = [...listed(header.changed).filter((one) => known.has(one.path) && (!request.selection || wanted(one.path,request.keep))).map((one) => ({ ...one, into: 'changed' as const })), ...made.filter((one) => wanted(one.path, request.keep)).map((one) => ({ ...one, into: 'kept' as const }))];
       if (bring.length > MAX_FILES_BACK) notes.push(`Only ${MAX_FILES_BACK} files are brought back after one command; ${bring.length - MAX_FILES_BACK} were left on the machine.`);
       for (const one of bring.slice(0, MAX_FILES_BACK)) {
         if (one.bytes > MAX_FILE_BACK) { notes.push(`${one.path} is larger than ${MAX_FILE_BACK / 1024 / 1024} MB and was left on the machine.`); continue; }

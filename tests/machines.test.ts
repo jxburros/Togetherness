@@ -35,6 +35,33 @@ async function machine() {
 const waits = { name: 'finish_turn', arguments: { action: 'wait' } };
 
 describe('a machine', () => {
+  it('checks the catalog on its assigned runner and imports only requested output',async()=>{
+    let step=0;
+    h=await harness({brain:()=>({toolCalls:[step++ ? waits : {name:'node_js',arguments:{args:['-e',"const fs=require('fs'); fs.writeFileSync('kept.txt','workspace');fs.writeFileSync('hidden.txt','no')"],keep:['kept.txt']}}]})});
+    const {code,port,server}=await machine();
+    const {id:machineId}=await h.api('POST','/machines',{name:'Lab',kind:'vm',address:'127.0.0.1',port,code});
+    await h.api('POST','/workspaces',{name:'Lab',path:h.folder,machineId});
+    const entries=await h.api('GET','/catalog');
+    expect(new Set(entries.map((e:any)=>e.id)).size).toBe(71);
+    expect(entries.filter((e:any)=>e.location==='Host')).toHaveLength(2);
+    const add=()=>h!.api('POST','/catalog',{machineId,ids:['node_js','openalex','web_search','node_js']});
+    await add();await add();
+    const {tools}=await h.api('GET','/tools');
+    expect(tools.length).toBe(3);
+    const node=tools.find((t:any)=>t.catalog.id==='node_js');
+    expect(node.catalog).toMatchObject({machineId,status:'Ready'});
+    const ada=await h.addAgent('Ada',await h.addConnection('Fake'));
+    const form={directive:'Test',agentIds:[ada],folder:h.folder,tools:{[node.id]:true}};
+    await expect(h.api('POST','/runs',form)).rejects.toThrow(/commands/);
+    const {id}=await h.api('POST','/runs',{...form,commands:true});
+    const ended=await runEnded(h,id);
+    expect(ended.outsideCalls[0]).toMatchObject({tool:'node_js',failed:false});
+    expect(fs.readFileSync(path.join(h.folder,'kept.txt'),'utf8')).toBe('workspace');
+    expect(fs.existsSync(path.join(h.folder,'hidden.txt'))).toBe(false);
+    server.close();
+    await add();
+    expect((await h.api('GET','/tools')).tools.find((t:any)=>t.id===node.id).catalog.status).toBe('Offline');
+  });
   it('is added with its address and pairing code, and only then', async () => {
     h = await harness();
     const { code, port } = await machine();

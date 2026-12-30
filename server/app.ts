@@ -20,6 +20,7 @@ import { Libraries } from './libraries.js';
 import { prunePictures, readPicture } from './pictures.js';
 import { instanceId } from './instance.js';
 import { ensureDataDir, resolveDataDir, findAppFile } from './paths.js';
+import { Catalog } from './catalog.js';
 import { OutsideTools } from './outside-tools.js';
 import { InputError, presets, Providers } from './providers.js';
 import { openPages } from './player.js';
@@ -165,6 +166,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   runs.packsOn = (id) => packs.words(id);
   const outside = new OutsideTools(db, hub, dataDir, (id) => runs.activeRuns().some((run) => run.usesOutside(id)));
   runs.outside = outside;
+  const catalog = new Catalog(db,hub,runs.machines);
   const recovered = runs.recover();
   const updater = new Updater(db, hub, () => runs.busy(), options.updates ?? { installDir: null, restart: () => undefined });
   if (options.updates) updater.start();
@@ -303,6 +305,8 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   // ---- the user's own tools ----
   // Adding one means starting a program, so that is only for whoever sits at this computer.
   const atHere = (req: Request) => { if (!isHere(req)) throw new InputError('Programs can only be added or changed in a browser on the computer the app runs on, not on this device.'); };
+  api.get('/catalog',wrap(()=>catalog.list()));
+  api.post('/catalog',wrap(req=>{ atHere(req); return catalog.add(req.body??{}); }));
   api.get('/tools', wrap((req) => ({ ...outside.state(), canChange: isHere(req) })));
   api.post('/tools', wrap(async (req) => { atHere(req); return { id: await outside.add(req.body ?? {}) }; }));
   api.put('/tools/:id', wrap((req) => { atHere(req); return outside.change(param(req, 'id'), req.body ?? {}); }));
