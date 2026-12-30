@@ -1080,6 +1080,8 @@ export class RunController {
     agent.connectionName = row.name;
     agent.model = to.model;
     agent.toolMode = this.providers.toolModeOf(row);
+    // JSON-mode messages omit native tool arguments, including earlier writes.
+    if (agent.toolMode === 'promptJson') this.forgetItems(agent, message => !!message.toolCalls?.length);
     agent.capabilities = this.providers.capabilitiesOf(row.id, to.model);
     agent.facts = this.providers.factsFor(row.id, to.model);
     agent.takes = Object.fromEntries(([['image', 'vision'], ['file', 'documents'], ['audio', 'audio'], ['video', 'video']] as const).filter(([kind, capability]) => agent.capabilities[capability] === false || this.providers.cannotSend(row, kind)).map(([kind]) => [kind, false]));
@@ -2699,8 +2701,9 @@ export class RunController {
     if(entry.location==='Workspace'){
       if(!this.machine || this.machine.id!==entry.machineId) return {ok:false,error:'This tool needs its assigned machine and commands enabled.'};
       const {workspace_outputs,...input}=args;
+      if(entry.kind==='MCP server' && outsidePath(input,this.workspace.root)) return {ok:false,error:'Use paths inside the workspace.'};
       const selection:Selection={id:entry.id,revision:entry.revision,file:entry.file,action:kit.names.get(name)!,input,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone};
-      return this.runCommand(agent,turn,{command:name,seconds:args.seconds,keep:workspace_outputs??args.keep},{selection,kit});
+      return this.runCommand(agent,turn,{command:name,seconds:args.seconds,keep:entry.id==='writers_room' ? ['writers-room/journal',...(Array.isArray(workspace_outputs)?workspace_outputs:[])] : workspace_outputs??args.keep},{selection,kit});
     }
     if(!this.web) return {ok:false,error:'No web access for this run.'};
     const query=String(args.query??'').trim();
@@ -2737,7 +2740,7 @@ export class RunController {
     let session = agent.sessions.get(MACHINE_SESSION);
     if (!session) {
       const place = newPlace();
-      session = { copy: new ToolCopy(this.workspace, place.copy), dir: place.dir, process: null, clear: async () => { await place.clear(); await machines.clear(id, space); } };
+      session = { copy: new ToolCopy(this.workspace, place.copy), dir: place.dir, process: null, clear: async () => { await Promise.all([machines.clear(id, space),place.clear()]); } };
       agent.sessions.set(MACHINE_SESSION, session);
     }
     const { copy } = session;
@@ -2793,7 +2796,8 @@ export class RunController {
     if (!session) return;
     agent.sessions.delete(id);
     session.process?.stop();
-    void (session.process?.gone ?? Promise.resolve()).then(session.clear);
+    if (session.process) void session.process.gone.then(session.clear);
+    else void session.clear();
   }
 
   /**

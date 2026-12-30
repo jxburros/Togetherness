@@ -111,15 +111,15 @@ export function isNear(address) {
 // ---- the machine ----
 
 const inspect = (command, args, env) => { const ran = spawnSync(command, args, { env, encoding: 'utf8', timeout: 5000, windowsHide: true, shell: false }); return ran.status === 0 ? `${ran.stdout}${ran.stderr}`.trim().split('\n')[0].trim() : null; };
-const TOOLS = [['node', ['--version']], ['npm', ['--version']], ['python3', ['--version']], ['go', ['version']], ['cargo', ['--version']], ['rustc', ['--version']], ['git', ['--version']], ['gcc', ['--version']], ['make', ['--version']], ['java', ['-version']], ['dotnet', ['--version']]];
+const TOOLS = [['node', ['--version']], ['npm', ['--version']], [WINDOWS ? 'python' : 'python3', ['--version']], ['go', ['version']], ['cargo', ['--version']], ['rustc', ['--version']], ['git', ['--version']], ['gcc', ['--version']], ['make', ['--version']], ['java', ['-version']], ['dotnet', ['--version']]];
 
 // Each entry is [name, interface, location, executable or import, offline setup].
 export const catalog = [
   ["Vixl","MCP server","Workspace","vixl","Use offline fonts and a run-local design folder"],
   ["Writers Room","MCP server","Workspace","writers-room","Sync the project journal between agent copies"],
-  ["ByAuthorX","MCP server","Workspace","byauthorx","Start headless and allow .byax outputs"],
-  ["Puppeteer","MCP server","Workspace","puppeteer","Use a run-local show database with one writer and JSON exports"],
-  ["Song Stencil","CLI","Workspace","song-stencil","Include score validation and conversion reports"],
+  ["ByAuthorX","MCP server","Workspace","byax-mcp","Start headless and allow .byax outputs"],
+  ["Puppeteer","MCP server","Workspace","puppet","Use a run-local show database with one writer and JSON exports"],
+  ["Song Stencil","CLI","Workspace","songstencil","Include score validation and conversion reports"],
   ["CardSpoke","CLI","Workspace","cardspoke","Use a fresh notebook per run, never the personal profile"],
   ["Web search","Search API","Host","brave","Reuse a configured search provider or connect one"],
   ["OpenAlex","Research API","Host","openalex","Use the OpenAlex endpoint and reuse a saved key or prompt once if needed"],
@@ -207,7 +207,7 @@ const samples = {
   tree_sitter: "tree_sitter.Parser()",
 };
 const probes = {
-  go:['version'], dot:['-V'], ffmpeg:['-hide_banner','-codecs'], sox:['--help'], tesseract:['--list-langs'],
+  songstencil:['--help'],go:['version'], dot:['-V'], ffmpeg:['-hide_banner','-codecs'], sox:['--help'], tesseract:['--list-langs'],
   duckdb:[':memory:', 'select 2+2'], sqlite3:[':memory:', 'select 2+2'], hunspell:['-D'],
   bash:['--noprofile','--norc','-c','echo "$BASH_VERSION"'], pwsh:['-NoProfile','-Command','$PSVersionTable.PSVersion.ToString()'],
   git:['init','--quiet'], godot:['--headless','--version'], blender:['--background','--factory-startup','--version'],
@@ -220,14 +220,14 @@ const probes = {
   'axe-core':['-e',"const p=require('playwright');(async()=>{const b=await p.chromium.launch({chromiumSandbox:true});const t=await b.newPage();await t.addScriptTag({content:require('axe-core').source});await t.evaluate(()=>axe.run());await b.close()})()"],
 };
 const prefixes = {
-  vixl:['mcp','--workspace','.', '--offline'], 'writers-room':['mcp'], byauthorx:['mcp','--headless'], puppeteer:['mcp'],
+  vixl:['mcp','--workspace','.', '--offline'], 'writers-room':['mcp','--folder','.'], puppet:['mcp','--db','.cache/catalog/show.db'],
   blender:['--background','--factory-startup'], godot:['--headless'], pwsh:['-NoProfile','-NonInteractive'],
   bash:['--noprofile','--norc'], chromium:['--headless','--disable-background-networking','--user-data-dir=.browser-profile'],
   pdflatex:['-no-shell-escape'], cargo:['--offline'], dotnet:[], pytest:['-m','pytest'],
 };
 function executable(names, env) {
   for (const name of names) for (const folder of (env.PATH ?? env.Path ?? '').split(path.delimiter)) {
-    if (!path.isAbsolute(folder)) continue;
+    if (!path.isAbsolute(folder) || (WINDOWS && /[\\/]WindowsApps[\\/]?$/i.test(folder))) continue;
     for (const suffix of WINDOWS ? ['.exe','.com'] : ['']) {
       const file=path.join(folder,name+suffix);
       try { if (fs.statSync(file).isFile()) { fs.accessSync(file,fs.constants.X_OK); return file; } } catch {}
@@ -241,7 +241,24 @@ function preset(entry, env, folder) {
   const node=['ajv','axe-core','playwright'].includes(p);
   const names=python ? (WINDOWS ? ['python','python3']:['python3','python']) : node?['node']:
     p==='chromium'?['chromium','chromium-browser','google-chrome']:p==='FreeCADCmd'?['FreeCADCmd','freecadcmd']:[p];
-  const file=executable(names,env);
+  let file=python && env.TOGETHERNESS_PYTHON ? env.TOGETHERNESS_PYTHON : executable(names,env);
+  // Node installs .cmd shims on Windows. Resolve the installed script without a shell.
+  let script;
+  if (!file && WINDOWS && ['writers-room','puppet','npm','prettier','vitest','mmdc','lighthouse','biome'].includes(p)) {
+    const packageName={mmdc:'@mermaid-js/mermaid-cli',biome:'@biomejs/biome',puppet:'puppeteer-studio'}[p]??p;
+    for(const folder of (env.Path??env.PATH??'').split(path.delimiter).filter(d=>path.isAbsolute(d))){
+      const base=path.join(folder,'node_modules',packageName);
+      try {
+        const {bin}=JSON.parse(fs.readFileSync(path.join(base,'package.json'),'utf8'));
+        const target=path.resolve(base,typeof bin==='string'?bin:bin[p]);
+        if(target.startsWith(base+path.sep)&&fs.statSync(target).isFile()){
+          script=target;
+          file=executable(['node'],env);
+          break;
+        }
+      }catch{}
+    }
+  }
   if (!file) throw Error('Install '+names.join(' or ')+' on this machine and check again.');
   let prefix=prefixes[p]??[];
   let check=probes[p]??['--version'];
@@ -262,7 +279,8 @@ function preset(entry, env, folder) {
     if (fs.existsSync(path.join(folder,'go.mod'))) return preset(catalog.find(x=>x.program==='go'),env,folder);
     prefix=['--offline','--ignore-scripts'];
   }
-  return {file, prefix, check};
+  if(script) { prefix.unshift(script); check=[script,...check]; }
+  return {file, prefix, check, identity:script??file};
 }
 
 // A new stdio session cannot retain access to a file hidden since the last call.
@@ -524,10 +542,47 @@ export class Runner {
   catalogEnv(root, timezone) {
     const profile=path.join(root,'.cache','catalog');
     fs.mkdirSync(profile,{recursive:true});
-    return {...this.environment(),HOME:profile,USERPROFILE:profile,TMPDIR:profile,TEMP:profile,TMP:profile,
-      TZ:timezone??'UTC',MPLBACKEND:'Agg',VIXL_OFFLINE:'1',GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0',
+    let python;
+    const marker=path.join(this.state,'python-active');
+    if(fs.existsSync(marker)){
+      const id=fs.readFileSync(marker,'utf8');
+      if(/^[0-9a-f]{64}$/.test(id)) python=path.join(this.packs,'envs',id,WINDOWS?'Scripts/python.exe':'bin/python');
+    }
+    return {...this.environment(),...(python?{TOGETHERNESS_PYTHON:python}:{}),HOME:profile,USERPROFILE:profile,TMPDIR:profile,TEMP:profile,TMP:profile,
+      TZ:timezone??'UTC',MPLBACKEND:'Agg',VIXL_OFFLINE:'1',QT_QPA_PLATFORM:'offscreen',GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0',
       CALIBRE_CONFIG_DIRECTORY:profile, DOTNET_CLI_TELEMETRY_OPTOUT:'1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE:'1',
       MIKTEX_AUTOINSTALL:'0',NUGET_PACKAGES:path.join(this.packs,'nuget'),PIP_NO_INDEX:'1'};
+  }
+
+  python(args, executablePath) {
+    const env = this.environment();
+    const python = executablePath ?? executable(WINDOWS ? ['python','python3'] : ['python3','python'],env);
+    if(!python) throw Error('Install Python with venv and pip on the machine.');
+    const [command,argv]=this.shut([python,'-I',...args]);
+    const result=spawnSync(command,argv,{cwd:this.home,env,encoding:'utf8',timeout:90000,windowsHide:true});
+    if(result.status!==0) throw Error('Python setup failed. '+String(result.stderr??result.error??'').slice(-450));
+    return result.stdout;
+  }
+
+  async installWheels(files) {
+    if(!this.walls && await this.reachesInternet()) throw Error('Disconnect this machine from the internet before installing.');
+    if(!Array.isArray(files)||!files.length||files.length>64) throw Error('Invalid wheel list.');
+    const paths=files.map(([name,hash])=>{
+      if(!/^wheels\/[a-z0-9_.+-]+\.whl$/i.test(name)) throw Error('Only staged wheel files are supported.');
+      const file=this.packFile(name);
+      if(!fs.lstatSync(file).isFile()||hashOf(fs.readFileSync(file))!==hash) throw Error('Wheel checksum mismatch for '+name);
+      return file;
+    });
+    const id=hashOf(Buffer.from(JSON.stringify(files)));
+    const dest=path.join(this.packs,'envs',id);
+    const python=path.join(dest,WINDOWS?'Scripts/python.exe':'bin/python');
+    if(!fs.existsSync(path.join(dest,'ready'))){
+      this.python(['-m','venv','--clear',dest]);
+      this.python(['-m','pip','--isolated','install','--no-index','--only-binary=:all:','--disable-pip-version-check',...paths],python);
+      this.python(['-m','pip','check'],python);
+      fs.writeFileSync(path.join(dest,'ready'),JSON.stringify(files));
+    }
+    fs.writeFileSync(path.join(this.state,'python-active'),id);
   }
 
   async inspectEntry(key,timezone,signal) {
@@ -537,7 +592,7 @@ export class Runner {
     try {
       const env=this.catalogEnv(root,timezone);
       const launch=preset(entry,env,root);
-      const meta={file:launch.file,platform:process.platform,arch:process.arch};
+      const meta={file:launch.identity,platform:process.platform,arch:process.arch};
       if(entry.kind==='MCP server'){
         const {version,result}=await mcp(this,launch,root,env,null,signal);
         if(!result?.tools?.length) throw Error('This MCP server offered no tools.');
@@ -569,8 +624,13 @@ export class Runner {
       if (!entry) throw Error('Unknown workspace tool. Check the runner version.');
       env=this.catalogEnv(root,selection.timezone);
       const choice=preset(entry,env,root);
-      if (entry.program!=='npm' && choice.file!==selection.file) throw Error('The installation changed. Check it again before a new run.');
+      if(choice.identity!==selection.file && selection.file && (Object.hasOwn(samples,entry.program)||['python3','pytest'].includes(entry.program))) {
+        const old=path.relative(path.join(this.packs,'envs'),selection.file).split(path.sep).join('/');
+        if(/^[0-9a-f]{64}\/(Scripts\/python\.exe|bin\/python)$/.test(old)) choice.file=choice.identity=selection.file;
+      }
+      if (entry.program!=='npm' && choice.identity!==selection.file) throw Error('The installation changed. Check it again before a new run.');
       if(entry.kind==='MCP server') {
+        if (entry.program==='markitdown-mcp' && /https?:|ftp:|data:|file:|\\\\/i.test(JSON.stringify(selection.input))) throw Error('Only workspace paths can be converted.');
         const began=Date.now();
         const reply=await mcp(this,choice,root,env,{name:selection.action,arguments:selection.input},stopped);
         onOutput(Buffer.from(JSON.stringify(reply.result).slice(0,maxOutput)));
@@ -627,6 +687,12 @@ export class Runner {
     for await (const { header, body } of receive(socket)) {
       try {
         switch (header.do) {
+          case 'python_tags': {
+            const tags=this.python(['-c','from pip._vendor.packaging.tags import sys_tags; print("\\n".join(map(str,sys_tags())))']).trim().split(/\r?\n/);
+            await send(socket,{ok:true,tags});
+            break;
+          }
+          case 'python_install': await this.installWheels(header.files); await send(socket,{ok:true}); break;
           case 'inspect': await send(socket,{ok:true,entry:await this.inspectEntry(header.key,header.timezone,gone.signal)}); break;
           case 'hello': await send(socket, { ok: true, ...this.about(), internet: await this.reachesInternet() }); break;
           case 'need': await send(socket, { ok: true, missing: this.need(header.space, header.files) }); break;

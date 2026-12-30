@@ -6,6 +6,7 @@ import { LABELS } from '../server/decisions.js';
 import { leaderGuide } from '../server/leadership.js';
 import { FACTORY_DEFAULTS } from '../server/runner/limits.js';
 import { briefing, systemPrompt, type Briefing, type PromptAgent, type PromptRun } from '../server/runner/prompt.js';
+import { directory } from '../server/runner/demand.js';
 import { toolsFor } from '../server/runner/tools.js';
 import { cleanForm } from '../server/setups.js';
 import { GUIDE } from '../server/space.js';
@@ -114,6 +115,7 @@ function toolSection(): string[] {
   return [
     '## Tools',
     `A tool that is there steers as well as a sentence does. These are all of them, in the order agents are given them, with every description as it is sent. With nothing chosen on New run an agent has ${always.length}: ${always.map((tool) => `\`${tool.name}\``).join(', ')}.`,
+    ...directory([{schemas:[{name:'(added tool)',description:'(first 100 characters)',parameters:{type:'object',properties:{}}}]}]).flatMap(tool=>one(tool, 'With added tools described on demand.')),
     ...all.flatMap((tool) => one(tool, always.some((other) => other.name === tool.name) ? 'Always there.' : `With: ${[...new Set(from.get(tool.name) ?? [])].join('; ')}.`)),
     '### Descriptions that depend on the run',
     `\`post_message\` says this once there is another place to write (a diary, a global board, the shared workspace or private messages): "${posting.description}"`,

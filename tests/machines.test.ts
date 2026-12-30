@@ -38,7 +38,7 @@ describe('a machine', () => {
   it('checks the catalog on its assigned runner and imports only requested output',async()=>{
     let step=0;
     h=await harness({brain:()=>({toolCalls:[step++ ? waits : {name:'node_js',arguments:{args:['-e',"const fs=require('fs'); fs.writeFileSync('kept.txt','workspace');fs.writeFileSync('hidden.txt','no')"],keep:['kept.txt']}}]})});
-    const {code,port,server}=await machine();
+    const {code,port,server,runner}=await machine();
     const {id:machineId}=await h.api('POST','/machines',{name:'Lab',kind:'vm',address:'127.0.0.1',port,code});
     await h.api('POST','/workspaces',{name:'Lab',path:h.folder,machineId});
     const entries=await h.api('GET','/catalog');
@@ -58,6 +58,7 @@ describe('a machine', () => {
     expect(ended.outsideCalls[0]).toMatchObject({tool:'node_js',failed:false});
     expect(fs.readFileSync(path.join(h.folder,'kept.txt'),'utf8')).toBe('workspace');
     expect(fs.existsSync(path.join(h.folder,'hidden.txt'))).toBe(false);
+    await h.waitFor(()=>fs.readdirSync(runner.spaces).length===0,'catalog workspace removed');
     server.close();
     await add();
     expect((await h.api('GET','/tools')).tools.find((t:any)=>t.id===node.id).catalog.status).toBe('Offline');

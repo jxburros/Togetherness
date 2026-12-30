@@ -1,3 +1,4 @@
+import { prepareWheels } from './wheels.js';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -278,6 +279,18 @@ export class Machines {
   }
 
   /** Take one agent's copy away after its run. If the machine is off, it stays there until the machine is emptied. */
+  async installWheels(id:string,ids:string[]) {
+    const row=this.row(id);
+    const info=await this.once(row,{do:'python_tags'});
+    if(!Array.isArray(info.header.tags)) throw new InputError('Update the runner and install Python with pip first.');
+    const files=await prepareWheels(ids,info.header.tags);
+    await this.sendPack(id,files,()=>{});
+    const line=await Line.open(row);
+    try {
+      await line.ask({do:'python_install',files:files.map(f=>[f.path,f.hash])},null,180000);
+    } finally {line.close();}
+  }
+
   async catalog() { return (await runner()).catalog; }
 
   async inspect(id:string,key:string) {
@@ -337,6 +350,12 @@ export class Machines {
       const notes: string[] = [];
       const back: { changed: string[]; kept: string[] } = { changed: [], kept: [] };
       const bring = [...listed(header.changed).filter((one) => known.has(one.path) && (!request.selection || wanted(one.path,request.keep))).map((one) => ({ ...one, into: 'changed' as const })), ...made.filter((one) => wanted(one.path, request.keep)).map((one) => ({ ...one, into: 'kept' as const }))];
+      if(request.selection) for(let i=bring.length-1;i>=0;i--) {
+        if(/\.(?:db|sqlite3?)(?:-wal|-shm|-journal)?$/i.test(bring[i]!.path)) {
+          notes.push('Database copies stay on the machine. Export a document or JSON instead.');
+          bring.splice(i,1);
+        }
+      }
       if (bring.length > MAX_FILES_BACK) notes.push(`Only ${MAX_FILES_BACK} files are brought back after one command; ${bring.length - MAX_FILES_BACK} were left on the machine.`);
       for (const one of bring.slice(0, MAX_FILES_BACK)) {
         if (one.bytes > MAX_FILE_BACK) { notes.push(`${one.path} is larger than ${MAX_FILE_BACK / 1024 / 1024} MB and was left on the machine.`); continue; }

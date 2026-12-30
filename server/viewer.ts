@@ -251,7 +251,7 @@ export function findBrowser(env: NodeJS.ProcessEnv = process.env, platform: Node
     for (const name of ['Google Chrome', 'Microsoft Edge', 'Chromium']) candidates.push(`/Applications/${name}.app/Contents/MacOS/${name}`);
   } else {
     for (const name of ['google-chrome-stable', 'google-chrome', 'microsoft-edge-stable', 'microsoft-edge', 'chromium', 'chromium-browser']) {
-      for (const dir of (env.PATH ?? '').split(':')) if (path.isAbsolute(dir)) candidates.push(path.join(dir, name));
+      for (const dir of (env.PATH ?? '').split(':')) if (path.posix.isAbsolute(dir) && path.isAbsolute(dir)) candidates.push(path.join(dir, name));
     }
   }
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;

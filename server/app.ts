@@ -20,6 +20,7 @@ import { Libraries } from './libraries.js';
 import { prunePictures, readPicture } from './pictures.js';
 import { instanceId } from './instance.js';
 import { ensureDataDir, resolveDataDir, findAppFile } from './paths.js';
+import { wheelEntries } from './wheels.js';
 import { Catalog } from './catalog.js';
 import { OutsideTools } from './outside-tools.js';
 import { InputError, presets, Providers } from './providers.js';
@@ -305,6 +306,14 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   // ---- the user's own tools ----
   // Adding one means starting a program, so that is only for whoever sits at this computer.
   const atHere = (req: Request) => { if (!isHere(req)) throw new InputError('Programs can only be added or changed in a browser on the computer the app runs on, not on this device.'); };
+  api.post('/catalog/wheels',wrap(async req=>{
+    atHere(req);
+    const ids=wheelEntries.filter(id=>Array.isArray(req.body?.ids)&&req.body.ids.includes(id));
+    if(!ids.length) throw new InputError('Choose supported Python packages.');
+    const machineId=String(req.body?.machineId??'');
+    await runs.machines.installWheels(machineId,ids);
+    await catalog.add({ids,machineId});
+  }));
   api.get('/catalog',wrap(()=>catalog.list()));
   api.post('/catalog',wrap(req=>{ atHere(req); return catalog.add(req.body??{}); }));
   api.get('/tools', wrap((req) => ({ ...outside.state(), canChange: isHere(req) })));

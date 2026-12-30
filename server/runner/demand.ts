@@ -11,7 +11,7 @@ export function onDemand(kits: Kit[], choice: unknown, led: boolean) {
   return choice === 'demand' || kits.reduce((n,k) => n+JSON.stringify(k.schemas).length+k.instructions.length,0) > 12000;
 }
 
-export function directory(kits: Kit[]): ToolSchema[] {
+export function directory(kits: Array<Pick<Kit,'schemas'>>): ToolSchema[] {
   const index = kits.flatMap(k => k.schemas.map(s => s.name+' — '+s.description.replace(/\s+/g,' ').slice(0,100)));
   return [{
     name: 'open_tools', description: 'Return descriptions, instructions and parameters for these added tools by name.\n'+index.join('\n'),

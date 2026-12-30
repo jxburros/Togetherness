@@ -22,6 +22,7 @@ export interface FakeRequest {
 }
 
 export interface FakeReply {
+  truncated?: boolean;
   text?: string;
   toolCalls?: Array<{ name: string; arguments: Record<string, unknown> }>;
   /** Respond with this HTTP status instead of a completion. */
@@ -158,7 +159,7 @@ export async function startFakeProvider(options: { port?: number; brain?: Brain;
         if (delay) await wait(delay);
       }
     }
-    send(frame({}, reply.toolCalls?.length ? 'tool_calls' : 'stop'));
+    send(frame({}, reply.truncated ? 'length' : reply.toolCalls?.length ? 'tool_calls' : 'stop'));
     if (!reply.omitUsage) {
       const usage = reply.usage ?? { prompt_tokens: Math.ceil(raw.length / 4), completion_tokens: Math.ceil(outputChars / 4) };
       send({ id, object: 'chat.completion.chunk', model: request.model, choices: [], usage: { ...usage, total_tokens: usage.prompt_tokens + usage.completion_tokens } });

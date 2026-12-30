@@ -6,7 +6,7 @@ import type {FoldersState} from './Folders';
 import type {OutsideTool} from './Tools';
 
 export interface CatalogItem {
-  id:string; name:string; program:string; kind:string; location:'Host'|'Workspace'; setup:string;
+  wheels?:boolean; id:string; name:string; program:string; kind:string; location:'Host'|'Workspace'; setup:string;
   machineId?:string|null; machineName?:string; status?:string; action?:string; file?:string;
 }
 
@@ -29,6 +29,7 @@ export function CatalogPicker({installed}:{installed:OutsideTool[]}) {
     setKeys({});
     select(chosen.filter(x=>!ids.includes(x)));
   });
+  const bundles=entries.filter(e=>e.wheels&&chosen.includes(e.id)).map(e=>e.id);
   const toggle=(id:string)=>select(chosen.includes(id)?chosen.filter(x=>x!==id):[...chosen,id]);
   const rows=entries.filter(e=>[e.name,e.kind,e.location,e.program].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
   const registered=installed.filter(t=>t.catalog);
@@ -54,6 +55,13 @@ export function CatalogPicker({installed}:{installed:OutsideTool[]}) {
         <input className="grow" type="search" aria-label="Search tools" placeholder="Search by name, kind or location" value={search} onChange={e=>filter(e.target.value)}/>
         <button className="btn primary" disabled={!chosen.length||action.busy} onClick={()=>add(chosen)}>{action.busy?'Checking…':'Add selected ('+chosen.length+')'}</button>
       </div>
+      {bundles.length>0 && <div className="outside-tool">
+        <p>Download prebuilt Python wheels and dependencies from PyPI on this host. Verify and install them offline on {machine?.name} in a new isolated environment. Include every Python library you want together. Recheck Python tools after switching environments.</p>
+        <button className="btn" disabled={action.busy||!machine} onClick={()=>action.run(async()=>{
+          await api('POST','/catalog/wheels',{ids:bundles,machineId:selected});
+          select(chosen.filter(id=>!bundles.includes(id)));
+        })}>Prepare offline bundle and install ({bundles.length})</button>
+      </div>}
       <p className="small muted">{rows.length} matches · Workspace presets need commands enabled. A shell can use other installed software.</p>
       <ul className="list" style={{maxHeight:'52vh',overflowY:'auto'}}>
         {rows.map(e=>{

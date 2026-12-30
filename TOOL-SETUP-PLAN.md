@@ -4,6 +4,12 @@
 
 The workspace is the isolated machine assigned to a project. The host runs Togetherness and handles online requests. Each tool has one execution location. A missing workspace tool stays unavailable until the workspace is ready.
 
+## Implementation status in 0.28.0
+
+All entries are in the picker. Checks and calls use the updated runner or the two host APIs. Workspace presets currently require command access. Readiness ranges from executable checks to sample operations and MCP discovery. The integration suite exercises paired Node.js, grants, offline state, selected output and cleanup. It does not certify the 69 installations. Go and Rust transfers and selected Python wheel bundles are available. Other applications and their data still need staging.
+
+Remaining work includes application-specific data and license setup, project version selection, broader bundle support, restricted operations with commands off, shared single-writer database sessions, and large exports with progress. MCP sessions currently last one invocation. Run-local databases stay on the machine. Return JSON exports to share them between agents.
+
 ## Adding tools in Settings
 
 1. Open **Settings → Your tools → Add tools**. Default to the current workspace’s paired machine. If none is paired, offer **Add a machine** inline. Host tools remain available separately.

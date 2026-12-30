@@ -300,6 +300,28 @@ This is your opening turn. Your teammates have already started.
 
 A tool that is there steers as well as a sentence does. These are all of them, in the order agents are given them, with every description as it is sent. With nothing chosen on New run an agent has 13: `list_files`, `read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `search_files`, `compare_versions`, `read_media`, `post_message`, `respond_to_post`, `check_clock`, `finish_turn`.
 
+### `open_tools`
+
+_With added tools described on demand._
+
+```
+Return descriptions, instructions and parameters for these added tools by name.
+(added tool) — (first 100 characters)
+```
+
+- `names` (list of string, required)
+
+### `use_tool`
+
+_With added tools described on demand._
+
+```
+Run one added tool by name with its arguments, whether or not it has been opened.
+```
+
+- `name` (string, required)
+- `arguments` (object, required)
+
 ### `list_files`
 
 _Always there._
@@ -915,7 +937,7 @@ Notes, reminders and warnings that are put in front of one agent.
 - It never got a turn, so it has nothing to report on.
 - The app closed before the answer came.
 
-### Refusals (344)
+### Refusals (345)
 
 The answer to a tool call that was not carried out. Only the agent that made the call sees it.
 
@@ -947,6 +969,7 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - Canceled: the run or this provider was stopped.
 - Nothing was run. Files can be kept once the opening round is over; until then leave out keep.
 - This tool needs its assigned machine and commands enabled.
+- Use paths inside the workspace.
 - No web access for this run.
 - Connect this service in Your tools.
 - The team has reached its web page limit.

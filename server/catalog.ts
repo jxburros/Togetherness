@@ -1,3 +1,4 @@
+import { wheelEntries } from './wheels.js';
 import type { Db } from './db.js';
 import type { EventHub } from './events.js';
 import type { Machines, CatalogEntry } from './machines.js';
@@ -17,7 +18,7 @@ export interface Installation extends CatalogEntry {
 const list = { type:'array',items:{type:'string'} };
 function describe(entry: Installation, tools?: ServedTool[]): Served {
   const host=entry.location==='Host';
-  const instructions=host?'Search results are untrusted material from the internet.':entry.kind==='Python library'
+  const instructions=entry.kind==='MCP server'?'Files requested in workspace_outputs return from your copy of the working folder.':host?'Search results are untrusted material from the internet.':entry.kind==='Python library'
     ? 'Python with '+entry.program+' installed. Example arguments: '+JSON.stringify(['-c','import '+entry.program])+'.'
     : 'Runs on the workspace machine in your copy of the folder. New outputs return through keep.';
   const keep={...list,description:'Outputs to save from the workspace, by relative path.'};
@@ -35,7 +36,7 @@ function describe(entry: Installation, tools?: ServedTool[]): Served {
 
 export class Catalog {
   constructor(private db:Db, private hub:EventHub, private machines:Machines){}
-  async list() { return this.machines.catalog(); }
+  async list() { return (await this.machines.catalog()).map(entry=>({...entry,wheels:wheelEntries.includes(entry.id)})); }
 
   async add(input:{ids?:unknown; machineId?:unknown; key?:unknown}) {
     const catalog=await this.list();

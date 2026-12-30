@@ -44,6 +44,31 @@ async function files(route: string): Promise<Map<string, string>> {
 const text = (all: Map<string, string>) => [...all.values()].join('\n');
 
 describe('exporting parts of a run', () => {
+  it('replays trims, dropped turns, cut-off replies and a team brought back', async () => {
+    const read={name:'read_file',arguments:{path:'big.txt'}};
+    const finish=(action:string)=>({name:'finish_turn',arguments:{action}});
+    const context={status:400,error:{code:'context_length_exceeded',message:'maximum context length exceeded'}};
+    const replies=[
+      {toolCalls:[read,finish('continue')]},
+      context, context,
+      {truncated:true,text:'part...',toolCalls:[read]},
+      {toolCalls:[read,finish('wait')]},
+      {toolCalls:[finish('wait')]},
+    ];
+    h=await harness({brain:()=>replies.shift()??{toolCalls:[finish('wait')]}});
+    fs.writeFileSync(path.join(h.folder,'big.txt'),'Long file.\n'.repeat(500));
+    const ada=await h.addAgent('Ada',await h.addConnection('Fake'));
+    const {id}=await h.api('POST','/runs',{directive:'Read.',agentIds:[ada],folder:h.folder});
+    await runEnded(h,id);
+    await h.api('POST','/runs/'+id+'/reassemble',{body:'Read again.'});
+    await runEnded(h,id);
+    const data=JSON.parse((await files('/runs/'+id+'/export')).get('run.json')!);
+    const calls=[...replay(data,data.agents[0],0)];
+    expect(data.transcript.filter((r:any)=>r.kind==='change').map((r:any)=>r.content.action)).toEqual(['trim','drop turns','restart']);
+    expect(calls.some(c=>c.reply?.content.truncated)).toBe(true);
+    expect(calls.map(c=>prompt(c).messages)).toEqual(h.fake.requests.map(r=>r.messages));
+  });
+
   it('replays actual provider requests and makes identical studies', async () => {
     const ids = await team();
     const {run:{id}}=await run([...ids]);
