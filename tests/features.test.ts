@@ -171,10 +171,10 @@ describe('adjustable limits', () => {
     const agent = await h.addAgent('Ada', conn);
     const { id } = await h.api('POST', '/runs', {
       directive: 'Work.', agentIds: [agent], folder: h.folder,
-      maxCalls: 50, maxMinutes: 7, costSoft: 1.5, costHard: 2, turnSteps: 3, retries: 0, boardWindow: 4, digestSeconds: 5, openingSeconds: 60, secondChanceSeconds: 30, maxFileKb: 64, maxPostChars: 200, maxListEntries: 25, maxWebPages: 9,
+      maxCalls: 50, maxMinutes: 7, costSoft: 1.5, costHard: 2, turnSteps: 3, retries: 0, boardWindow: 4, digestSeconds: 5, openingSeconds: 60, secondChanceSeconds: 30, maxFileKb: 64, maxReadChars: 1200, maxPostChars: 200, maxListEntries: 25, maxWebPages: 9,
     });
     const started = await state(id);
-    expect(started.run.limits).toEqual({ maxCalls: 50, maxMinutes: 7, costSoft: 1.5, costHard: 2, turnSteps: 3, retries: 0, boardWindow: 4, digestSeconds: 5, openingSeconds: 60, secondChanceSeconds: 30, maxFileKb: 64, maxPostChars: 200, maxListEntries: 25, maxWebPages: 9 });
+    expect(started.run.limits).toEqual({ maxCalls: 50, maxMinutes: 7, costSoft: 1.5, costHard: 2, turnSteps: 3, retries: 0, boardWindow: 4, digestSeconds: 5, openingSeconds: 60, secondChanceSeconds: 30, maxFileKb: 64, maxReadChars: 1200, maxPostChars: 200, maxListEntries: 25, maxWebPages: 9 });
     // The 300-character post is over this run's 200-character limit.
     const ended = await runEnded(h, id);
     expect(ended.posts).toHaveLength(0);
@@ -187,8 +187,8 @@ describe('adjustable limits', () => {
     const { id: second } = await h.api('POST', '/runs', { directive: 'Work.', agentIds: [await h.addAgent('Ada', conn2)], folder: h.folder });
     // No overrides: 40 calls per agent and the other factory defaults.
     expect((await state(second)).run.limits).toMatchObject({ maxCalls: 500, maxMinutes: 45, turnSteps: 20, retries: 2, digestSeconds: 90 });
-    await h.api('POST', `/runs/${second}/limits`, { turnSteps: 30, retries: 5, maxFileKb: 2048, digestSeconds: 0, maxCalls: 400 });
-    expect((await state(second)).run.limits).toMatchObject({ maxCalls: 400, turnSteps: 30, retries: 5, maxFileKb: 2048, digestSeconds: 0, maxMinutes: 45 });
+    await h.api('POST', `/runs/${second}/limits`, { turnSteps: 30, retries: 5, maxFileKb: 2048, maxReadChars: 0, digestSeconds: 0, maxCalls: 400 });
+    expect((await state(second)).run.limits).toMatchObject({ maxCalls: 400, turnSteps: 30, retries: 5, maxFileKb: 2048, maxReadChars: 0, digestSeconds: 0, maxMinutes: 45 });
     await expect(h.api('POST', `/runs/${second}/limits`, { maxCalls: 0 })).rejects.toThrow(/Model calls/);
     await h.api('POST', `/runs/${second}/stop`);
 

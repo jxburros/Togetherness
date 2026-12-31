@@ -22,6 +22,26 @@ const SINCE = {
 };
 const before = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'as-before-0.21.1.json'), 'utf8')) as { tools: Record<string, unknown[]>; prompts: string[]; briefing: string; update: string };
 
+// The read_file contract changed with ranged reads and repeated text handling.
+// Keep the original fixture and compare every other field, including prompt JSON.
+const rangedRead = {
+  name: 'read_file',
+  description: 'Read a text file from the working folder. Returns whole lines and the revision of the entire file. A long result can continue at the line given.',
+  parameters: {type:'object', properties:{
+    path:{type:'string',description:'Path relative to the working folder, e.g. "src/app.js".'},
+    again:{type:'boolean',description:'Return the text even when it is already in your conversation.'},
+    from_line:{type:'integer',description:'First line to return, starting at 1.'},
+    to_line:{type:'integer',description:'Last line to return, inclusive.'},
+  },required:['path']},
+};
+for (const tools of Object.values(before.tools)) {
+  const i = tools.findIndex((t:any)=>t.name==='read_file');
+  if (i<0) continue;
+  const printed=(t:any)=>'- '+t.name+': '+t.description+'\n  parameters: '+JSON.stringify(t.parameters);
+  before.prompts = before.prompts.map(p=>p.replace(printed(tools[i]),printed(rangedRead)));
+  tools[i]=rangedRead;
+}
+
 describe('a run with none of this chosen', () => {
   it('gives agents the same tools as before', () => {
     for (const [name, set] of Object.entries(TOOL_SETS)) {

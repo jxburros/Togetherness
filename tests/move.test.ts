@@ -115,7 +115,7 @@ describe('moving to another computer', () => {
   it('leaves out the keys and folders it is told to, and takes nothing that belongs to the old computer', async () => {
     const { run, project } = await old();
     h!.app.db.setSetting('access.password', { salt: 'old', hash: 'old' });
-    h!.app.db.run("INSERT INTO outside_tools VALUES ('t', 'Tool', '/bin/sh', '[]', '[]', '[]', '[]', 0, 0)");
+    h!.app.db.run("INSERT INTO outside_tools (id,name,command,args,endings,off,served,checked_at,created_at) VALUES ('t', 'Tool', '/bin/sh', '[]', '[]', '[]', '[]', 0, 0)");
     const { folders } = await h!.api('GET', '/move');
     const { data } = await download(h!.app, `without=${folders.map((folder: any) => folder.id).join(',')}`);
     const plain = zlib.gunzipSync(data);

@@ -35,6 +35,122 @@ async function machine() {
 const waits = { name: 'finish_turn', arguments: { action: 'wait' } };
 
 describe('a machine', () => {
+  it('offers only fixed library operations with command access off', async () => {
+    let step = 0;
+    const seen: string[][] = [];
+    h = await harness({brain:req => {
+      seen.push((req.tools as any[]).map(t=>t.function.name));
+      return {toolCalls:[step++ ? waits : {name:'numpy',arguments:{values:[1,2,3]}}]};
+    }});
+    const {code,port,runner} = await machine();
+    expect(()=>runner.fixed('numpy','file',{values:[1],args:['-c','bad']})).toThrow(/unexpected/);
+    expect(()=>runner.fixed('pint','file',{value:1,from:'1+2',to:'meters'})).toThrow(/unexpected/);
+    expect(()=>runner.fixed('networkx','file',{source:'a',target:'b',edges:[[1,2]]})).toThrow(/unexpected/);
+    runner.inspectEntry = async () => ({file:'test-python',version:'1',status:'Ready'});
+    const sent:unknown[]=[];
+    runner.fixed = (...args:unknown[]) => { sent.push(args); return {mean:2}; };
+    const {id:machineId}=await h.api('POST','/machines',{name:'Lab',kind:'vm',address:'127.0.0.1',port,code});
+    await h.api('POST','/workspaces',{name:'Lab',path:h.folder,machineId});
+    await h.api('POST','/catalog',{machineId,ids:['numpy']});
+    const tool=(await h.api('GET','/tools')).tools[0];
+    const ada=await h.addAgent('Ada',await h.addConnection('Fake'));
+    const {id}=await h.api('POST','/runs',{directive:'Test',agentIds:[ada],folder:h.folder,tools:{[tool.id]:true},commands:false});
+    const state=await runEnded(h,id);
+    expect(sent).toEqual([['numpy','test-python',{values:[1,2,3]}]]);
+    expect(state.outsideCalls[0]).toMatchObject({tool:'numpy',failed:false});
+    expect(seen.flat()).toContain('numpy');
+    expect(seen.flat()).not.toContain('run_command');
+    expect(runner.sent.size).toBe(0);
+  },30000);
+
+  it('exports only named large renders and keeps downloads out of agent files', async () => {
+    let step = 0;
+    const script = "const fs=require('fs');for(const name of ['scene.wav','skip.wav','bad.wav']){fs.writeFileSync(name,name==='bad.wav'?'not audio':'RIFF0000WAVE');fs.truncateSync(name,26*1024*1024)}";
+    h = await harness({brain:()=>({toolCalls:[step++ ? waits : {name:'node_js',arguments:{
+      args:['-e',script],keep:['scene.wav','bad.wav','*.wav'],
+    }}]})});
+    const { code, port, runner } = await machine();
+    const { id:machineId } = await h.api('POST','/machines',{name:'Lab',kind:'vm',address:'127.0.0.1',port,code});
+    await h.api('POST','/workspaces',{name:'Lab',path:h.folder,machineId});
+    await h.api('POST','/catalog',{machineId,ids:['node_js']});
+    const node = (await h.api('GET','/tools')).tools[0];
+    const ada = await h.addAgent('Ada',await h.addConnection('Fake'));
+    const {id} = await h.api('POST','/runs',{directive:'Test',agentIds:[ada],folder:h.folder,tools:{[node.id]:true},commands:true});
+    const end = await runEnded(h,id);
+    expect(end.renders).toMatchObject([{agent:'Ada',name:'scene.wav',ready:true,bytes:26*1024*1024}]);
+    expect(fs.existsSync(path.join(h.folder,'scene.wav'))).toBe(false);
+    await h.waitFor(()=>fs.readdirSync(runner.spaces).length===0,'workspace removed');
+    const file = end.renders[0].id;
+    const route = '/runs/'+id+'/renders/'+file;
+    await expect(h.api('GET','/runs/other/renders/'+file)).rejects.toThrow(/unavailable/);
+    const response = await fetch(h.app.url+'/api'+route);
+    expect(response.headers.get('content-disposition')).toContain('attachment');
+    expect((await response.arrayBuffer()).byteLength).toBe(26*1024*1024);
+    await h.api('DELETE',route);
+    await expect(h.api('GET',route)).rejects.toThrow(/unavailable/);
+  }, 60000);
+
+  it('serializes show writers, isolates other shows and releases cancelled or failed turns', async () => {
+    const runner = new Runner(tempDir('shows'));
+    const show = 'show-' + crypto.randomUUID();
+    const other = 'show-' + crypto.randomUUID();
+    const signal = new AbortController().signal;
+    const cancel = new AbortController();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const events: string[] = [];
+    const first = runner.withShow(show, signal, async (db: string) => {
+      events.push('first');
+      fs.writeFileSync(db, 'scene one');
+      await gate;
+      events.push('exit');
+    });
+    const skipped = runner.withShow(show, cancel.signal, () => events.push('cancelled'));
+    cancel.abort();
+    const broken = runner.withShow(show, signal, () => { throw Error('bad operation'); });
+    const last = runner.withShow(show, signal, (db: string) => {
+      events.push('last');
+      return fs.readFileSync(db, 'utf8');
+    });
+    await runner.withShow(other, signal, (db: string) => expect(fs.existsSync(db)).toBe(false));
+    expect(events).toEqual(['first']);
+    release();
+    await Promise.all([first, expect(skipped).rejects.toThrow(), expect(broken).rejects.toThrow('bad operation'), expect(last).resolves.toBe('scene one')]);
+    expect(events).toEqual(['first', 'exit', 'last']);
+    expect(runner.writers.size).toBe(0);
+    runner.wipe(show);
+    expect(fs.existsSync(runner.space(show))).toBe(false);
+    await expect(runner.withShow('../escape', signal, () => {})).rejects.toThrow();
+  });
+
+  it('checks the catalog on its assigned runner and imports only requested output',async()=>{
+    let step=0;
+    h=await harness({brain:()=>({toolCalls:[step++ ? waits : {name:'node_js',arguments:{args:['-e',"const fs=require('fs'); fs.writeFileSync('kept.txt','workspace');fs.writeFileSync('hidden.txt','no')"],keep:['kept.txt']}}]})});
+    const {code,port,server,runner}=await machine();
+    const {id:machineId}=await h.api('POST','/machines',{name:'Lab',kind:'vm',address:'127.0.0.1',port,code});
+    await h.api('POST','/workspaces',{name:'Lab',path:h.folder,machineId});
+    const entries=await h.api('GET','/catalog');
+    expect(new Set(entries.map((e:any)=>e.id)).size).toBe(71);
+    expect(entries.filter((e:any)=>e.location==='Host')).toHaveLength(2);
+    const add=()=>h!.api('POST','/catalog',{machineId,ids:['node_js','openalex','web_search','node_js']});
+    await add();await add();
+    const {tools}=await h.api('GET','/tools');
+    expect(tools.length).toBe(3);
+    const node=tools.find((t:any)=>t.catalog.id==='node_js');
+    expect(node.catalog).toMatchObject({machineId,status:'Ready'});
+    const ada=await h.addAgent('Ada',await h.addConnection('Fake'));
+    const form={directive:'Test',agentIds:[ada],folder:h.folder,tools:{[node.id]:true}};
+    await expect(h.api('POST','/runs',form)).rejects.toThrow(/commands/);
+    const {id}=await h.api('POST','/runs',{...form,commands:true});
+    const ended=await runEnded(h,id);
+    expect(ended.outsideCalls[0]).toMatchObject({tool:'node_js',failed:false});
+    expect(fs.readFileSync(path.join(h.folder,'kept.txt'),'utf8')).toBe('workspace');
+    expect(fs.existsSync(path.join(h.folder,'hidden.txt'))).toBe(false);
+    await h.waitFor(()=>fs.readdirSync(runner.spaces).length===0,'catalog workspace removed');
+    server.close();
+    await add();
+    expect((await h.api('GET','/tools')).tools.find((t:any)=>t.id===node.id).catalog.status).toBe('Offline');
+  });
   it('is added with its address and pairing code, and only then', async () => {
     h = await harness();
     const { code, port } = await machine();

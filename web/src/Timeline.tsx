@@ -7,7 +7,7 @@ import { AXIS, LABEL, LINE, fitted, layOut, most, placeOf, readable, spotAt, thr
 /** What a post's author had in front of it; see server/seen.ts. */
 interface Seen {
   postId: number; gatheredAt: number; turn: number; full: number[]; alert: number[]; available: number[]; meanwhile: number[]; after: number;
-  files: { full: Array<{ path: string; revision: string }>; alert: string[]; meanwhile: Array<{ path: string; by: string }> };
+  files: { part: Array<{ path: string; revision: string; lines: string }>; full: Array<{ path: string; revision: string }>; alert: string[]; meanwhile: Array<{ path: string; by: string }> };
   earlier: Array<{ at: number; what: string }>;
 }
 
@@ -537,6 +537,7 @@ function Details({ item, seen, loading, items, agentOf, onChoose, onRead, onClos
         {seen ? (
           <>
             {refs(`In front of ${item.name}`, 'front', seen.full, seen.files.full.map((file) => file.path))}
+            {refs('Part of it', 'front', [], seen.files.part.map(file => file.path+' ('+file.lines+')'))}
             {refs('Alert only, not opened', 'alert', seen.alert, seen.files.alert)}
             {refs('There, but no alert', 'open', seen.available)}
             {refs(`Arrived while ${item.name} was writing`, 'later', seen.meanwhile, seen.files.meanwhile.map((file) => `${file.path} (${file.by})`))}

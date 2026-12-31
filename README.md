@@ -508,7 +508,7 @@ Per connection you also set **Requests at once** (1 to 25) and the two dollar ca
 | Tool | Behaviour |
 |---|---|
 | `list_files` | Paths inside the folder with sizes and current revisions. |
-| `read_file` | A text file's content and its revision. |
+| `read_file` | A whole file or inclusive `from_line` and `to_line` with the file revision. Longest read defaults to 40,000 characters and 0 disables it. Partial reads remain partial in reviews. A repeat over 4,000 characters can refer back to text still in context. `again: true` returns the text. |
 | `write_file` | Create a file, or replace one against the revision the agent read. |
 | `edit_file` | Replace exact text in an existing file against a revision, without resending the file. |
 | `delete_file` | Delete a file against the revision the agent read. The content is kept and can be restored. |
@@ -576,6 +576,24 @@ The run's page keeps the recording, with sound, under **What agents saw and hear
 - **OpenAI models** that take audio, such as GPT-6.3 Astra, hear the sound. They get no video, and no FLAC files with `read_media`, because the interface the app uses for them does not take those.
 
 ### Your tools
+
+**Add tools** searches 71 presets. Pair the machine in Settings, assign it to a workspace, and use the runner supplied with this version. Catalog checks run on that machine. A previous custom installation stays separate. To move Vixl, check its workspace entry and choose the new registration on future runs. A check runs a sample or a version command, or asks an MCP server for its actions. It cannot certify every operation.
+
+Use runner 1.2.0 from Settings on the matching workspace machine. With **Run commands** off, the only available workspace operations are summary statistics (NumPy), an unweighted shortest path (NetworkX) and conversion between two named units (Pint). They accept data only and run in a fresh folder. Other workspace presets require **Run commands**. They use argument arrays and save only requested output paths (`keep` or `workspace_outputs` for MCP). The normal transfer limit is 25 MB per file with additional limits on what the working folder accepts. A shell can reach installed tools even when their presets are hidden. Use a disposable machine isolated from the internet. A development tool or library can run arbitrary code there. Use **Prepare offline bundle** for Go and Rust packages. Selecting supported Python libraries also offers a wheel bundle. The host downloads prebuilt packages from PyPI for the paired Python and checks hashes. The runner installs only those wheels in a separate offline environment. Select all the libraries needed together. Other programs and data must already be installed on the workspace and visible to the runner.
+
+**Large renders.** Name a new media file or PDF exactly in `keep` or `workspace_outputs`. For files over 25 MiB, open **Files → Large renders** to see progress, download the result or remove the host copy. Limits are 512 MiB per file, 2 GiB per run and 4 GiB across runs. A folder or wildcard never starts a large transfer. These downloads stay separate from the working folder, agent input, ordinary exports and computer moves. They persist after the workspace copy is cleared. Remove them separately when finished.
+
+**Manual transfer.** Use this when the machine cannot connect during setup. Only import packages from your own trusted host. Checksums detect transfer errors. They do not authenticate the publisher.
+
+1. For Go or Rust, fetch the selected list under **Settings → Libraries**, then choose **Download bundle**.
+2. For Python, run `node togetherness-runner.mjs --python-profile python.json` on the machine. Under **Add tools → Transfer Python libraries without a connection**, load that profile on the host, select all required packages together and download the bundle.
+3. Copy the .tgpack file to the disconnected machine. With the runner stopped, run `node togetherness-runner.mjs --import-bundle FILE.tgpack`. Use the same `--dir` you normally use. Start the runner and check the tools again after reconnecting the private link. Live calls still need that link.
+
+Puppeteer shares one show database among agents granted the tool in a run. Calls wait for the previous writer to exit. Use JSON exports for anything you want to keep. SQLite and DuckDB open a private working database in each agent's copy. The runner clears these databases at run end when connected.
+
+**Web search** uses Brave Search. **OpenAlex** searches works. Save a key on the host and check the connection with a sample search, which may use provider quota. Both require web permissions on the run and use its page limit. The query is visible in the web log. The keys stay on this computer and are omitted from transfers.
+
+**Descriptions of your tools** on New run offers the full list or a short directory with `open_tools` and `use_tool`. Automatic uses the directory above about 3,000 tokens per agent. Agents led by a decision model always have the full list.
 
 You can give agents programs of your own, such as [Vixl](https://github.com/jxburros/Vixl), to do what they otherwise cannot. Agents get none unless you choose so for a run.
 
@@ -991,6 +1009,12 @@ The report also says which part each agent had (team, standby and who activated 
 What you leave out is also left out of the report and the data. In the data, transcripts come with the [record of what each call had in front of it](#who-had-seen-what). A transcript also holds the tools the agent was given, with their descriptions as they were sent and in that order. Two parts repeat some of the others: a transcript has everything its agent wrote and read, and the activity log has a line for each thing that happened. The report and the data always start with the run's directive and team.
 
 Transcripts are stored from this version on. An export of an older run has its posts, file changes and activity, and says that the transcripts are missing. The app asks for readable reasoning from OpenAI, Google and Claude 5 and later; what comes back is usually the provider's summary, not the raw reasoning. OpenAI may require a verified organization for it. Claude 4 models are not asked, because asking would switch their reasoning on; other providers' reasoning is kept when they send it. If a provider refuses, the call is repeated without asking and the activity log says so. Replies cut off by Stop Now, a cap or an error are kept as far as they got. The export holds no API keys, but it does hold everything the agents read; look through it before you share it.
+
+### Study an export offline
+
+Include **Data** and **Transcripts**. Add the log for reported usage, changes for static checks, and the board for post references. From a source checkout with dependencies installed, run `npm run study -- path/to/run.json study-folder` with a new directory. Append more run.json paths to compare profiles and costs across runs. Use `npm run study -- path/to/run.json prompt A1.T1.C1` to reconstruct one request. Provider-specific hidden state and media cannot be rebuilt. Older exports have inferred boundaries.
+
+Open study.md for the narrative, corpus.jsonl for records and analysis.json for estimates, language and behavior clues, and line attribution. These are leads for review. A missing dependency may simply be absent from the export. Python syntax checks need a local Python executable. Agent programs are never executed. The output includes private instructions, secrets, file contents and replies. Keep it private.
 
 ## How agents look
 

@@ -13,6 +13,7 @@ export interface LimitValues {
   openingSeconds: number;
   secondChanceSeconds: number;
   maxFileKb: number;
+  maxReadChars: number;
   maxPostChars: number;
   maxListEntries: number;
   maxWebPages: number;
@@ -42,14 +43,15 @@ const FIELDS: Record<string, Field> = {
   openingSeconds: { label: 'First post (seconds)', hint: 'How long each agent has for its first post before the next one goes.', step: 'any' },
   secondChanceSeconds: { label: 'Second chance (seconds)', hint: 'How long an agent that missed its first post has when asked again.', step: 'any' },
   boardWindow: { label: 'Board posts per briefing', hint: 'Recent posts shown at the start of a turn, besides notifications, when agents get posts in full.' },
+  maxReadChars: { label: 'Longest read (characters)', hint: 'Whole lines, at least one. Set to 0 for unlimited.' },
   maxFileKb: { label: 'Largest file (KB)', hint: 'Bigger files cannot be read or written by agents.' },
   maxPostChars: { label: 'Longest post (characters)', hint: 'Longer content belongs in a file.' },
   maxListEntries: { label: 'Files listed', hint: 'Most files an agent is shown when it lists the folder.' },
   maxWebPages: { label: 'Internet pages', hint: 'Most pages the team may read online, on runs that allow it.' },
 };
 
-export const RUN_LIMIT_KEYS = ['maxCalls', 'maxMinutes', 'costSoft', 'costHard', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries', 'maxWebPages'] as const;
-export const DEFAULT_KEYS = ['calls', 'minutes', 'costSoft', 'costHard', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxPostChars', 'maxListEntries', 'maxWebPages'] as const;
+export const RUN_LIMIT_KEYS = ['maxCalls', 'maxMinutes', 'costSoft', 'costHard', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxReadChars', 'maxPostChars', 'maxListEntries', 'maxWebPages'] as const;
+export const DEFAULT_KEYS = ['calls', 'minutes', 'costSoft', 'costHard', 'turnSteps', 'retries', 'digestSeconds', 'openingSeconds', 'secondChanceSeconds', 'boardWindow', 'maxFileKb', 'maxReadChars', 'maxPostChars', 'maxListEntries', 'maxWebPages'] as const;
 
 /** Number inputs for a set of limits. Empty means "leave as it is" and shows the current value as a placeholder. */
 export function LimitFields({ keys, values, placeholders, onChange }: {

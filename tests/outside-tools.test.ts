@@ -1,3 +1,4 @@
+import { onDemand } from '../server/runner/demand.js';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -33,6 +34,30 @@ async function run(brain: Brain, prepare: (folder: string) => void = () => undef
 }
 
 describe('what agents are shown of a tool', () => {
+  it('selects the directory per agent and keeps a decision-led agent in full',()=>{
+    const small=[{schemas:[],instructions:'Short'}] as any;
+    const big=[{schemas:[],instructions:'a'.repeat(12001)}] as any;
+    expect(onDemand(small,'auto',false)).toBe(false);
+    expect(onDemand(big,'auto',false)).toBe(true);
+    expect(onDemand(big,'demand',true)).toBe(false);
+    expect(onDemand(big,'full',false)).toBe(false);
+  });
+  it('opens descriptions, validates and uses real tools without changing the prefix', async () => {
+    h=await harness({brain:steps(call('open_tools',{names:['maker_save']}),call('use_tool',{name:'maker_sav',arguments:{}}),
+      call('use_tool',{name:'maker_save',arguments:{path:42}}),call('use_tool',{name:'maker_save',arguments:{path:'output.txt',text:'ok'}}))});
+    const {id}=await h.api('POST','/tools',maker());
+    const ada=await h.addAgent('Ada',await h.addConnection('Fake'));
+    const started=await h.api('POST','/runs',{directive:'Build',agentIds:[ada],folder:h.folder,tools:{[id]:true},descriptions:'demand'});
+    await runEnded(h,started.id);
+    const answers=results();
+    expect(answers[0].tools[0].instructions).toContain('Use maker_save');
+    expect(answers[1].error).toContain('maker_save');
+    expect(answers[2].parameters).toBeDefined();
+    expect(answers[3]).toMatchObject({ok:true,tool:'maker_save'});
+    expect(fs.readFileSync(path.join(h.folder,'output.txt'),'utf8')).toBe('ok');
+    expect(h.fake.requests[0]!.messages[0]!.content).not.toContain('Use maker_save');
+    for(const r of h.fake.requests) expect(r.tools).toEqual(h.fake.requests[0]!.tools);
+  });
   it('is a schema without unions and references', () => {
     const simple = simpleSchema({
       type: 'object', additionalProperties: false, required: ['a', 'gone'], $defs: { Way: { type: 'string', enum: ['x', 'y'] }, Loop: { type: 'object', properties: { next: { $ref: '#/$defs/Loop' } } } },

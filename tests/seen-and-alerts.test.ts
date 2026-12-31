@@ -97,6 +97,31 @@ describe('the record of what an author had seen', () => {
     expect(ended.run.postsAs).toBe('full');
   });
 
+  it('keeps an edit after a partial read out of full file context',async()=>{
+    h=await harness({brain:script({Ada:[
+      does(call('read_file',{path:'part.txt',to_line:1})),
+      r=>does(call('edit_file',{path:'part.txt',base_revision:JSON.parse(latest(r)).revision,edits:[{old_text:'first',new_text:'updated'}]})),
+      does(post('Edited.'),finish('wait')),
+    ]})});
+    fs.writeFileSync(path.join(h.folder,'part.txt'),'first\r\nsecond');
+    const id=await start(['Ada']);
+    const ended=await runEnded(h,id);
+    const record=await seen(id,has(ended,'Edited.').id);
+    expect(record.files.full).toEqual([]);
+    expect(record.files.part).toMatchObject([{path:'part.txt',lines:'1-1 of 2'}]);
+    expect(fs.readFileSync(path.join(h.folder,'part.txt'),'utf8')).toBe('updated\r\nsecond');
+  });
+
+  it('sends the text again after a trim',async()=>{
+    const read=call('read_file',{path:'big.txt'});
+    h=await harness({brain:script({Ada:[does(read,finish('continue')),does(finish('continue')),does(read),wait]})});
+    const content='x'.repeat(5000);
+    fs.writeFileSync(path.join(h.folder,'big.txt'),content);
+    const id=await start(['Ada'],{},{kind:'local'});
+    await runEnded(h,id);
+    expect(JSON.parse(latest(by('Ada').at(-1)!)).content).toBe(content);
+  });
+
   it('ends for a file whose contents were trimmed from the conversation', async () => {
     h = await harness({ brain: script({ Ada: [
       does(call('read_file', { path: 'big.txt' })), does(post('With it.'), finish('continue')), does(finish('continue')), does(post('Without it.'), finish('wait')),

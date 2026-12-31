@@ -4,6 +4,12 @@
 
 The workspace is the isolated machine assigned to a project. The host runs Togetherness and handles online requests. Each tool has one execution location. A missing workspace tool stays unavailable until the workspace is ready.
 
+## Implementation status in 0.28.0
+
+All entries are in the picker. Checks and calls use the updated runner or the two host APIs. NumPy, Pint and NetworkX offer fixed operations when commands are off. Other workspace presets require command access. Readiness ranges from executable checks to sample operations and MCP discovery. The integration suite exercises paired Node.js, grants, offline state, selected output and cleanup. It does not certify the 69 installations. Go and Rust transfers and selected Python wheel bundles are available. Other applications and their data still need staging.
+
+Runner 1.2.0 supports manual Go, Rust and Python bundle transfers. Large, explicitly named media and PDF outputs stream to separate host downloads with progress and size caps. Remaining work includes application-specific data and license setup, project version selection, broader bundle support and validation on a fully provisioned machine. MCP sessions last one invocation. Puppeteer uses one show database per run and queues writers. SQLite and DuckDB have per-agent working databases. Use explicit exports to share results.
+
 ## Adding tools in Settings
 
 1. Open **Settings → Your tools → Add tools**. Default to the current workspace’s paired machine. If none is paired, offer **Add a machine** inline. Host tools remain available separately.

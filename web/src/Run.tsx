@@ -65,6 +65,7 @@ interface RunState {
   agents: Array<Look & TeamPart & { id: string; name: string; model: string; connectionId: string; connectionName: string; instructions: string; secret: string | null; capabilities: Capabilities | null; facts: Facts; state: string; detail: string | null; /** What it went on with when its free usage was gone. */ movedTo: { connection: string; model: string } | null; turns: number; calls: number; inFlight: boolean; queued: boolean; unread: number; reviewing: boolean; turnMs: number | null }>;
   posts: Post[];
   codeRuns: Array<{ id: number; agent: string; path: string | null; language: string; failed: boolean; ms: number; at: number }>;
+  renders: Array<{ id:string; name:string; agent:string; bytes:number; received:number; ready:boolean }>;
   outsideCalls: OutsideCall[];
   activity: Array<{ id: number; at: number; agent: string | null; kind: string; summary: string }>;
   handoffs: Array<{ id: number; proposerId: string; proposer: string; body: string; outstanding: string[]; status: string; reviews: Array<{ agentId?: string; name: string; verdict: string; issue?: string }>; extras: Extras; createdAt: number }>;
@@ -183,7 +184,7 @@ export function Run({ runId, tab }: { runId: string; tab: string }) {
         </aside>
       </div>
       {shown === 'workspace' && data.space ? <SpacePanel space={data.space} agents={data.agents.filter(tookPart)} live={!ended} onView={view} /> : null}
-      {shown === 'files' ? <><FilesPanel state={data} open={openFile} onOpen={setOpenFile} /><MadePanel state={data} />{ended && data.files.length && run.place.clearedAt === null ? <Restore state={data} /> : null}<ProgramsPanel state={data} /><ToolCalls runId={data.run.id} tools={data.run.tools} calls={data.outsideCalls} /><LooksPanel state={data} /></> : null}
+      {shown === 'files' ? <><FilesPanel state={data} open={openFile} onOpen={setOpenFile} /><RenderDownloads state={data} /><MadePanel state={data} />{ended && data.files.length && run.place.clearedAt === null ? <Restore state={data} /> : null}<ProgramsPanel state={data} /><ToolCalls runId={data.run.id} tools={data.run.tools} calls={data.outsideCalls} /><LooksPanel state={data} /></> : null}
       {shown === 'team' ? <Team state={data} onView={view} /> : null}
       {shown === 'decisions' ? <DecisionsPanel runId={run.id} ended={ended} decisions={data.decisions} totals={data.decisionTotals} labels={data.labels} privately={run.privateMessages} diaries={run.diary} /> : null}
       {shown === 'private' ? <PrivatePanel messages={data.privateMessages} /> : null}
@@ -834,6 +835,31 @@ function FilesPanel({ state, open, onOpen }: { state: RunState; open: string | n
 }
 
 /** Files the run's history has no copy of, to play or open. */
+function RenderDownloads({ state }: { state: RunState }) {
+  const action = useAction();
+  if (!state.renders?.length) return null;
+  const size = (bytes: number) => (bytes / 1048576).toFixed(1) + ' MiB';
+  return <section className="looks-panel">
+    <h2>Large renders</h2>
+    <p className="small muted">These downloads stay on the host until removed. Limits are 512 MiB per file, 2 GiB per run and 4 GiB overall.</p>
+    {action.error && <p className="error" role="alert">{action.error}</p>}
+    <ul className="list">{state.renders.map(file => {
+      const route = '/runs/'+state.run.id+'/renders/'+file.id;
+      return <li key={file.id} className="list-row">
+        <div className="grow"><strong>{file.name}</strong>
+          <div className="small muted">{file.agent} &middot; {!file.ready && size(file.received)+' of '}{size(file.bytes)}</div>
+        </div>
+        {file.ready ? <>
+          <a className="btn small" href={'/api'+route} download>Download</a>
+          <button className="btn small" disabled={action.busy} onClick={() => {
+            if (confirm('Remove the host copy of '+file.name+'? This cannot be undone.')) void action.run(() => api('DELETE',route));
+          }}>Remove</button>
+        </> : <progress aria-label={'Receiving '+file.name} value={file.received} max={file.bytes}/>}
+      </li>;
+    })}</ul>
+  </section>;
+}
+
 function MadePanel({ state }: { state: RunState }) {
   if (!state.made.length) return null;
   return (

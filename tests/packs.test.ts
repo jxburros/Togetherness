@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Db } from '../server/db.js';
 import { EventHub } from '../server/events.js';
 import { MachinePacks, goHash, goRequires } from '../server/machine-packs.js';
@@ -51,6 +51,28 @@ async function fetched(get: any, language: 'go' | 'rust', list: string[]) {
 }
 
 describe('Go modules for a machine', () => {
+  it('retries a transient rename and retains the last verified cache on failure', async () => {
+    const original = fs.renameSync;
+    let attempts = 0;
+    let permanent = false;
+    const move = vi.spyOn(fs,'renameSync').mockImplementation((from,to) => {
+      if (String(from).endsWith('go.new') && (++attempts === 1 || permanent))
+        throw Object.assign(Error('busy cache'), {code: permanent ? 'EIO' : 'EBUSY'});
+      return original(from,to);
+    });
+    try {
+      const {packs,state} = await fetched(goWorld(),'go',['example.com/a']);
+      expect(state.error).toBeNull();
+      expect(attempts).toBeGreaterThanOrEqual(2);
+      const first = packs.bundle('go').map(f=>f.path);
+      permanent = true;
+      packs.fetch('go');
+      while (packs.state().busy) await new Promise(resolve=>setTimeout(resolve,5));
+      expect(packs.state().languages.find(l=>l.language==='go')?.error).toContain('busy cache');
+      expect(packs.bundle('go').map(f=>f.path)).toEqual(first);
+    } finally { move.mockRestore(); }
+  });
+
   it('come with every version that a program with some of them could need', async () => {
     const { state, all, packs } = await fetched(goWorld(), 'go', ['example.com/a', 'example.com/b']);
     expect(state.error).toBeNull();

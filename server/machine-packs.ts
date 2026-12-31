@@ -59,6 +59,18 @@ async function abreast<T>(items: T[], work: (item: T) => Promise<void>): Promise
   if (failed) throw failed.reason;
 }
 
+// A recently written cache can briefly be held open on Windows.
+async function moveCache(from: string, to: string) {
+  for (let attempt = 0; ; attempt++) {
+    try { fs.renameSync(from, to); return; }
+    catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (attempt >= 5 || !['EPERM','EBUSY','EACCES'].includes(code ?? '')) throw err;
+      await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)));
+    }
+  }
+}
+
 export class MachinePacks {
   readonly dir: string;
   private readonly starting: MachineCatalog['machine'];
@@ -130,11 +142,28 @@ export class MachinePacks {
       try {
         const listed = language === 'go' ? await this.fetchGo(work) : await this.fetchRust(work);
         const files = this.files(work);
-        fs.rmSync(place, { recursive: true, force: true });
-        fs.renameSync(work, place);
+        const previous = place + '.previous';
+        const hadCache = fs.existsSync(place);
+        if (hadCache) {
+          fs.rmSync(previous, {recursive:true,force:true,maxRetries:3});
+          await moveCache(place,previous);
+        }
+        try { await moveCache(work,place); }
+        catch (error) {
+          if (hadCache) await moveCache(previous,place);
+          throw error;
+        }
         fs.writeFileSync(path.join(this.dir, `${language}.json`), JSON.stringify({ fetchedAt: Date.now(), listed, files: files.length, bytes: files.reduce((sum, file) => sum + file.bytes, 0) } satisfies PackState));
-      } finally { fs.rmSync(work, { recursive: true, force: true }); }
+        if (hadCache) fs.rmSync(previous,{recursive:true,force:true,maxRetries:3});
+      } finally { fs.rmSync(work, { recursive: true, force: true, maxRetries:3 }); }
     });
+  }
+
+  bundle(language: unknown) {
+    if (language !== 'go' && language !== 'rust') throw new InputError('Choose Go or Rust.');
+    if (!this.kept(language)) throw new InputError('Fetch it first.');
+    const folder = language === 'go' ? 'go' : 'cargo';
+    return this.files(path.join(this.dir, folder)).map((file) => ({ path: `${folder}/${file.path}`, bytes: file.bytes, read: () => fs.readFileSync(path.join(this.dir, folder, ...file.path.split('/'))) }));
   }
 
   /** Send what was fetched to a machine. Files that are there already are not sent again. */
@@ -143,9 +172,8 @@ export class MachinePacks {
     if (!this.kept(language)) throw new InputError('Fetch it first.');
     const machine = this.machines.get(machineId);
     if (!machine) throw new InputError('That machine is not on your list any more.');
-    const folder = language === 'go' ? 'go' : 'cargo';
     this.begin(language, `Sending to ${machine.name}`, async () => {
-      const files = this.files(path.join(this.dir, folder)).map((file) => ({ path: `${folder}/${file.path}`, bytes: file.bytes, read: () => fs.readFileSync(path.join(this.dir, folder, ...file.path.split('/'))) }));
+      const files = this.bundle(language);
       await this.machines.sendPack(machineId, files, (done, total) => { if (done === total || done % 20 === 0) this.step(language, `Sending to ${machine.name}`, done, total); });
       this.db.setSetting(`packs.sent.${machineId}`, { ...this.db.getSetting<Record<string, number>>(`packs.sent.${machineId}`, {}), [language]: Date.now() });
     });

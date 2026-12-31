@@ -1,3 +1,5 @@
+import { RenderStore, type ExportTarget } from './render-store.js';
+import { prepareWheels } from './wheels.js';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -23,7 +25,10 @@ import { resolveInside } from './workspace.js';
  */
 
 interface Message { header: Record<string, any>; body: Buffer | null }
+export interface CatalogEntry {id:string; revision:number; name:string; kind:string; location:'Host'|'Workspace'; program:string; setup:string; platforms:string[]}
+export interface Selection {showSpace?:string; id:string; revision:number; file:string; timezone:string; action:string; input:Record<string,unknown>}
 interface RunnerModule {
+  catalog: CatalogEntry[];
   DEFAULT_PORT: number; VERSION: string;
   readCode(text: unknown): string | null;
   clientOptions(code: string): tls.ConnectionOptions;
@@ -175,7 +180,11 @@ function wanted(name: string, patterns: string[]): boolean {
 }
 
 export class Machines {
-  constructor(private db: Db, private hub: EventHub, private inUse: (id: string) => boolean) {}
+  readonly renders: RenderStore;
+
+  constructor(private db: Db, private hub: EventHub, private inUse: (id: string) => boolean, dataDir: string) {
+    this.renders = new RenderStore(dataDir,hub);
+  }
 
   private rows(): MachineRow[] { return this.db.all<MachineRow>('SELECT * FROM machines ORDER BY created_at, rowid'); }
   private row(id: string): MachineRow {
@@ -275,6 +284,35 @@ export class Machines {
   }
 
   /** Take one agent's copy away after its run. If the machine is off, it stays there until the machine is emptied. */
+  async installWheels(id:string,ids:string[]) {
+    const row=this.row(id);
+    const info=await this.once(row,{do:'python_tags'});
+    if(!Array.isArray(info.header.tags)) throw new InputError('Update the runner and install Python with pip first.');
+    const files=await prepareWheels(ids,info.header.tags);
+    await this.sendPack(id,files,()=>{});
+    const line=await Line.open(row);
+    try {
+      await line.ask({do:'python_install',files:files.map(f=>[f.path,f.hash])},null,180000);
+    } finally {line.close();}
+  }
+
+  async fixed(machineId:string, key:string, file:string, input:Record<string,unknown>, signal:AbortSignal) {
+    const line = await Line.open(this.row(machineId),signal);
+    try {
+      const {header} = await line.ask({ do:'fixed', key, file, input });
+      return header.result;
+    } finally { line.close(); }
+  }
+
+  async catalog() { return (await runner()).catalog; }
+
+  async inspect(id:string,key:string) {
+    const row=this.row(id);
+    const line=await Line.open(row);
+    try {return (await line.ask({do:'inspect',key,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone},null,75000)).header.entry;}
+    finally {line.close();}
+  }
+
   async clear(id: string, space: string): Promise<void> {
     const row = this.db.get<MachineRow>('SELECT * FROM machines WHERE id = ?', id);
     if (row) await this.once(row, { do: 'wipe', space }).catch(() => undefined);
@@ -287,9 +325,11 @@ export class Machines {
       const line = await Line.open(row);
       try {
         const known = new Map(files.map((file) => [file.path, file]));
-        const missing = ((await line.ask({ do: 'packs', files: files.map((file) => [file.path, file.bytes]) })).header.missing as unknown[]).map(String).filter((name) => known.has(name));
+        const {hashOf}=await runner();
+        const digest=new Map(files.map(file=>[file.path,hashOf(file.read())]));
+        const missing = ((await line.ask({ do: 'packs', files: files.map((file) => [file.path, file.bytes, digest.get(file.path)]) })).header.missing as unknown[]).map(String).filter((name) => known.has(name));
         for (const [index, name] of missing.entries()) {
-          await line.ask({ do: 'pack', path: name }, known.get(name)!.read());
+          await line.ask({ do: 'pack', path: name, hash:digest.get(name) }, known.get(name)!.read());
           onStep(index + 1, missing.length);
         }
         return missing.length;
@@ -305,7 +345,7 @@ export class Machines {
    * named in `keep`, are put back into `root`, which is itself a copy: the
    * caller decides what of it reaches the working folder.
    */
-  async run(id: string, space: string, root: string, files: string[], request: { command: string; seconds: number; keep: string[] }, signal: AbortSignal): Promise<CommandResult> {
+  async run(id: string, space: string, root: string, files: string[], request: { command: string; seconds: number; keep: string[]; selection?:Selection }, signal: AbortSignal, exportTarget?: ExportTarget): Promise<CommandResult> {
     const row = this.db.get<MachineRow>('SELECT * FROM machines WHERE id = ?', id);
     if (!row) throw new MachineError('The machine was taken off the list.');
     const { hashOf } = await runner();
@@ -317,14 +357,40 @@ export class Machines {
       const missing = ((await line.ask({ do: 'need', space, files: manifest })).header.missing as unknown[]).map(String);
       for (const name of missing) if (known.has(name)) await line.ask({ do: 'put', space, path: name }, fs.readFileSync(at(name)));
       const output = new Output();
-      const { header } = await line.ask({ do: 'exec', space, command: request.command, seconds: request.seconds, maxOutput: 2_000_000 }, null, (request.seconds + 60) * 1000, (data) => output.add(data));
+      const { header } = await line.ask({ do: request.selection ? 'catalog_exec' : 'exec', selection:request.selection, space, command: request.command, seconds: request.seconds, maxOutput: 2_000_000 }, null, (request.seconds + 60) * 1000, (data) => output.add(data));
       const listed = (value: unknown) => (Array.isArray(value) ? value : []).filter((one): one is { path: string; bytes: number } => typeof one?.path === 'string' && one.path.length < 1000 && typeof one.bytes === 'number');
       const made = listed(header.made);
       const notes: string[] = [];
       const back: { changed: string[]; kept: string[] } = { changed: [], kept: [] };
-      const bring = [...listed(header.changed).filter((one) => known.has(one.path)).map((one) => ({ ...one, into: 'changed' as const })), ...made.filter((one) => wanted(one.path, request.keep)).map((one) => ({ ...one, into: 'kept' as const }))];
+      const bring = [...listed(header.changed).filter((one) => known.has(one.path) && (!request.selection || wanted(one.path,request.keep))).map((one) => ({ ...one, into: 'changed' as const })), ...made.filter((one) => wanted(one.path, request.keep)).map((one) => ({ ...one, into: 'kept' as const }))];
+      if(request.selection) for(let i=bring.length-1;i>=0;i--) {
+        if(/\.(?:db|sqlite3?)(?:-wal|-shm|-journal)?$/i.test(bring[i]!.path)) {
+          notes.push('Database copies stay on the machine. Export a document or JSON instead.');
+          bring.splice(i,1);
+        }
+      }
       if (bring.length > MAX_FILES_BACK) notes.push(`Only ${MAX_FILES_BACK} files are brought back after one command; ${bring.length - MAX_FILES_BACK} were left on the machine.`);
+      const exported = new Set<string>();
       for (const one of bring.slice(0, MAX_FILES_BACK)) {
+        if (one.bytes > MAX_FILE_BACK && exportTarget && one.into === 'kept' && request.keep.includes(one.path) && !known.has(one.path)) {
+          if (exported.has(one.path)) continue;
+          try {
+            if (resolveInside(root,one.path).rel !== one.path) throw Error('Invalid render name.');
+            let stamp: string | undefined;
+            await this.renders.receive(exportTarget,one.path,one.bytes,signal,async (offset,length) => {
+              const part = await line.ask({do:'render_part', space, path:one.path, fileBytes:one.bytes, offset,length,stamp});
+              if (typeof part.header.stamp !== 'string' || !part.header.stamp || (offset && stamp !== part.header.stamp)) throw Error('Render changed during export.');
+              stamp = part.header.stamp;
+              return part.body;
+            });
+            exported.add(one.path);
+            notes.push(one.path+' is a separate download under Files. It is outside the working folder.');
+          } catch (error) {
+            if (signal.aborted) throw error;
+            notes.push('Could not export '+text(one.path,200)+'. '+(error instanceof Error ? error.message : 'Transfer interrupted.'));
+          }
+          continue;
+        }
         if (one.bytes > MAX_FILE_BACK) { notes.push(`${one.path} is larger than ${MAX_FILE_BACK / 1024 / 1024} MB and was left on the machine.`); continue; }
         let target: string;
         try { target = at(one.path); } catch { notes.push(`${text(one.path, 200)} was left on the machine: a file of that name cannot be in the working folder.`); continue; }
@@ -333,11 +399,11 @@ export class Machines {
         fs.writeFileSync(target, body ?? Buffer.alloc(0));
         back[one.into].push(one.path);
       }
-      const missed = request.keep.filter((pattern) => !back.kept.some((name) => wanted(name, [pattern])) && !back.changed.some((name) => wanted(name, [pattern])));
+      const missed = request.keep.filter((pattern) => !exported.has(pattern) && !back.kept.some((name) => wanted(name, [pattern])) && !back.changed.some((name) => wanted(name, [pattern])));
       if (missed.length) notes.push(`Nothing new was found for: ${missed.map((one) => text(one, 100)).join(', ')}. Folders that builds and package managers make, such as target and node_modules, are not looked into.`);
       return {
         code: typeof header.code === 'number' ? header.code : null, timedOut: header.timedOut === true, output: output.text(), ms: amount(header.ms), ...back,
-        made: made.filter((one) => !back.kept.includes(one.path)), moreMade: amount(header.more), gone: (Array.isArray(header.gone) ? header.gone : []).map(String).filter((name) => known.has(name)), notes,
+        made: made.filter((one) => !exported.has(one.path) && !back.kept.includes(one.path)), moreMade: amount(header.more), gone: (Array.isArray(header.gone) ? header.gone : []).map(String).filter((name) => known.has(name)), notes,
       };
     } finally { line.close(); }
   }

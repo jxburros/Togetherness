@@ -42,7 +42,13 @@ const MAX_TITLE_CHARS = 80;
 export { FACTORY_DEFAULTS };
 export type { RunDefaults };
 
+import { fixedTools } from '../outside-tools.js';
+import { descriptions } from './demand.js';
+import { installedVersion } from '../updates.js';
+
 interface RunRow {
+  app_version: string | null;
+  descriptions: string | null;
   id: string;
   directive: string;
   folder: string;
@@ -199,7 +205,7 @@ export class RunManager {
 
   constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, dataDir: string, private viewer: PageViewer | null = null, private code: CodeRunner | null = null, private webReader = new WebReader(), readonly decider = new Decider(db, providers, ledger)) {
     this.makers = new Makers(db, providers, ledger);
-    this.machines = new Machines(db, hub, (id) => [...this.active.values()].some((run) => run.usesMachine(id)));
+    this.machines = new Machines(db, hub, (id) => [...this.active.values()].some((run) => run.usesMachine(id)), dataDir);
     this.agents = new Agents(db, hub, providers);
     this.folders = new Folders(db, hub, dataDir);
     this.cards = new ReportCards(db, hub, providers, ledger, this.gate);
@@ -276,7 +282,7 @@ export class RunManager {
     return run;
   }
 
-  create(input: { directive?: unknown; agentIds?: unknown; standbyIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; workspaceId?: unknown; commands?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; web?: unknown; postsAs?: unknown; tools?: unknown; spending?: unknown; fallback?: unknown; globalBoardId?: unknown; secrets?: unknown; profiles?: unknown; reserved?: unknown; takeover?: unknown; decisions?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
+  create(input: { directive?: unknown; agentIds?: unknown; standbyIds?: unknown; folder?: unknown; folderId?: unknown; newFolder?: unknown; workspaceId?: unknown; commands?: unknown; postingOrder?: unknown; capabilityView?: unknown; reportCards?: unknown; diary?: unknown; sharedSpace?: unknown; runCode?: unknown; privateMessages?: unknown; leaders?: unknown; web?: unknown; postsAs?: unknown; descriptions?: unknown; tools?: unknown; spending?: unknown; fallback?: unknown; globalBoardId?: unknown; secrets?: unknown; profiles?: unknown; reserved?: unknown; takeover?: unknown; decisions?: unknown } & Partial<Record<keyof Limits, unknown>>): string {
     const directive = typeof input.directive === 'string' ? input.directive.trim() : '';
     if (!directive) throw new InputError('Enter a directive.');
     const ids = Array.isArray(input.agentIds) ? [...new Set(input.agentIds.map(String))] : [];
@@ -294,7 +300,7 @@ export class RunManager {
     const sharedSpace = input.sharedSpace === true;
     const runCode = input.runCode === true;
     const web = readWebAccess(input.web);
-    const grants = this.outside?.grants(input.tools, [...ids, ...standbyIds]) ?? [];
+    const grants = this.outside?.grants(input.tools, [...ids, ...standbyIds], this.folders.spaceOf(place)?.machineId, input.commands===true, !!web) ?? [];
     const spending = (input.spending ?? 'as_set') as Spending;
     if (!SPENDINGS.includes(spending)) throw new InputError('Choose what the run may spend: as_set, free_only or free_first.');
     const fallback = this.readFallback(input.fallback, spending);
@@ -365,7 +371,7 @@ export class RunManager {
     const limits = mergeLimits(limitsFromDefaults(this.defaults()), input);
     const { maxCalls, maxMinutes, turnSteps, ...options } = limits;
     const teamwork = {
-      spending, fallback, privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web), alerts: input.postsAs === 'alerts', ...this.outsideFor(grants), ...this.machineFor(machine), makers: this.makers,
+      descriptions: descriptions(input.descriptions), spending, fallback, privateMessages: input.privateMessages === true, leaders: input.leaders === true, web: this.webFor(web), alerts: input.postsAs === 'alerts', ...this.outsideFor(grants), ...this.machineFor(machine), makers: this.makers,
       profiles, reserved, takeover, decisions: { setup: decisions, decider: this.decider } };
 
     const id = newId('run');
@@ -380,6 +386,7 @@ export class RunManager {
         chosen(profiles, Object.values(profiles).some((group) => Object.values(group).some(Boolean))), chosen(reserved, reserved.activate || reserved.handoff || reserved.rules), chosen(takeover, takeover.mode !== 'wait' || Object.keys(takeover.agents).length > 0),
         chosen(decisions, JSON.stringify(decisions) !== JSON.stringify(NO_DECISIONS)),
       );
+      this.db.run('UPDATE runs SET app_version = ?, descriptions = ? WHERE id = ?', installedVersion(), teamwork.descriptions, id);
       if (machine) this.db.run('UPDATE runs SET machine = ? WHERE id = ?', JSON.stringify(machine), id);
       for (const seed of seeds) {
         this.db.run(
@@ -408,7 +415,18 @@ export class RunManager {
   private outsideFor(grants: Grant[]) {
     const tools = this.outside;
     if (!tools || !grants.length) return {};
-    return { outside: { tools, kits: grants.flatMap(({ id, agents }) => { const kit = tools.kit(id); return kit ? [{ kit, agents }] : []; }) } };
+    return { outside: { tools, kits: grants.flatMap(({ id, agents, fixed }) => {
+      const kit = tools.kit(id);
+      if (!kit) return [];
+      if (fixed) {
+        const entry = kit.catalog;
+        if (!entry?.machineId || !Object.hasOwn(fixedTools,entry.id) || !kit.names.has(entry.id)) return [];
+        kit.instructions = 'Only the listed operation is available. No commands or files.';
+        kit.schemas = [fixedTools[entry.id]!];
+        kit.fixed = (args,signal) => this.machines.fixed(entry.machineId!,entry.id,entry.file,args,signal);
+      }
+      return [{kit, agents}];
+    }) } };
   }
 
   /** What agents did with the user's tools, without the details. */
@@ -520,7 +538,7 @@ export class RunManager {
     this.db.run('UPDATE notifications SET delivered_at = ? WHERE run_id = ? AND delivered_at IS NULL', Date.now(), id);
     const controller = new RunController(this.db, this.hub, this.providers, this.ledger, id, row.directive, folder, limits, seeds, null, this.viewer, row.capability_view ?? 'hidden', this.gate,
       { callsUsed: row.calls_used, activeMs: row.active_ms, handoffId: handoff?.number ?? null },
-      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)), alerts: row.posts_as === 'alerts', spending: row.spending ?? 'as_set', fallback: parseJson<Fallback | null>(row.fallback, null), ...this.outsideFor(parseJson<Grant[]>(row.outside, [])),
+      row.diary === 1, row.global_board_id ? new GlobalBoard(this.db, this.hub, row.global_board_id, id, row.global_seen) : null, row.shared_space === 1, row.run_code === 1 ? this.code : null, { descriptions: row.descriptions ?? 'full', privateMessages: row.private_messages === 1, leaders: row.leaders === 1, web: this.webFor(storedWebAccess(row.web)), alerts: row.posts_as === 'alerts', spending: row.spending ?? 'as_set', fallback: parseJson<Fallback | null>(row.fallback, null), ...this.outsideFor(parseJson<Grant[]>(row.outside, [])),
         ...this.machineFor(parseJson<{ id: string; name: string } | null>(row.machine, null)), makers: this.makers,
         profiles: storedProfiles(row.profiles), reserved: storedReserved(row.reserved), takeover: storedTakeover(row.takeover), decisions: { setup: storedDecisions(row.decisions), decider: this.decider } });
     const { maxCalls: _calls, maxMinutes: _minutes, turnSteps: _steps, ...options } = limits;
@@ -705,6 +723,8 @@ export class RunManager {
     return {
       run: {
         id: row.id,
+        appVersion: row.app_version,
+        descriptions: row.descriptions ?? 'full',
         number: row.number,
         title: row.title,
         directive: row.directive,
@@ -793,6 +813,7 @@ export class RunManager {
       looks: this.looks(id),
       made: this.made(id),
       codeRuns: this.codeRuns(id),
+      renders: this.machines.renders.list(id),
       outsideCalls: this.outsideCalls(id),
       web: this.web(row),
       cards: this.cards.list(id),
