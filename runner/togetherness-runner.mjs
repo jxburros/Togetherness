@@ -21,7 +21,7 @@
  * brings up to date before a command. What a command leaves behind, such as
  * build caches, stays for the next one.
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -113,7 +113,10 @@ export function isNear(address) {
 
 // ---- the machine ----
 
-const inspect = (command, args, env) => { const ran = spawnSync(command, args, { env, encoding: 'utf8', timeout: 5000, windowsHide: true, shell: false }); return ran.status === 0 ? `${ran.stdout}${ran.stderr}`.trim().split('\n')[0].trim() : null; };
+/** The first line a program prints about its version. Null where it is missing, fails or takes too long. */
+const inspect = (command, args, env) => new Promise((resolve) => {
+  execFile(command, args, { env, encoding: 'utf8', timeout: 10_000, windowsHide: true }, (error, stdout, stderr) => resolve(error ? null : `${stdout}${stderr}`.trim().split('\n')[0].trim()));
+}).catch(() => null);
 const TOOLS = [['node', ['--version']], ['npm', ['--version']], [WINDOWS ? 'python' : 'python3', ['--version']], ['go', ['version']], ['cargo', ['--version']], ['rustc', ['--version']], ['git', ['--version']], ['gcc', ['--version']], ['make', ['--version']], ['java', ['-version']], ['dotnet', ['--version']]];
 
 // Each entry is [name, interface, location, executable or import, offline setup].
@@ -382,13 +385,15 @@ export class Runner {
     return ran.status === 0 ? walls : null;
   }
 
-  about() {
+  async about() {
     const env = this.environment();
+    // Side by side: on a machine that has just started, each can take seconds, and the app waits 30 for the whole answer.
+    const found = await Promise.all(TOOLS.map(async ([name, args]) => [name, await inspect(name, args, env)]));
     let disk = null;
     try { const stat = fs.statfsSync(this.dir); disk = { free: Number(stat.bavail) * Number(stat.bsize), size: Number(stat.blocks) * Number(stat.bsize) }; } catch { /* not known */ }
     return {
       protocol: PROTOCOL, version: VERSION, platform: process.platform, release: os.release(), arch: os.arch(), hostname: os.hostname(), cpus: os.cpus().length, memory: os.totalmem(), disk,
-      tools: Object.fromEntries(TOOLS.map(([name, args]) => [name, inspect(name, args, env)]).filter(([, version]) => version)),
+      tools: Object.fromEntries(found.filter(([, version]) => version)),
       shutIn: this.walls !== null, admin: !WINDOWS && process.getuid?.() === 0,
     };
   }
@@ -896,7 +901,11 @@ export class Runner {
           case 'python_install': await this.installWheels(header.files); await send(socket,{ok:true}); break;
           case 'fixed': await send(socket,{ok:true,result:this.fixed(header.key,header.file,header.input)}); break;
           case 'inspect': await send(socket,{ok:true,entry:await this.inspectEntry(header.key,header.timezone,gone.signal)}); break;
-          case 'hello': await send(socket, { ok: true, ...this.about(), internet: await this.reachesInternet() }); break;
+          case 'hello': {
+            const [about, internet] = await Promise.all([this.about(), this.reachesInternet()]);
+            await send(socket, { ok: true, ...about, internet });
+            break;
+          }
           case 'need': await send(socket, { ok: true, missing: this.need(header.space, header.files) }); break;
           case 'put': {
             this.put(header.space, header.path, body ?? Buffer.alloc(0));

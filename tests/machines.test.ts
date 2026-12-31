@@ -61,7 +61,7 @@ describe('a machine', () => {
     expect(seen.flat()).toContain('numpy');
     expect(seen.flat()).not.toContain('run_command');
     expect(runner.sent.size).toBe(0);
-  },30000);
+  });
 
   it('exports only named large renders and keeps downloads out of agent files', async () => {
     let step = 0;
@@ -181,6 +181,21 @@ describe('a machine', () => {
     fs.writeFileSync(path.join(outside, 'secret'), 's');
     fs.symlinkSync(path.join(outside, 'secret'), path.join(runner.space('space'), 'peek'));
     expect(() => runner.get('space', 'peek')).toThrow(/no file/);
+  });
+
+  it('looks for its programs side by side, so that slow ones do not add up', async () => {
+    // Windows starts only .exe files by name, and these are scripts.
+    if (process.platform === 'win32') return;
+    const runner = new Runner(tempDir('machine'));
+    const bin = tempDir('bin');
+    const slow = ['node', 'npm', 'python3', 'go', 'cargo', 'rustc'];
+    for (const name of slow) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n/bin/sleep 1\necho ${name} 1.0\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\necho broken\nexit 1\n', { mode: 0o755 });
+    runner.environment = () => ({ PATH: bin });
+    const began = Date.now();
+    const { tools } = await runner.about();
+    expect(tools).toEqual(Object.fromEntries(slow.map((name) => [name, `${name} 1.0`])));
+    expect(Date.now() - began).toBeLessThan(4000);
   });
 
   it('is asked for only by computers nearby', () => {
