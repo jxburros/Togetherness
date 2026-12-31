@@ -137,15 +137,21 @@ export class MachinePacks {
     });
   }
 
+  bundle(language: unknown) {
+    if (language !== 'go' && language !== 'rust') throw new InputError('Choose Go or Rust.');
+    if (!this.kept(language)) throw new InputError('Fetch it first.');
+    const folder = language === 'go' ? 'go' : 'cargo';
+    return this.files(path.join(this.dir, folder)).map((file) => ({ path: `${folder}/${file.path}`, bytes: file.bytes, read: () => fs.readFileSync(path.join(this.dir, folder, ...file.path.split('/'))) }));
+  }
+
   /** Send what was fetched to a machine. Files that are there already are not sent again. */
   send(language: unknown, machineId: string): void {
     if (language !== 'go' && language !== 'rust') throw new InputError('Choose Go or Rust.');
     if (!this.kept(language)) throw new InputError('Fetch it first.');
     const machine = this.machines.get(machineId);
     if (!machine) throw new InputError('That machine is not on your list any more.');
-    const folder = language === 'go' ? 'go' : 'cargo';
     this.begin(language, `Sending to ${machine.name}`, async () => {
-      const files = this.files(path.join(this.dir, folder)).map((file) => ({ path: `${folder}/${file.path}`, bytes: file.bytes, read: () => fs.readFileSync(path.join(this.dir, folder, ...file.path.split('/'))) }));
+      const files = this.bundle(language);
       await this.machines.sendPack(machineId, files, (done, total) => { if (done === total || done % 20 === 0) this.step(language, `Sending to ${machine.name}`, done, total); });
       this.db.setSetting(`packs.sent.${machineId}`, { ...this.db.getSetting<Record<string, number>>(`packs.sent.${machineId}`, {}), [language]: Date.now() });
     });

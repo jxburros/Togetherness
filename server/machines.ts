@@ -1,3 +1,4 @@
+import { RenderStore, type ExportTarget } from './render-store.js';
 import { prepareWheels } from './wheels.js';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
@@ -179,7 +180,11 @@ function wanted(name: string, patterns: string[]): boolean {
 }
 
 export class Machines {
-  constructor(private db: Db, private hub: EventHub, private inUse: (id: string) => boolean) {}
+  readonly renders: RenderStore;
+
+  constructor(private db: Db, private hub: EventHub, private inUse: (id: string) => boolean, dataDir: string) {
+    this.renders = new RenderStore(dataDir,hub);
+  }
 
   private rows(): MachineRow[] { return this.db.all<MachineRow>('SELECT * FROM machines ORDER BY created_at, rowid'); }
   private row(id: string): MachineRow {
@@ -291,6 +296,14 @@ export class Machines {
     } finally {line.close();}
   }
 
+  async fixed(machineId:string, key:string, file:string, input:Record<string,unknown>, signal:AbortSignal) {
+    const line = await Line.open(this.row(machineId),signal);
+    try {
+      const {header} = await line.ask({ do:'fixed', key, file, input });
+      return header.result;
+    } finally { line.close(); }
+  }
+
   async catalog() { return (await runner()).catalog; }
 
   async inspect(id:string,key:string) {
@@ -332,7 +345,7 @@ export class Machines {
    * named in `keep`, are put back into `root`, which is itself a copy: the
    * caller decides what of it reaches the working folder.
    */
-  async run(id: string, space: string, root: string, files: string[], request: { command: string; seconds: number; keep: string[]; selection?:Selection }, signal: AbortSignal): Promise<CommandResult> {
+  async run(id: string, space: string, root: string, files: string[], request: { command: string; seconds: number; keep: string[]; selection?:Selection }, signal: AbortSignal, exportTarget?: ExportTarget): Promise<CommandResult> {
     const row = this.db.get<MachineRow>('SELECT * FROM machines WHERE id = ?', id);
     if (!row) throw new MachineError('The machine was taken off the list.');
     const { hashOf } = await runner();
@@ -357,7 +370,27 @@ export class Machines {
         }
       }
       if (bring.length > MAX_FILES_BACK) notes.push(`Only ${MAX_FILES_BACK} files are brought back after one command; ${bring.length - MAX_FILES_BACK} were left on the machine.`);
+      const exported = new Set<string>();
       for (const one of bring.slice(0, MAX_FILES_BACK)) {
+        if (one.bytes > MAX_FILE_BACK && exportTarget && one.into === 'kept' && request.keep.includes(one.path) && !known.has(one.path)) {
+          if (exported.has(one.path)) continue;
+          try {
+            if (resolveInside(root,one.path).rel !== one.path) throw Error('Invalid render name.');
+            let stamp: string | undefined;
+            await this.renders.receive(exportTarget,one.path,one.bytes,signal,async (offset,length) => {
+              const part = await line.ask({do:'render_part', space, path:one.path, fileBytes:one.bytes, offset,length,stamp});
+              if (typeof part.header.stamp !== 'string' || !part.header.stamp || (offset && stamp !== part.header.stamp)) throw Error('Render changed during export.');
+              stamp = part.header.stamp;
+              return part.body;
+            });
+            exported.add(one.path);
+            notes.push(one.path+' is a separate download under Files. It is outside the working folder.');
+          } catch (error) {
+            if (signal.aborted) throw error;
+            notes.push('Could not export '+text(one.path,200)+'. '+(error instanceof Error ? error.message : 'Transfer interrupted.'));
+          }
+          continue;
+        }
         if (one.bytes > MAX_FILE_BACK) { notes.push(`${one.path} is larger than ${MAX_FILE_BACK / 1024 / 1024} MB and was left on the machine.`); continue; }
         let target: string;
         try { target = at(one.path); } catch { notes.push(`${text(one.path, 200)} was left on the machine: a file of that name cannot be in the working folder.`); continue; }
@@ -366,11 +399,11 @@ export class Machines {
         fs.writeFileSync(target, body ?? Buffer.alloc(0));
         back[one.into].push(one.path);
       }
-      const missed = request.keep.filter((pattern) => !back.kept.some((name) => wanted(name, [pattern])) && !back.changed.some((name) => wanted(name, [pattern])));
+      const missed = request.keep.filter((pattern) => !exported.has(pattern) && !back.kept.some((name) => wanted(name, [pattern])) && !back.changed.some((name) => wanted(name, [pattern])));
       if (missed.length) notes.push(`Nothing new was found for: ${missed.map((one) => text(one, 100)).join(', ')}. Folders that builds and package managers make, such as target and node_modules, are not looked into.`);
       return {
         code: typeof header.code === 'number' ? header.code : null, timedOut: header.timedOut === true, output: output.text(), ms: amount(header.ms), ...back,
-        made: made.filter((one) => !back.kept.includes(one.path)), moreMade: amount(header.more), gone: (Array.isArray(header.gone) ? header.gone : []).map(String).filter((name) => known.has(name)), notes,
+        made: made.filter((one) => !exported.has(one.path) && !back.kept.includes(one.path)), moreMade: amount(header.more), gone: (Array.isArray(header.gone) ? header.gone : []).map(String).filter((name) => known.has(name)), notes,
       };
     } finally { line.close(); }
   }

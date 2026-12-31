@@ -32,6 +32,7 @@ export function MachinePackSettings() {
             <div className="row wrap">
               <button className="btn" onClick={() => setEditing(one)}>See the list</button>
               <button className={one.kept && !one.stale ? 'btn' : 'btn primary'} disabled={!!busy || action.busy} onClick={() => action.run(() => api('POST', `/machine-packs/${one.language}/fetch`))}>{one.kept ? 'Fetch again' : 'Fetch'}</button>
+              {one.kept && !busy && <a className="btn" href={'/api/machine-packs/'+one.language+'/download'} download>Download bundle</a>}
               {machines.map((machine) => {
                 const sent = machine.sent[one.language];
                 const current = !!sent && !!one.kept && sent >= one.kept.fetchedAt;
@@ -42,6 +43,7 @@ export function MachinePackSettings() {
         ))}
       </ul>
       {action.error ? <p className="error">{action.error}</p> : null}
+      <p className="small muted">For manual transfer, copy a downloaded bundle to the offline machine. With the runner stopped, run <code>node togetherness-runner.mjs --import-bundle FILE.tgpack</code> there. Import only files from your own trusted host.</p>
       {machines.length ? null : <p className="small muted">Add a machine under <a href="#/settings/workspaces">Workspaces and folders</a> to send them to.</p>}
       {editing ? <ListEditor {...editing} onClose={() => setEditing(null)} /> : null}
     </>

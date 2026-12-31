@@ -349,7 +349,7 @@ export function commandTool(machine: { name: string; about: string }): ToolSchem
       properties: {
         command: { type: 'string', description: 'For example "go test ./..." or "cargo build && ./target/debug/app --help".' },
         seconds: { type: 'integer', description: `When to stop it if it has not ended. ${DEFAULT_SECONDS} if left out, ${MAX_SECONDS} at most.` },
-        keep: { type: 'array', items: { type: 'string' }, description: `New files to put in the working folder, by their paths, a folder's path, or with * for any name. Possible kinds: ${KEEPABLE_WORDS}.` },
+        keep: { type: 'array', items: { type: 'string' }, description: `New files to put in the working folder, by their paths, a folder's path, or with * for any name. Possible kinds: ${KEEPABLE_WORDS}. Media and PDFs over 25 MiB named exactly become separate downloads for the user, up to 512 MiB.` },
       },
       required: ['command'],
     },

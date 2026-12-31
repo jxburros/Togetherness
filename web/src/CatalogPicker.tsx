@@ -16,6 +16,8 @@ export function CatalogPicker({installed}:{installed:OutsideTool[]}) {
   const [chosen,select]=useState<string[]>([]);
   const [target,setTarget]=useState('');
   const [search,filter]=useState('');
+  const [profile,setProfile]=useState<File|null>(null);
+  const [offline,setOffline]=useState<string[]>([]);
   const [keys,setKeys]=useState<Record<string,string>>({});
   const machines=useLive<MachineView[]>('/machines',['folders']).data??[];
   const spaces=useLive<FoldersState>('/folders',['folders']).data?.workspaces??[];
@@ -49,7 +51,28 @@ export function CatalogPicker({installed}:{installed:OutsideTool[]}) {
         <button className="btn" onClick={()=>pair(true)}>Add a machine</button>
       </div>
       {adding && <MachineForm machine={null} onClose={()=>pair(false)}/>}
+      <details>
+        <summary>Transfer Python libraries without a connection</summary>
+        <p className="small">On the offline machine, run <code>node togetherness-runner.mjs --python-profile python.json</code>. Copy the compatibility profile here and select all the packages you want in one environment.</p>
+        <input type="file" aria-label="Python compatibility profile" accept=".json" onChange={e=>setProfile(e.target.files?.[0]??null)}/>
+        <div className="row wrap">{entries.filter(e=>e.wheels).map(e=>
+          <label className="check" key={e.id}><input type="checkbox" checked={offline.includes(e.id)}
+            onChange={()=>setOffline(offline.includes(e.id)?offline.filter(id=>id!==e.id):[...offline,e.id])}/>{e.name}</label>)}</div>
+        <button className="btn" disabled={!profile || !offline.length || action.busy} onClick={()=>action.run(async()=>{
+          if (!profile || profile.size>1024*1024) throw Error('Select a runner profile of up to 1 MiB.');
+          const {tags}=JSON.parse(await profile.text());
+          const response=await fetch('/api/catalog/wheels/download',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:offline,tags})});
+          if(!response.ok) throw Error((await response.json()).error ?? 'Could not prepare the bundle.');
+          const link=document.createElement('a');
+          link.href=URL.createObjectURL(await response.blob());
+          link.download='togetherness-python.tgpack';
+          link.click();
+          setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+        })}>Download Python bundle</button>
+        <p className="small">Copy your trusted bundle back to the offline machine. Stop the runner and run <code>node togetherness-runner.mjs --import-bundle togetherness-python.tgpack</code>. Start it again and check the tools after pairing.</p>
+      </details>
       {machine && <p className="small">{spaces.filter(s=>s.machineId===machine.id).map(s=>s.name).join(', ') || 'No workspace assigned.'} <a href="#/settings/workspaces">Manage workspaces</a> · <a href="/api/machines/runner" download>Download current runner</a></p>}
+      {!machine && <p className="small"><a href="/api/machines/runner" download>Download current runner</a></p>}
       {machine?.info?.internet && <p className="error">This machine can reach the internet. Isolate it before running tools.</p>}
       <div className="row wrap">
         <input className="grow" type="search" aria-label="Search tools" placeholder="Search by name, kind or location" value={search} onChange={e=>filter(e.target.value)}/>
@@ -62,7 +85,7 @@ export function CatalogPicker({installed}:{installed:OutsideTool[]}) {
           select(chosen.filter(id=>!bundles.includes(id)));
         })}>Prepare offline bundle and install ({bundles.length})</button>
       </div>}
-      <p className="small muted">{rows.length} matches · Workspace presets need commands enabled. A shell can use other installed software.</p>
+      <p className="small muted">{rows.length} matches · With commands off, NumPy offers summary statistics, NetworkX shortest paths and Pint unit conversions. Other workspace tools need commands enabled. A shell can use other installed software.</p>
       <ul className="list" style={{maxHeight:'52vh',overflowY:'auto'}}>
         {rows.map(e=>{
           const host=e.location==='Host';

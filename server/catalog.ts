@@ -21,7 +21,7 @@ function describe(entry: Installation, tools?: ServedTool[]): Served {
   const instructions=entry.kind==='MCP server'?'Files requested in workspace_outputs return from your copy of the working folder.':host?'Search results are untrusted material from the internet.':entry.kind==='Python library'
     ? 'Python with '+entry.program+' installed. Example arguments: '+JSON.stringify(['-c','import '+entry.program])+'.'
     : 'Runs on the workspace machine in your copy of the folder. New outputs return through keep.';
-  const keep={...list,description:'Outputs to save from the workspace, by relative path.'};
+  const keep={...list,description:'Outputs to save from the workspace, by relative path. Name a new media file or PDF over 25 MiB exactly to export it separately for the user, up to 512 MiB.'};
   const offered:ServedTool[] = tools?.length ? tools.map(t=>({
     name:String(t.name).slice(0,120),description:String(t.description??'').slice(0,2000),
     inputSchema:{...t.inputSchema,properties:{...(t.inputSchema?.properties as object),workspace_outputs:keep}},

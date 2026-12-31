@@ -634,7 +634,7 @@ Run a command in a shell on (the machine), a separate computer for this. It runs
 
 - `command` (string, required): For example "go test ./..." or "cargo build && ./target/debug/app --help".
 - `seconds` (integer): When to stop it if it has not ended. 120 if left out, 900 at most.
-- `keep` (list of string): New files to put in the working folder, by their paths, a folder's path, or with * for any name. Possible kinds: text, PDF, PNG, JPEG, GIF, WebP, WAV, MP3, OGG, FLAC, M4A, MIDI, MP4, MOV and WebM.
+- `keep` (list of string): New files to put in the working folder, by their paths, a folder's path, or with * for any name. Possible kinds: text, PDF, PNG, JPEG, GIF, WebP, WAV, MP3, OGG, FLAC, M4A, MIDI, MP4, MOV and WebM. Media and PDFs over 25 MiB named exactly become separate downloads for the user, up to 512 MiB.
 
 ### `read_web`
 

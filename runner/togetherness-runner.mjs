@@ -10,6 +10,9 @@
  *   node togetherness-runner.mjs --dir ~/runner  keep its files somewhere else
  *   node togetherness-runner.mjs --new-code      make a new pairing code
  *
+ *   node togetherness-runner.mjs --python-profile python.json
+ *   node togetherness-runner.mjs --import-bundle togetherness-go.tgpack
+ *
  * It only ever answers. It starts no connection, needs no internet and knows no
  * API key. Everything between the two computers is encrypted with the pairing
  * code, and whoever does not have the code gets no further than the handshake.
@@ -27,7 +30,7 @@ import path from 'node:path';
 import tls from 'node:tls';
 
 export const PROTOCOL = 1;
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 export const DEFAULT_PORT = 47400;
 const CIPHERS = 'ECDHE-PSK-CHACHA20-POLY1305:ECDHE-PSK-AES256-CBC-SHA384';
 const IDENTITY = 'togetherness';
@@ -207,10 +210,16 @@ const samples = {
   tree_sitter: "tree_sitter.Parser()",
 };
 const probes = {
-  songstencil:['--help'],go:['version'], dot:['-V'], ffmpeg:['-hide_banner','-codecs'], sox:['--help'], tesseract:['--list-langs'],
+  node:['-e',"if(require('node:fs').readFileSync('test.md','utf8')!=='# Test') process.exit(1); console.log(process.version)"],
+  python3:['-I','-c',"import json,platform; assert json.load(open('test.json'))['value']==42; print(platform.python_version())"],
+  qsv:['count','test.csv'],prettier:['--check','test.js'],biome:['check','test.js'],ruff:['check','test.py'],
+  'ebook-convert':['source.html','test.epub'], FreeCADCmd:['model.py'],
+  cargo:['--offline','check','--quiet'], go:['build','-o','test-go','test.go'],
+  dotnet:['--list-sdks'],tika:['--text','source.html'],dot:['-Tsvg','test.dot','-o','graph.svg'],
+  songstencil:['--help'], ffmpeg:['-hide_banner','-codecs'], sox:['--help'], tesseract:['--list-langs'],
   duckdb:[':memory:', 'select 2+2'], sqlite3:[':memory:', 'select 2+2'], hunspell:['-D'],
   bash:['--noprofile','--norc','-c','echo "$BASH_VERSION"'], pwsh:['-NoProfile','-Command','$PSVersionTable.PSVersion.ToString()'],
-  git:['init','--quiet'], godot:['--headless','--version'], blender:['--background','--factory-startup','--version'],
+  git:['init','--quiet'], godot:['--headless','--version'], blender:['--background','--factory-startup','--python-exit-code','1','--python-expr',"import bpy,os; bpy.ops.mesh.primitive_cube_add(); bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath('check.blend'))"],
   chromium:['--headless','--disable-background-networking','--user-data-dir=profile','--dump-dom','about:blank'],
   shellcheck:['check.sh'], openscad:['-o','test.stl','test.scad'], pdflatex:['-no-shell-escape','-interaction=batchmode','test.tex'],
   typst:['compile','test.typ'], pandoc:['test.md','-o','test.html'], mmdc:['-i','test.mmd','-o','test.svg'],
@@ -281,7 +290,7 @@ function preset(entry, env, folder) {
     prefix=['--offline','--ignore-scripts'];
   }
   if(script) { prefix.unshift(script); check=[script,...check]; }
-  return {file, prefix, check, identity:script??file};
+  return {file, prefix, check, script, identity:script??file};
 }
 
 // A new stdio session cannot retain access to a file hidden since the last call.
@@ -462,6 +471,35 @@ export class Runner {
     if (!WINDOWS && data.subarray(0, 2).toString() === '#!') fs.chmodSync(file, 0o755);
   }
 
+  renderPart({space, path: name, fileBytes: bytes, offset, length, stamp}) {
+    if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > 512*1024*1024 ||
+        !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) ||
+        length < 1 || length > 2*1024*1024 || offset+length > bytes) throw Error('Invalid render range.');
+    let file = this.space(space);
+    if (!fs.lstatSync(file).isDirectory()) throw Error('Invalid working folder.');
+    for (const part of name.split('/')) {
+      if (!part || part.startsWith('.') || SKIPPED.has(part) || /[:\\\0]/.test(part)) throw Error('Invalid render path.');
+      file = path.join(file,part);
+      if (fs.lstatSync(file).isSymbolicLink()) throw Error('Linked paths cannot be exported.');
+    }
+    const before = fs.lstatSync(file);
+    if (!before.isFile() || before.nlink !== 1 || before.size !== bytes) throw Error('Invalid render.');
+    const fd = fs.openSync(file,'r');
+    try {
+      const check = () => {
+        const stat = fs.fstatSync(fd,{bigint:true});
+        const identity = [stat.dev,stat.ino,stat.mtimeNs,stat.ctimeNs].join('-');
+        if (!stat.isFile() || stat.nlink !== 1n || Number(stat.size)!==bytes ||
+            (offset > 0 && stamp !== identity)) throw Error('The render changed during export.');
+        return identity;
+      };
+      const identity = check();
+      const data = Buffer.alloc(length);
+      if (fs.readSync(fd,data,0,length,offset)!==length || check()!==identity) throw Error('Incomplete render.');
+      return {data,stamp:identity};
+    } finally { fs.closeSync(fd); }
+  }
+
   get(id, name) {
     const file = this.place(this.space(id), name);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
@@ -604,6 +642,71 @@ export class Runner {
     return result.stdout;
   }
 
+  pythonTags() {
+    return this.python(['-c','from pip._vendor.packaging.tags import sys_tags; print("\\n".join(map(str,sys_tags())))']).trim().split(/\r?\n/);
+  }
+
+  /** Read an offline cache from a trusted host. Verify the entire bundle before touching live files. */
+  async importBundle(filename) {
+    const scratch = fs.mkdtempSync(path.join(this.packs,'incoming-'));
+    const pending = [];
+    const names = new Set();
+    try {
+      const fd = fs.openSync(filename,'r');
+      const hash = crypto.createHash('sha256');
+      const take = (n, covered=true) => {
+        const bytes = Buffer.alloc(n);
+        let at = 0;
+        while (at<n) {
+          const size = fs.readSync(fd,bytes,at,n-at,null);
+          if (!size) throw Error('Incomplete bundle.');
+          at+=size;
+        }
+        if (covered) hash.update(bytes);
+        return bytes;
+      };
+      try {
+        if (!fs.fstatSync(fd).isFile() || take(8).toString() !== 'TGPACK1\n') throw Error('Unknown bundle format.');
+        for (;;) {
+          const length = take(4).readUInt32BE();
+          if (!length) break;
+          if (length>4096 || pending.length>=15000) throw Error('Invalid bundle manifest.');
+          const [name,size,digest] = JSON.parse(take(length).toString());
+          if (typeof name !== 'string' || !/^(go|cargo|wheels)\//.test(name) ||
+              name.split('/').some(part=>!/^[-a-zA-Z0-9_@!+~][a-zA-Z0-9_@!+~.-]*$/.test(part) || part.endsWith('.') ||
+                /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part)) ||
+              (name.startsWith('wheels/') && !/^wheels\/[a-z0-9_.+-]+\.whl$/i.test(name)) ||
+              names.has(name.toLowerCase()) || !Number.isSafeInteger(size) || size<0 || size>120*1024*1024)
+            throw Error('Invalid bundle member.');
+          names.add(name.toLowerCase());
+          const bytes = take(size);
+          if (hashOf(bytes)!==digest) throw Error('Checksum mismatch for '+name);
+          const staged = path.join(scratch,String(pending.length));
+          fs.writeFileSync(staged,bytes,{flag:'wx'});
+          pending.push({name,digest,staged});
+        }
+        if (!pending.length || !hash.digest().equals(take(32,false)) || fs.readSync(fd,Buffer.alloc(1),0,1,null))
+          throw Error('Invalid bundle checksum or trailing data.');
+      } finally { fs.closeSync(fd); }
+      const wheels = pending.filter(p=>p.name.startsWith('wheels/')).map(p=>[p.name,p.digest]);
+      if (wheels.length && (wheels.length!==pending.length || wheels.length>64)) throw Error('Invalid wheel bundle.');
+      for (const {name,staged} of pending) {
+        let dir = this.packs;
+        for (const part of name.split('/').slice(0,-1)) {
+          dir = path.join(dir,part);
+          if (!fs.lstatSync(dir,{throwIfNoEntry:false})) fs.mkdirSync(dir);
+          if (!fs.lstatSync(dir).isDirectory()) throw Error('Invalid cache folder.');
+        }
+        const dest = path.join(dir,path.basename(name));
+        const old = fs.lstatSync(dest,{throwIfNoEntry:false});
+        if (old && (!old.isFile() || old.nlink!==1)) throw Error('Invalid cache file.');
+        fs.renameSync(staged,dest);
+      }
+      if (wheels.length) await this.installWheels(wheels);
+      return pending.length;
+    } finally { fs.rmSync(scratch,{recursive:true,force:true}); }
+  }
+
   async installWheels(files) {
     if(!this.walls && await this.reachesInternet()) throw Error('Disconnect this machine from the internet before installing.');
     if(!Array.isArray(files)||!files.length||files.length>64) throw Error('Invalid wheel list.');
@@ -625,6 +728,36 @@ export class Runner {
     fs.writeFileSync(path.join(this.state,'python-active'),id);
   }
 
+  /** Only data reaches stdin. Nothing from the project is loaded. */
+  fixed(key,file,input) {
+    if (!input || Array.isArray(input) || typeof input !== 'object' || JSON.stringify(input).length>64000)
+      throw Error('Expected a small object.');
+    const exact = (...keys) => Object.keys(input).length===keys.length && keys.every(k=>Object.hasOwn(input,k));
+    const node = value => typeof value==='string' && value.length>0 && value.length<=120;
+    let operation;
+    if (key==='numpy' && exact('values') && Array.isArray(input.values) && input.values.length &&
+        input.values.length<=4096 && input.values.every(n=>Number.isFinite(n) && Math.abs(n)<1e300)) {
+      operation = "import numpy as np; a=np.asarray(data['values'],dtype=float); print(json.dumps(dict(count=len(a),minimum=float(a.min()),maximum=float(a.max()),mean=float(a.mean()),median=float(np.median(a))),allow_nan=False))";
+    } else if (key==='networkx' && exact('edges','source','target') && node(input.source) && node(input.target) &&
+        Array.isArray(input.edges) && input.edges.length<=2048 && input.edges.every(e=>Array.isArray(e)&&e.length===2&&e.every(node))) {
+      operation = "import networkx as nx; g=nx.Graph(); g.add_edges_from(data['edges']); print(json.dumps(nx.shortest_path(g,data['source'],data['target'])))";
+    } else if (key==='pint' && exact('value','from','to') && Number.isFinite(input.value) &&
+        [input.from,input.to].every(unit=>typeof unit==='string' && /^[a-zA-Z_]{1,50}$/.test(unit))) {
+      operation = "import pint; u=pint.UnitRegistry(); print(json.dumps(float(u.Quantity(data['value'],data['from']).to(data['to']).magnitude),allow_nan=False))";
+    } else throw Error('Invalid operation or unexpected parameters.');
+    const root=fs.mkdtempSync(path.join(this.spaces,'fixed-'));
+    try {
+      const env=this.catalogEnv(root,'UTC');
+      const choice=preset(catalog.find(e=>e.id===key),env,root);
+      if (choice.file!==file) throw Error('This installation changed. Check again before a new run.');
+      const code='import sys,json; data=json.load(sys.stdin.buffer); '+operation;
+      const [exe,args]=this.shut([choice.file,'-I','-c',code]);
+      const result=spawnSync(exe,args,{input:JSON.stringify(input),encoding:'utf8',cwd:root,env,windowsHide:true,timeout:10000,maxBuffer:128000});
+      if (result.status!==0) throw Error('Check the input, installed library and available path or units.');
+      return JSON.parse(result.stdout);
+    } finally { fs.rmSync(root,{recursive:true,force:true,maxRetries:3}); }
+  }
+
   async inspectEntry(key,timezone,signal) {
     const entry=catalog.find(e=>e.id===key && e.location==='Workspace');
     if(!entry || !entry.platforms.includes(process.platform)) return {status:'Unsupported',action:'Choose a supported workspace machine.'};
@@ -639,12 +772,34 @@ export class Runner {
         return {...meta,status:'Ready',version,tools:result.tools.slice(0,60)};
       }
       const examples={'check.sh':'#!/bin/sh\necho OK\n','test.c':'int main(void){return 0;}','test.scad':'cube(1);','test.tex':'\\documentclass{article}\\begin{document}OK\\end{document}','test.md':'# Test','test.typ':'= Test','test.mmd':'graph TD\nA-->B'};
+      Object.assign(examples, {
+        'test.json':'{"value":42}', 'test.csv':'a,b\n1,2\n3,4\n', 'test.js':'export const answer = 42;\n',
+        'test.py':'answer = 42\n', 'source.html':'<html><head><title>Test</title></head><body>Sample</body></html>',
+        'model.py':"import Part,os; Part.makeBox(1,1,1).exportBrep(os.path.abspath('model.brep'))\n",
+        'test.go':'package main\nfunc main() {}\n', 'test.dot':'digraph G { a -> b }',
+        'Cargo.toml':'[package]\nname="runner_check"\nversion="0.1.0"\nedition="2021"\n[[bin]]\nname="check"\npath="test.rs"\n',
+        'test.rs':'fn main() {}\n',
+      });
       for(const [name,text] of Object.entries(examples)) fs.writeFileSync(path.join(root,name),text);
       const [exe,args]=this.shut([launch.file,...launch.check]);
       const result=spawnSync(exe,args,{cwd:root,env,encoding:'utf8',timeout:15000,maxBuffer:2000000,windowsHide:true});
       if(result.status!==0) throw Error('Check '+entry.program+' and its data files. '+String(result.error?.message??result.stderr??'').slice(-280));
-      const version=(!Object.hasOwn(samples,entry.program) && probes[entry.program] && !['go','playwright','ajv','axe-core'].includes(entry.program) ? spawnSync(exe,this.shut([launch.file,'--version'])[1],{cwd:root,env,encoding:'utf8',timeout:4000,windowsHide:true}).stdout?.trim().split('\n')[0] : '') || (result.stdout+result.stderr).trim().split('\n')[0]?.trim() || '';
-      return {...meta,status:'Ready',version:version.slice(0,160)||'checked'};
+      const output=(result.stdout+result.stderr).trim();
+      const generated={dot:'graph.svg',mmdc:'test.svg',openscad:'test.stl',pdflatex:'test.pdf',typst:'test.pdf',pandoc:'test.html',
+        'ebook-convert':'test.epub',FreeCADCmd:'model.brep',blender:'check.blend',go:'test-go',matplotlib:'check.png'}[entry.program];
+      if (generated && !fs.statSync(path.join(root,generated),{throwIfNoEntry:false})?.size)
+        throw Error('The test did not produce '+generated+'. Check the installation and required data.');
+      if (entry.program==='dotnet' && !output) throw Error('Install a .NET SDK on this machine.');
+      if (entry.program==='qsv' && result.stdout.trim()!=='2') throw Error('Check local CSV support.');
+      if (entry.program==='tesseract' && !/\n\S+/.test(output)) throw Error('Install Tesseract language data.');
+      const versionArgs=entry.program==='go'?['version']:entry.program==='dot'?['-V']:['--version'];
+      let version=output.split('\n')[0]?.trim();
+      if (probes[entry.program] && !['node','python3','playwright','ajv','axe-core','pwsh','bash'].includes(entry.program)) {
+        const [vexe,vargs]=this.shut([launch.file,...(launch.script?[launch.script]:[]),...versionArgs]);
+        const info=spawnSync(vexe,vargs,{cwd:root,env,encoding:'utf8',timeout:4000,windowsHide:true});
+        if (info.status===0) version=(info.stdout+info.stderr).trim().split('\n')[0]?.trim();
+      }
+      return {...meta,status:'Ready',version:version?.slice(0,160)||'checked'};
     } catch(error) {
       return {status:'Needs setup',action:error.message};
     } finally {fs.rmSync(root,{force:true,recursive:true,maxRetries:3});}
@@ -734,11 +889,12 @@ export class Runner {
       try {
         switch (header.do) {
           case 'python_tags': {
-            const tags=this.python(['-c','from pip._vendor.packaging.tags import sys_tags; print("\\n".join(map(str,sys_tags())))']).trim().split(/\r?\n/);
+            const tags=this.pythonTags();
             await send(socket,{ok:true,tags});
             break;
           }
           case 'python_install': await this.installWheels(header.files); await send(socket,{ok:true}); break;
+          case 'fixed': await send(socket,{ok:true,result:this.fixed(header.key,header.file,header.input)}); break;
           case 'inspect': await send(socket,{ok:true,entry:await this.inspectEntry(header.key,header.timezone,gone.signal)}); break;
           case 'hello': await send(socket, { ok: true, ...this.about(), internet: await this.reachesInternet() }); break;
           case 'need': await send(socket, { ok: true, missing: this.need(header.space, header.files) }); break;
@@ -754,6 +910,11 @@ export class Runner {
             this.keep(header.space);
             const result = await this.exec(header, (data) => { void send(socket, { out: true }, data).catch(() => undefined); }, gone.signal);
             await send(socket, { ok: true, done: true, ...result });
+            break;
+          }
+          case 'render_part': {
+            const part = this.renderPart(header);
+            await send(socket, {ok:true, stamp:part.stamp}, part.data);
             break;
           }
           case 'get': await send(socket, { ok: true }, this.get(header.space, header.path)); break;
@@ -795,6 +956,17 @@ async function main(args) {
   const dir = option('dir') ?? path.join(os.homedir(), 'togetherness-runner');
   const port = Number(option('port') ?? DEFAULT_PORT);
   const runner = new Runner(dir);
+  if (args.includes('--python-profile')) {
+    const tags = runner.pythonTags();
+    fs.writeFileSync(option('python-profile'),JSON.stringify({platform:process.platform,arch:process.arch,tags}),{flag:'wx'});
+    console.log('Saved Python compatibility profile.');
+    return;
+  }
+  if (args.includes('--import-bundle')) {
+    const total = await runner.importBundle(option('import-bundle'));
+    console.log('Verified and staged '+total+' files. Start the runner normally to connect.');
+    return;
+  }
   const code = runner.code(args.includes('--new-code'));
   const address = option('listen');
   await runner.listen(port, address, code);

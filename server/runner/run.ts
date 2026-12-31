@@ -2718,7 +2718,7 @@ export class RunController {
 
   /** Whether agents of this run can run commands on this machine. */
   usesMachine(id: string): boolean {
-    return this.machine?.id === id;
+    return this.machine?.id === id || this.agents.some(agent => agent.kits.some(kit => kit.fixed && kit.catalog?.machineId === id));
   }
 
   /**
@@ -2730,6 +2730,19 @@ export class RunController {
   private async catalogCall(agent:AgentRt,turn:Turn,kit:Kit,name:string,args:Record<string,unknown>):Promise<Record<string,unknown>> {
     const entry=kit.catalog!;
     if(entry.status!=='Ready') return {ok:false,error:entry.action};
+    if (kit.fixed) {
+      if (this.opening) return {ok:false,error:'This operation is available after the opening round.'};
+      const began = Date.now();
+      let answer: Record<string,unknown>;
+      try {
+        answer = {ok:true, result:await kit.fixed(args,this.stopSignal.signal)};
+      } catch (err) {
+        answer = {ok:false,error:err instanceof MachineError ? err.message : 'Check the assigned machine and its installation.'};
+      }
+      this.keepOutsideCall(agent,kit,name,args,JSON.stringify(answer).slice(0,OUTSIDE_CHARS),!answer.ok,[],began);
+      this.log(agent,'tool',agent.name+' used '+kit.name+' ('+entry.version+'). '+(answer.ok?'Completed.':'Failed.'));
+      return answer;
+    }
     if(entry.location==='Workspace'){
       if(!this.machine || this.machine.id!==entry.machineId) return {ok:false,error:'This tool needs its assigned machine and commands enabled.'};
       const {workspace_outputs,...input}=args;
@@ -2783,7 +2796,9 @@ export class RunController {
       this.id, agent.id, agent.name, added ? name+' · '+added.kit.catalog!.version : name, added ? command : 'run_command', JSON.stringify(added?.selection.input??checked.request).slice(0, OUTSIDE_CHARS), result.slice(0, OUTSIDE_CHARS), failed ? 1 : 0, JSON.stringify(files), Date.now() - began, Date.now());
     let ran: CommandResult;
     try {
-      ran = await machines.run(id, space, copy.root, copy.files(), {...checked.request,selection:added?.selection}, this.stopSignal.signal);
+      ran = await machines.run(id, space, copy.root, copy.files(), {...checked.request,selection:added?.selection}, this.stopSignal.signal, {
+        run: this.id, agent: agent.name, allowed: name => !this.refusalFor(agent, 'change', name) && !this.canceled(turn),
+      });
     } catch (error) {
       // It may have been cut off while files came back, so the next command starts from a new copy.
       if (agent.sessions.delete(MACHINE_SESSION)) void session.clear();

@@ -42,6 +42,7 @@ const MAX_TITLE_CHARS = 80;
 export { FACTORY_DEFAULTS };
 export type { RunDefaults };
 
+import { fixedTools } from '../outside-tools.js';
 import { descriptions } from './demand.js';
 import { installedVersion } from '../updates.js';
 
@@ -204,7 +205,7 @@ export class RunManager {
 
   constructor(private db: Db, private hub: EventHub, private providers: Providers, private ledger: Ledger, dataDir: string, private viewer: PageViewer | null = null, private code: CodeRunner | null = null, private webReader = new WebReader(), readonly decider = new Decider(db, providers, ledger)) {
     this.makers = new Makers(db, providers, ledger);
-    this.machines = new Machines(db, hub, (id) => [...this.active.values()].some((run) => run.usesMachine(id)));
+    this.machines = new Machines(db, hub, (id) => [...this.active.values()].some((run) => run.usesMachine(id)), dataDir);
     this.agents = new Agents(db, hub, providers);
     this.folders = new Folders(db, hub, dataDir);
     this.cards = new ReportCards(db, hub, providers, ledger, this.gate);
@@ -414,7 +415,18 @@ export class RunManager {
   private outsideFor(grants: Grant[]) {
     const tools = this.outside;
     if (!tools || !grants.length) return {};
-    return { outside: { tools, kits: grants.flatMap(({ id, agents }) => { const kit = tools.kit(id); return kit ? [{ kit, agents }] : []; }) } };
+    return { outside: { tools, kits: grants.flatMap(({ id, agents, fixed }) => {
+      const kit = tools.kit(id);
+      if (!kit) return [];
+      if (fixed) {
+        const entry = kit.catalog;
+        if (!entry?.machineId || !Object.hasOwn(fixedTools,entry.id) || !kit.names.has(entry.id)) return [];
+        kit.instructions = 'Only the listed operation is available. No commands or files.';
+        kit.schemas = [fixedTools[entry.id]!];
+        kit.fixed = (args,signal) => this.machines.fixed(entry.machineId!,entry.id,entry.file,args,signal);
+      }
+      return [{kit, agents}];
+    }) } };
   }
 
   /** What agents did with the user's tools, without the details. */
@@ -801,6 +813,7 @@ export class RunManager {
       looks: this.looks(id),
       made: this.made(id),
       codeRuns: this.codeRuns(id),
+      renders: this.machines.renders.list(id),
       outsideCalls: this.outsideCalls(id),
       web: this.web(row),
       cards: this.cards.list(id),

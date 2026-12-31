@@ -28,6 +28,7 @@ interface OutsideRow { catalog: string | null; id: string; name: string; command
 
 /** One program as a run uses it. */
 export interface Kit {
+  fixed?: (input: Record<string,unknown>, signal: AbortSignal) => Promise<unknown>;
   catalog?: Installation;
   id: string;
   name: string;
@@ -42,7 +43,16 @@ export interface Kit {
 }
 
 /** Which agents of a run have a program: all of them, or those with these ids. */
-export interface Grant { id: string; name: string; agents: string[] | null }
+export const fixedTools: Record<string,ToolSchema> = {
+  numpy: { name:'numpy', description:'Return count, minimum, maximum, mean and median of up to 4096 finite numbers.',
+    parameters:{type:'object',properties:{values:{type:'array',items:{type:'number'}}},required:['values'],additionalProperties:false} },
+  networkx: { name:'networkx', description:'Find an unweighted shortest path in an undirected graph. Each edge is a pair of node names.',
+    parameters:{type:'object',properties:{edges:{type:'array',items:{type:'array',items:{type:'string'}}},source:{type:'string'},target:{type:'string'}},required:['edges','source','target'],additionalProperties:false} },
+  pint: { name:'pint', description:'Convert a number between two named units such as meters and feet.',
+    parameters:{type:'object',properties:{value:{type:'number'},from:{type:'string'},to:{type:'string'}},required:['value','from','to'],additionalProperties:false} },
+};
+
+export interface Grant { fixed?:boolean; id: string; name: string; agents: string[] | null }
 
 // ---- what a program says about its tools, in a form every provider takes ----
 
@@ -320,10 +330,10 @@ export class OutsideTools {
       const catalog=this.kit(id)?.catalog;
       if(catalog) {
         if(catalog.status!=='Ready') throw new InputError(name+' needs setup. Check it in Your tools.');
-        if(catalog.machineId && (!commands || catalog.machineId!==machineId)) throw new InputError(name+' requires commands on its assigned workspace machine.');
+        if(catalog.machineId && ((!commands && !Object.hasOwn(fixedTools,catalog.id)) || catalog.machineId!==machineId)) throw new InputError(name+' requires commands on its assigned workspace machine.');
         if(!catalog.machineId && !web) throw new InputError(name+' needs web access on this run.');
       } else if (!fs.existsSync(command)) throw new InputError(`${name} is not at ${command} any more. Change it in Settings, or leave it out.`);
-      return [{ id, name, agents }];
+      return [{ id, name, agents, ...(catalog?.machineId && !commands ? { fixed:true } : {}) }];
     });
   }
 

@@ -20,7 +20,8 @@ import { Libraries } from './libraries.js';
 import { prunePictures, readPicture } from './pictures.js';
 import { instanceId } from './instance.js';
 import { ensureDataDir, resolveDataDir, findAppFile } from './paths.js';
-import { wheelEntries } from './wheels.js';
+import { sendBundle } from './offline-bundle.js';
+import { prepareWheels, wheelEntries } from './wheels.js';
 import { Catalog } from './catalog.js';
 import { OutsideTools } from './outside-tools.js';
 import { InputError, presets, Providers } from './providers.js';
@@ -306,6 +307,20 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   // ---- the user's own tools ----
   // Adding one means starting a program, so that is only for whoever sits at this computer.
   const atHere = (req: Request) => { if (!isHere(req)) throw new InputError('Programs can only be added or changed in a browser on the computer the app runs on, not on this device.'); };
+  api.get('/machine-packs/:language/download',wrap((req,res) => {
+    atHere(req);
+    const language = param(req,'language');
+    return sendBundle(res, language, packs.bundle(language));
+  }));
+  api.post('/catalog/wheels/download',wrap(async (req,res) => {
+    atHere(req);
+    const ids = wheelEntries.filter(id => Array.isArray(req.body?.ids) && req.body.ids.includes(id));
+    const tags = req.body?.tags;
+    if (!ids.length || !Array.isArray(tags) || !tags.length || tags.length > 4000 ||
+        tags.some(t => typeof t !== 'string' || !/^[a-z0-9_.-]{3,160}$/i.test(t)))
+      throw new InputError('Choose Python packages and a valid runner profile.');
+    await sendBundle(res,'python',await prepareWheels(ids,tags));
+  }));
   api.post('/catalog/wheels',wrap(async req=>{
     atHere(req);
     const ids=wheelEntries.filter(id=>Array.isArray(req.body?.ids)&&req.body.ids.includes(id));
@@ -604,6 +619,16 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
     db.setSetting('labels', readLabels(req.body?.labels));
     hub.emit('labels');
   }));
+  api.get('/runs/:id/renders/:render', wrap(async (req,res) => {
+    const {file,name} = runs.machines.renders.download(param(req,'id'),param(req,'render'));
+    res.attachment(name).set({'Content-Type':'application/octet-stream','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+    await new Promise<void>((resolve,reject) => res.sendFile(file, {dotfiles:'allow'}, error => {
+      if (!error) resolve();
+      else if (res.headersSent) { res.destroy(); resolve(); }
+      else reject(error);
+    }));
+  }));
+  api.delete('/runs/:id/renders/:render', wrap(req => runs.machines.renders.remove(param(req,'id'),param(req,'render'))));
   api.get('/runs/:id/made/:made', wrap((req, res) => play(req, res, runs.madeFile(param(req, 'id'), Number(param(req, 'made'))))));
   api.get('/runs/:id/export', wrap((req, res) => {
     send(res, buildExport(db, runs, param(req, 'id'), req.query.parts));

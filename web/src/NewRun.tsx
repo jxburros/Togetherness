@@ -87,7 +87,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
     : place === 'other' ? [...spaces].filter((one) => one.path && (folder === one.path || folder.startsWith(`${one.path}/`) || folder.startsWith(`${one.path}\\`))).sort((a, b) => b.path!.length - a.path!.length)[0]
       : spaces.find((one) => one.id === folders.data?.folders.find((candidate) => candidate.id === place)?.workspaceId);
   const machine = machines.data?.find((one) => one.id === space?.machineId) ?? null;
-  const eligible = (outside.data?.tools ?? []).filter(t=>!t.catalog || (t.catalog.location==='Host' ? webLevel!=='off' : form.commands && t.catalog.machineId===machine?.id));
+  const eligible = (outside.data?.tools ?? []).filter(t=>!t.catalog || (t.catalog.location==='Host' ? webLevel!=='off' : (form.commands || ['networkx','numpy','pint'].includes(t.catalog.id)) && t.catalog.machineId===machine?.id));
   const given = toolsGiven(tools, eligible, chosenIds(form.agentIds, agents.data ?? []));
   const keepers = team.filter((agent) => secrets[agent.id]?.trim());
 
@@ -140,7 +140,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
   const abilities = (
     <>
       {machine ? (
-        <Choice title={`Run commands on ${machine.name}`} on={form.commands} onToggle={(on) => changeForm({ commands: on })} hint={<>Builds, tests and any other command, in each agent's own copy of the folder on that machine. What a command changes in files of the folder is saved here as the agent's change, with the usual checks; new files only if the agent asks for them. You see every command and its output under Files on the run. <a href="#/settings/workspaces">Machines in Settings</a></>}>
+        <Choice title={`Run commands on ${machine.name}`} on={form.commands} onToggle={(on) => changeForm({ commands: on })} hint={<>Builds, tests and any other command, in each agent's own copy of the folder on that machine. What a command changes in files of the folder is saved here as the agent's change, with the usual checks; new files only if the agent asks for them. Files shows each command and its output. Media and PDFs over 25 MiB requested by exact filename appear there as separate downloads up to 512 MiB each. <a href="#/settings/workspaces">Machines in Settings</a></>}>
           {machine.problem ? <p className="small error">{machine.problem}</p> : <p className="small muted">{Object.keys(machine.info?.tools ?? {}).join(', ') || 'No development tools were found on it.'}</p>}
         </Choice>
       ) : (
@@ -156,7 +156,7 @@ export function NewRun({ activeRuns, onStarted }: { activeRuns: number; onStarte
           <option value="full">Always in full</option><option value="demand">On demand</option>
         </select>
       </label>}
-      {eligible.length !== (outside.data?.tools.length ?? 0) && <p className="small muted">Workspace tools need commands enabled on their paired machine. Research tools need internet access. Unavailable tools are left out.</p>}
+      {eligible.length !== (outside.data?.tools.length ?? 0) && <p className="small muted">Most workspace tools require commands on their paired machine. With commands off, NumPy, NetworkX and Pint offer fixed operations only. Research tools need internet access. Unavailable tools are left out.</p>}
       <ToolChoice state={outside.data ? {...outside.data,tools:eligible} : null} chosen={tools} team={team} onChange={(next) => changeForm({ tools: next })} />
       <div className="run-choice">
         <label>What agents may read on the internet
