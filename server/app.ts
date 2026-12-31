@@ -76,6 +76,8 @@ export interface AppOptions {
     resetSignIn?: boolean;
     /** The networks that count as home; tests bring their own. */
     networks?: () => Network[];
+    /** Its own addresses on a VPN; tests bring their own. */
+    onVpn?: () => string[];
   };
 }
 
@@ -176,7 +178,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   const app = express();
   let port = 0;
   app.disable('x-powered-by');
-  const access = options.server ? new Access(db, hub, () => port, options.server.networks) : null;
+  const access = options.server ? new Access(db, hub, () => port, options.server.networks, options.server.onVpn) : null;
   if (options.server?.resetSignIn) access?.reset();
   app.use(access ? access.door : localOnly(options.devOrigins ?? ['http://127.0.0.1:5173', 'http://localhost:5173']));
   /** Whether the browser is on the computer the app runs on, so that a window opened here is seen. */

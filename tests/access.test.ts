@@ -91,6 +91,20 @@ describe('where a request comes from', () => {
     expect(from('192.168.2.77', '192.168.2.20')).toHaveProperty('refused');
   });
 
+  it('lets a device ask only from a private network or a VPN, at an address of the server itself', () => {
+    const mayAsk = (arrival: Partial<Arrival>) => {
+      const place = placeOf({ peer: '192.168.2.20', host: '192.168.1.5:47317', forwarded: false, https: false, ...arrival }, HOME, AWAY, [], ['100.64.0.9']);
+      return typeof place === 'string' ? place : place.mayAsk ?? false;
+    };
+    expect(mayAsk({})).toBe(true);
+    expect(mayAsk({ peer: '100.100.1.1' })).toBe(true);
+    expect(mayAsk({ peer: '100.100.1.1', host: '100.64.0.9:47317' })).toBe(true);
+    expect(mayAsk({ peer: '100.100.1.1', host: '100.64.0.10:47317' })).toBe(false);
+    for (const peer of ['203.0.113.9', '100.128.0.1', '2001:db8::1', '']) expect(mayAsk({ peer }), peer).toBe(false);
+    expect(mayAsk({ host: 'evil.example' })).toBe(false);
+    expect(mayAsk({ forwarded: true })).toBe(false);
+  });
+
   it('takes only private networks as home', () => {
     expect(readNetwork('192.168.2.20')).toEqual({ address: '192.168.2.0', netmask: '255.255.255.0' });
     expect(readNetwork('10.0.0.0/8')).toEqual({ address: '10.0.0.0', netmask: '255.0.0.0' });
@@ -279,6 +293,127 @@ describe('a server', () => {
       req.end('{');
     });
     expect(JSON.parse(broken)).toEqual({ error: 'The request could not be read.' });
+  });
+});
+
+describe('asking for access from another network', () => {
+  /** Requests come from `peer` instead of this computer when they say so. */
+  function pretend() {
+    const access = app!.access as unknown as { arrival(req: http.IncomingMessage): Arrival };
+    const real = access.arrival.bind(access);
+    vi.spyOn(access, 'arrival').mockImplementation((req) => ({ ...real(req), ...(req.headers['x-test-peer'] ? { peer: String(req.headers['x-test-peer']) } : {}) }));
+  }
+  const from = (peer: string, cookie = ''): Extra => ({ headers: { 'X-Test-Peer': peer, Host: '192.168.1.5:47317' }, ...(cookie ? { cookie } : {}) });
+  const PHONE = '192.168.2.20';
+  const ask = async (peer = PHONE) => (await send('POST', '/api/session/ask', {}, from(peer))).cookie;
+  const settings = async (cookie: string) => (await send('GET', '/api/access', undefined, { cookie })).body;
+  const answer = (id: string, what: string, cookie: string, body: object = { password: PASSWORD }, extra: Extra = {}) => send('POST', `/api/access/asking/${id}/${what}`, body, { cookie, ...extra });
+
+  it('shows a device from outside nothing but the way to ask', async () => {
+    const mine = await setUp();
+    pretend();
+    expect((await send('GET', '/api/session', undefined, from(PHONE))).body).toEqual({ server: true, place: 'outside', signedIn: false, needsSetup: false, address: PHONE, asking: null });
+    // Neither the right password nor a sign-in from home helps.
+    expect((await send('POST', '/api/session', { password: PASSWORD }, from(PHONE))).status).toBe(401);
+    for (const route of ['/api/meta', '/api/access', '/api/events', '/api/instance', '/api/session/']) expect((await send('GET', route, undefined, from(PHONE, mine))).status, route).toBe(401);
+    for (const route of ['/API/session', '/API/meta', '/open/a/1/b', '/anything']) expect((await send('GET', route, undefined, from(PHONE, mine))).status, route).toBe(403);
+    for (const route of ['/api/session/setup', '/api/quit', '/api/access/networks', '/api/access/asking/x/allow']) expect((await send('POST', route, {}, from(PHONE, mine))).status, route).toBe(401);
+    expect((await send('POST', '/api/session/ask', {}, from('203.0.113.9'))).status).toBe(403);
+    expect((await send('GET', '/api/session', undefined, from('203.0.113.9'))).status).toBe(403);
+  });
+
+  it('allows one device at the server itself, which then signs in with the password', async () => {
+    const mine = await setUp();
+    pretend();
+    const pass = await ask();
+    const seen = (await send('GET', '/api/session', undefined, from(PHONE, pass))).body;
+    const { asking, canAllow } = await settings(mine);
+    expect(canAllow).toBe(true);
+    expect(asking).toMatchObject([{ code: seen.asking.code, address: PHONE, network: '192.168.2.0/24' }]);
+    const { id } = asking[0];
+
+    // Another device at home sees it and cannot answer it; nor can anyone without the password.
+    const near = from('192.168.1.20', mine);
+    expect((await send('GET', '/api/access', undefined, near)).body).toMatchObject({ canAllow: false, asking: [{ id }] });
+    for (const what of ['allow', 'refuse']) expect((await answer(id, what, mine, { password: PASSWORD }, near)).status, what).toBe(403);
+    expect((await answer(id, 'allow', mine, { password: 'not the password' })).status).toBe(400);
+    expect((await send('GET', '/api/session', undefined, from(PHONE, pass))).body.place).toBe('outside');
+
+    expect((await answer(id, 'allow', mine)).status).toBe(200);
+    expect((await send('GET', '/api/session', undefined, from(PHONE, pass))).body).toMatchObject({ place: 'allowed', signedIn: false });
+    expect((await send('GET', '/api/meta', undefined, from(PHONE, pass))).status).toBe(401);
+    expect((await send('POST', '/api/session', { password: 'not the password' }, from(PHONE, pass))).status).toBe(400);
+    const { status, cookie } = await send('POST', '/api/session', { password: PASSWORD }, from(PHONE, pass));
+    expect(status).toBe(200);
+    const both = `${pass}; ${cookie}`;
+    expect((await send('GET', '/api/meta', undefined, from(PHONE, both))).status).toBe(200);
+    // Not without its pass, nor for the device next to it.
+    expect((await send('GET', '/api/meta', undefined, from(PHONE, cookie))).status).toBe(401);
+    expect((await send('GET', '/api/session', undefined, from('192.168.2.21'))).body.place).toBe('outside');
+    // The locks stay out of its reach.
+    expect((await send('POST', '/api/access/password', { password: PASSWORD, next: 'another password' }, from(PHONE, both))).status).toBe(403);
+    expect((await send('POST', '/api/access/networks', { password: PASSWORD, networks: '192.168.2.0/24' }, from(PHONE, both))).status).toBe(403);
+    expect(JSON.stringify(app!.db.all('SELECT * FROM settings'))).not.toContain(pass.split('=')[1]);
+
+    // Signed out, it can sign in again; no longer allowed, it is outside, and its live connection ends.
+    const stream = send('GET', '/api/events', undefined, from(PHONE, both));
+    await vi.waitFor(() => expect((app!.hub as unknown as { clients: Set<unknown> }).clients.size).toBe(1));
+    const { allowed } = await settings(mine);
+    expect((await send('DELETE', `/api/access/allowed/${allowed[0].id}`, {}, { cookie: mine })).status).toBe(200);
+    expect((await stream).status).toBe(200);
+    expect((await send('GET', '/api/meta', undefined, from(PHONE, both))).status).toBe(401);
+    expect(await settings(mine)).toMatchObject({ allowed: [], devices: [{ here: true }] });
+  });
+
+  it('keeps a device allowed over a restart, until it is unused for long or the password is forgotten', async () => {
+    const mine = await setUp();
+    const dataDir = app!.db.raw.location()!.replace(/[\\/][^\\/]+$/, '');
+    pretend();
+    const pass = await ask();
+    await answer((await settings(mine)).asking[0].id, 'allow', mine);
+    const place = async () => (await send('GET', '/api/session', undefined, from(PHONE, pass))).body.place;
+    await app!.close();
+    await start(dataDir);
+    pretend();
+    expect(await place()).toBe('allowed');
+    const stored = app!.db.getSetting<Array<{ lastSeen: number }>>('access.passes', []);
+    app!.db.setSetting('access.passes', stored.map((one) => ({ ...one, lastSeen: one.lastSeen - 91 * 24 * 3_600_000 })));
+    expect(await place()).toBe('outside');
+    app!.db.setSetting('access.passes', stored);
+    await app!.close();
+    await start(dataDir, true);
+    pretend();
+    expect(await place()).toBe('outside');
+  });
+
+  it('allows a whole private network, but never a VPN', async () => {
+    const mine = await setUp();
+    pretend();
+    const pass = await ask();
+    await ask('100.100.1.1');
+    const { asking } = await settings(mine);
+    const vpn = asking.find((one: { address: string }) => one.address === '100.100.1.1');
+    expect(vpn.network).toBeNull();
+    expect((await answer(vpn.id, 'allow', mine, { password: PASSWORD, network: true })).status).toBe(400);
+    expect((await answer(asking.find((one: { address: string }) => one.address === PHONE).id, 'allow', mine, { password: PASSWORD, network: true })).status).toBe(200);
+    expect(await settings(mine)).toMatchObject({ otherNetworks: ['192.168.2.0/24'], allowed: [], asking: [{ id: vpn.id }] });
+    for (const extra of [from(PHONE, pass), from('192.168.2.21')]) expect((await send('GET', '/api/session', undefined, extra)).body.place).toBe('home');
+  });
+
+  it('keeps a device that was turned down waiting, and takes only so many requests', async () => {
+    const mine = await setUp();
+    pretend();
+    const pass = await ask();
+    await answer((await settings(mine)).asking[0].id, 'refuse', mine);
+    expect((await settings(mine)).asking).toEqual([]);
+    expect((await send('GET', '/api/session', undefined, from(PHONE, pass))).body.asking.refused).toBe(true);
+    // A browser that forgot its request does not get around it.
+    expect((await send('POST', '/api/session/ask', {}, from(PHONE))).status).toBe(429);
+
+    for (let i = 0; i < 3; i += 1) expect(await ask('192.168.3.3')).not.toBe('');
+    expect((await send('POST', '/api/session/ask', {}, from('192.168.3.3'))).status).toBe(429);
+    for (let i = 0; i < 30; i += 1) await ask(`192.168.4.${i}`);
+    expect((await settings(mine)).asking.length).toBeLessThanOrEqual(20);
   });
 });
 

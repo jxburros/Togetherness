@@ -1,4 +1,5 @@
 import { AttentionBar, useAttention } from './Attention';
+import { useAsking } from './Devices';
 import { AgentPage } from './AgentPage';
 import { Agents } from './Agents';
 import { useDraftBegun } from './draft';
@@ -22,6 +23,7 @@ export function App() {
   const connected = useConnected();
   const drafting = useDraftBegun();
   const { server } = useSession();
+  const asking = useAsking();
   const activeRuns = (runs.data?.runs ?? []).filter((run) => runs.data!.activeRunIds.includes(run.id));
   const active = activeRuns[0]?.id ?? null;
   const latest = runs.data?.runs[0]?.id ?? null;
@@ -42,7 +44,7 @@ export function App() {
     ['records', 'Records', '/records'],
     ['search', 'Search', '/search'],
     ['providers', 'Providers', '/providers'],
-    ['settings', 'Settings', '/settings'],
+    ['settings', 'Settings', asking ? '/settings/devices' : '/settings'],
   ];
   const id = section === 'run' ? route.split('/')[2] || runTarget : null;
   const attention = useAttention(runs.data, id);
@@ -70,7 +72,7 @@ export function App() {
             <a key={key} href={`#${href}`} className={current === key ? 'tab on' : 'tab'} aria-current={current === key ? 'page' : undefined}>
               <span className="tab-label">{label}</span>
               {key === 'run' && attention.needs.length ? <span className="chip needs">Needs you</span> : key === 'run' && active ? <span className="dot live" title={activeRuns.length === 1 ? 'A run is active' : `${activeRuns.length} runs are active`} /> : null}
-              {key === 'settings' && updateReady ? <span className="chip live" title={`Version ${updateReady} is available`}>Update</span> : null}
+              {key === 'settings' && asking ? <span className="chip needs" title="A device asks for access">Access</span> : key === 'settings' && updateReady ? <span className="chip live" title={`Version ${updateReady} is available`}>Update</span> : null}
             </a>
           ))}
           <a className={section === 'new' ? 'btn primary on' : 'btn primary'} href="#/new" aria-current={section === 'new' ? 'page' : undefined} title={drafting ? 'You have begun one' : undefined}>New run{drafting ? <span className="dot" aria-hidden="true" /> : null}</a>

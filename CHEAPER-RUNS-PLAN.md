@@ -1,6 +1,6 @@
 # Plan: cheaper runs
 
-Implemented in 0.24.1 through 0.27.0. The offline study command reports estimated and provider-reported usage. The starting thresholds below remain provisional until there are ordinary runs to compare. Three changes that make agents send less, for the same work:
+Implemented in 0.25.1 through 0.27.0. The offline study command reports estimated and provider-reported usage. The starting thresholds below remain provisional until there are ordinary runs to compare. Three changes that make agents send less, for the same work:
 
 1. [Reading part of a file](#1-reading-part-of-a-file)
 2. [Not sending again what the agent still has](#2-not-sending-again-what-the-agent-still-has)

@@ -55,7 +55,7 @@ It prints the address for your other devices and a **setup code**. Open the addr
 
 If another device cannot connect at all, the server's firewall is probably in the way; allow the port at the end of the address, normally 47317, from your own network only. Giving the server a fixed address in your router keeps the address from changing.
 
-If it says **This device is not on the home network**, the server was reached, but from a different network than its own. The message names the address the device comes from. If that is another network in your home, such as a second one your router keeps, open http://localhost:47317 on the server itself, sign in, and add the address under **Settings → Your devices → Other home networks**. If it starts with `100.`, the device comes through a VPN such as Tailscale: turn that off, or use the [HTTPS address](#reach-it-away-from-home).
+If it says **Ask for access**, the server was reached, but from a different network than its own. See [Let in a device from another network](#let-in-a-device-from-another-network).
 
 Run it as an ordinary user, not as root: on Linux the browser that agents use does not start for root. To start it with the computer on Linux, save this as `~/.config/systemd/user/togetherness.service`, with your own path to `node` and the app:
 
@@ -81,6 +81,21 @@ sudo loginctl enable-linger "$USER"
 ```
 
 The setup code is then in `journalctl --user -u togetherness`.
+
+### Let in a device from another network
+
+A device on another private network, such as a second one your router keeps, or on a VPN such as Tailscale, can ask to be let in:
+
+1. On the device, open the server's address, `http://` included. Over Tailscale that is the server's own Tailscale address, such as `http://100.101.102.103:47317`; **Settings → Your devices** shows it. Press **Ask for access**. The page shows a code.
+2. On the server itself, open http://localhost:47317. **Settings** is marked **Access**, and **Your devices** shows the request.
+3. Compare the code, choose **Only this device** or **Every device on its network**, enter your password and press **Allow**.
+4. The device goes on to the sign-in page and takes the password.
+
+- **Only the server itself can allow a device.** Your other devices see the request but cannot answer it. For a server without a screen, use [SSH](#reach-it-away-from-home).
+- **One device** means that browser. It stays allowed until it goes 90 days without use, its cookies are cleared, or you press **No longer allow**. It cannot change the password, the authenticator or the home networks.
+- **A whole network** counts as home from then on, and is listed under **Other home networks**, where you can also add one by hand. A VPN cannot be allowed as a whole.
+- A request ends after 15 minutes. If you turn it down, that address has to wait 15 minutes to ask again.
+- **This does not open the server to the internet.** The device needs a way to reach the server already. One that comes straight from the internet, for example through a port opened on your router, cannot ask: the connection is plain HTTP, and the password would travel unprotected. Use the HTTPS address below for that.
 
 ### Reach it away from home
 
@@ -125,11 +140,11 @@ It works the same way between any two computers, also from Windows to Linux.
 
 ### How others are kept out
 
-- **"Home" is narrow.** The device must have a private address on the server's own network, or on one you added under **Other home networks**, and use the server's own address or name, without a proxy in between. Everything else is away or refused. A sign-in from home is worth nothing away.
+- **"Home" is narrow.** The device must have a private address on the server's own network, or on one you added under **Other home networks**, and use the server's own address or name, without a proxy in between. Everything else is away, has to [ask first](#let-in-a-device-from-another-network), or is refused. A sign-in from home is worth nothing away.
 - **Guessing is slowed down.** After five wrong tries an address waits a minute, then twice as long each time, up to an hour. After 50 within an hour from anywhere, nobody new can sign in from away for a while; devices that are signed in, and home, are not affected.
 - **The locks are changed only at home.** That goes for the password, the authenticator and the other home networks, and all take the password again.
 - **Lost a device?** Sign it out under **Your devices**, from home or away. It is cut off at once.
-- **Forgot the password, or lost the authenticator?** With the authenticator, set it up again at home. For the password, stop the server and start it with `--server --new-password`. That signs every device out and turns off away from home; your runs and connections stay.
+- **Forgot the password, or lost the authenticator?** With the authenticator, set it up again at home. For the password, stop the server and start it with `--server --new-password`. That signs every device out, forgets which devices were allowed and turns off away from home; your runs and connections stay.
 
 **What this does not cover:** at home the connection is plain HTTP, so someone who is already on your Wi-Fi and able to listen in could read the password. If you share your network with people you do not trust, use the HTTPS address at home as well. If the server is a laptop, "home" is whatever private network it is on, such as a café's; the password still stands in the way there.
 
