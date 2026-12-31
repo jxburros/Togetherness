@@ -939,7 +939,7 @@ Notes, reminders and warnings that are put in front of one agent.
 - It never got a turn, so it has nothing to report on.
 - The app closed before the answer came.
 
-### Refusals (351)
+### Refusals (353)
 
 The answer to a tool call that was not carried out. Only the agent that made the call sees it.
 
@@ -971,6 +971,8 @@ The answer to a tool call that was not carried out. Only the agent that made the
 - The file changed since the revision you gave, so nothing was done. changes_since shows the difference from that revision to the current one. Decide how to proceed, using current_revision.
 - Canceled: the run or this provider was stopped.
 - Nothing was run. Files can be kept once the opening round is over; until then leave out keep.
+- This operation is available after the opening round.
+- Check the assigned machine and its installation.
 - This tool needs its assigned machine and commands enabled.
 - Use paths inside the workspace.
 - No web access for this run.

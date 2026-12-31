@@ -49,6 +49,8 @@ const PAGES = [
 /** Routes that are not compared as pages, and why. */
 const NOT_PAGES: Record<string, string> = {
   '/catalog': 'bundled with the runner',
+  '/machine-packs/:language/download': 'a download from this local package cache',
+  '/runs/:id/renders/:render': 'large renders stay on the originating host for separate download',
   '/events': 'a stream', '/meta': 'about the app and the computer', '/updates': 'about the app', '/move': 'what would be moved from here', '/move/here': 'about this computer', '/move/file': 'the move itself',
   '/libraries': 'on the computer', '/machines': 'compared as a table', '/machine-packs': 'on the computer', '/search': 'worked out from the tables', '/search/state': 'worked out from the tables', '/machines/runner': 'a file of the app', '/tools': 'stay behind', '/connections/:id/available-models': 'asks the provider', '/connections/:id/price-updates': 'asks the catalog',
   '/fs': 'the disk of the computer', '/folders': 'checked by itself below', '/folders/leftovers': 'the disk of the computer', '/runs/:id/clear': 'the disk of the computer',
