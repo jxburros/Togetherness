@@ -59,6 +59,18 @@ async function abreast<T>(items: T[], work: (item: T) => Promise<void>): Promise
   if (failed) throw failed.reason;
 }
 
+// A recently written cache can briefly be held open on Windows.
+async function moveCache(from: string, to: string) {
+  for (let attempt = 0; ; attempt++) {
+    try { fs.renameSync(from, to); return; }
+    catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (attempt >= 5 || !['EPERM','EBUSY','EACCES'].includes(code ?? '')) throw err;
+      await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)));
+    }
+  }
+}
+
 export class MachinePacks {
   readonly dir: string;
   private readonly starting: MachineCatalog['machine'];
@@ -130,10 +142,20 @@ export class MachinePacks {
       try {
         const listed = language === 'go' ? await this.fetchGo(work) : await this.fetchRust(work);
         const files = this.files(work);
-        fs.rmSync(place, { recursive: true, force: true });
-        fs.renameSync(work, place);
+        const previous = place + '.previous';
+        const hadCache = fs.existsSync(place);
+        if (hadCache) {
+          fs.rmSync(previous, {recursive:true,force:true,maxRetries:3});
+          await moveCache(place,previous);
+        }
+        try { await moveCache(work,place); }
+        catch (error) {
+          if (hadCache) await moveCache(previous,place);
+          throw error;
+        }
         fs.writeFileSync(path.join(this.dir, `${language}.json`), JSON.stringify({ fetchedAt: Date.now(), listed, files: files.length, bytes: files.reduce((sum, file) => sum + file.bytes, 0) } satisfies PackState));
-      } finally { fs.rmSync(work, { recursive: true, force: true }); }
+        if (hadCache) fs.rmSync(previous,{recursive:true,force:true,maxRetries:3});
+      } finally { fs.rmSync(work, { recursive: true, force: true, maxRetries:3 }); }
     });
   }
 
