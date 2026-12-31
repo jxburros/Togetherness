@@ -214,7 +214,7 @@ const probes = {
   python3:['-I','-c',"import json,platform; assert json.load(open('test.json'))['value']==42; print(platform.python_version())"],
   qsv:['count','test.csv'],prettier:['--check','test.js'],biome:['check','test.js'],ruff:['check','test.py'],
   'ebook-convert':['source.html','test.epub'], FreeCADCmd:['model.py'],
-  cargo:['--offline','check','--quiet'], go:['build','-o','test-go','test.go'],
+  cargo:['--offline','check','--quiet'], go:['tool','compile','-o','test-go','test.go'],
   dotnet:['--list-sdks'],tika:['--text','source.html'],dot:['-Tsvg','test.dot','-o','graph.svg'],
   songstencil:['--help'], ffmpeg:['-hide_banner','-codecs'], sox:['--help'], tesseract:['--list-langs'],
   duckdb:[':memory:', 'select 2+2'], sqlite3:[':memory:', 'select 2+2'], hunspell:['-D'],
@@ -792,7 +792,7 @@ export class Runner {
       if (entry.program==='dotnet' && !output) throw Error('Install a .NET SDK on this machine.');
       if (entry.program==='qsv' && result.stdout.trim()!=='2') throw Error('Check local CSV support.');
       if (entry.program==='tesseract' && !/\n\S+/.test(output)) throw Error('Install Tesseract language data.');
-      const versionArgs=entry.program==='go'?['version']:entry.program==='dot'?['-V']:['--version'];
+      const versionArgs = {go:['version'],dot:['-V'],ffmpeg:['-version'],tika:['--version']}[entry.program] ?? ['--version'];
       let version=output.split('\n')[0]?.trim();
       if (probes[entry.program] && !['node','python3','playwright','ajv','axe-core','pwsh','bash'].includes(entry.program)) {
         const [vexe,vargs]=this.shut([launch.file,...(launch.script?[launch.script]:[]),...versionArgs]);
