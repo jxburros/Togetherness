@@ -13,9 +13,16 @@ import { isMove } from './move.js';
  * Away, it takes HTTPS, the password and a code from an authenticator app, and
  * does not last. Anything that is plainly neither is refused, so a mistake in a
  * proxy or router leads to a refusal, not to an open door.
+ *
+ * A device on another private network, or on a VPN such as Tailscale, may ask.
+ * Someone at the server itself then allows that device or its whole network.
+ * Being allowed only opens the door: the device still signs in with the password.
  */
 
-export type Place = 'home' | 'away';
+/** `allowed` is a device on another network that was let in at the server. */
+export type Place = 'home' | 'away' | 'allowed';
+/** Nobody signs in from `outside`: such a device can only ask to be allowed. */
+type Standing = Place | 'outside';
 
 /** An IPv4 network this computer is on. */
 export interface Network { address: string; netmask: string }
@@ -31,7 +38,15 @@ const HOME_IDLE = 90 * 24 * HOUR;
 const AWAY_LIFE = 12 * HOUR;
 /** Browsers keep a cookie for at most this long. The server decides when a sign-in really ends. */
 const COOKIE_SECONDS = 400 * 24 * 3600;
-const COOKIES = { home: 'togetherness', away: '__Host-togetherness' };
+const COOKIES = { home: 'togetherness', away: '__Host-togetherness', allowed: 'togetherness-allowed' };
+/** Tells a device that asked, and one that was allowed, from others. It is not a sign-in. */
+const PASS_COOKIE = 'togetherness-pass';
+/** How long a device waits for an answer, and has to wait after a no. */
+const ASK_LIFE = 15 * 60_000;
+const MAX_ASKING = 20;
+/** Devices behind one router can share an address. */
+const MAX_ASKING_EACH = 3;
+const MAX_NETWORKS = 20;
 const MIN_PASSWORD = 10;
 const MAX_PASSWORD = 200;
 
@@ -48,6 +63,9 @@ const range = (base: string, bits: number): [number, number] => [toNumber(base)!
 /** What home routers hand out. 100.64.0.0/10, which Tailscale uses, is not among them. */
 const PRIVATE = [range('10.0.0.0', 8), range('172.16.0.0', 12), range('192.168.0.0', 16)];
 const isPrivate = (address: number) => PRIVATE.some(([base, mask]) => inNetwork(address, base, mask));
+/** What Tailscale gives its devices. Some internet providers use it too, so being in it proves nothing. */
+const VPN = range('100.64.0.0', 10);
+const isVpn = (address: number) => inNetwork(address, ...VPN);
 const plainAddress = (peer: string) => peer.replace(/^::ffff:/i, '');
 export const isLoopback = (peer: string) => peer === '::1' || plainAddress(peer).startsWith('127.');
 
@@ -58,6 +76,12 @@ export function homeNetworks(): Network[] {
   return Object.entries(os.networkInterfaces()).flatMap(([name, addresses]) => VIRTUAL.test(name) ? [] : (addresses ?? [])
     .filter((one) => one.family === 'IPv4' && !one.internal && isPrivate(toNumber(one.address)!))
     .map(({ address, netmask }) => ({ address, netmask })));
+}
+
+/** This computer's own addresses on a VPN such as Tailscale. */
+export function vpnAddresses(): string[] {
+  return Object.values(os.networkInterfaces()).flatMap((addresses) => (addresses ?? [])
+    .filter((one) => one.family === 'IPv4' && !one.internal && isVpn(toNumber(one.address)!)).map((one) => one.address));
 }
 
 /**
@@ -75,6 +99,8 @@ export function readNetwork(text: string): Network | null {
   return { address: toAddress((base & mask) >>> 0), netmask: toAddress(mask) };
 }
 const nameOf = ({ address, netmask }: Network) => `${address}/${32 - Math.log2(2 ** 32 - toNumber(netmask)!)}`;
+/** The network that could be allowed along with a device, or null when only the device can. */
+const networkAround = (address: string) => { const network = readNetwork(address); return network && nameOf(network); };
 
 function hostName(host: string): string {
   return (host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':')[0] ?? '').toLowerCase();
@@ -95,21 +121,27 @@ export interface Arrival {
   https: boolean;
 }
 
-/** Where a request comes from, or why it is refused. `alsoHome` are networks the server is not on itself. */
-export function placeOf(arrival: Arrival, networks: Network[], awayAddress: string | null, alsoHome: Network[] = []): Place | { refused: string } {
+/** Why a request is refused, and whether the device may ask to be allowed. */
+export interface Refusal { refused: string; mayAsk?: boolean }
+
+/** Where a request comes from, or why it is refused. `alsoHome` are networks the server is not on itself, `onVpn` its own addresses on a VPN. */
+export function placeOf(arrival: Arrival, networks: Network[], awayAddress: string | null, alsoHome: Network[] = [], onVpn: string[] = []): 'home' | 'away' | Refusal {
   if (awayAddress && arrival.host.toLowerCase() === new URL(awayAddress).host) {
     return arrival.https ? 'away' : { refused: `Use ${awayAddress}. This address only works over HTTPS.` };
   }
   // A proxy hides who is asking, so what comes through one is never "home".
   if (arrival.forwarded) return { refused: 'This address is not set up for use away from home. Add it in Settings, under Your devices, from a device at home.' };
-  if (!isOwnName(hostName(arrival.host), networks)) return { refused: 'Togetherness does not answer at this address.' };
+  const name = hostName(arrival.host);
+  if (!isOwnName(name, networks) && !onVpn.includes(name)) return { refused: 'Togetherness does not answer at this address.' };
   if (isLoopback(arrival.peer)) return 'home';
   const peer = toNumber(plainAddress(arrival.peer));
   const near = peer !== null && isPrivate(peer) && [...networks, ...alsoHome].some((network) => inNetwork(peer, toNumber(network.address)!, toNumber(network.netmask)!));
   return near ? 'home' : {
+    // Not from the internet: there the password would travel in the open.
+    mayAsk: peer !== null && (isPrivate(peer) || isVpn(peer)),
     refused: `This device is not on the home network: it comes from ${plainAddress(arrival.peer)}. ${peer !== null && isPrivate(peer)
-      ? 'If that is another network in your home, open Togetherness on the server itself and add it in Settings, under Your devices, Other home networks.'
-      : 'If it uses a VPN, turn that off.'} Away from home, use the HTTPS address, if one is set up.`,
+      ? 'If that is another network in your home, ask for access at the address of the server, or add the network there in Settings, under Your devices, Other home networks.'
+      : peer !== null && isVpn(peer) ? 'It uses a VPN. Turn that off, or ask for access at the address of the server.' : 'If it uses a VPN, turn that off.'} Away from home, use the HTTPS address, if one is set up.`,
   };
 }
 
@@ -161,7 +193,7 @@ function stepOf(secret: string, code: string, usedStep: number): number | null {
 /** Slows down guessing: per address after five misses, and per place when many addresses take turns. */
 class Guard {
   private misses = new Map<string, { count: number; until: number; at: number }>();
-  private recent: Record<Place, number[]> = { home: [], away: [] };
+  private recent: Record<Place, number[]> = { home: [], away: [], allowed: [] };
 
   /** Counts the try as a miss before it is checked, so that many at once gain nothing. Call the result when it was right. */
   attempt(place: Place, source: string): () => void {
@@ -191,9 +223,25 @@ class Guard {
 // ---- the whole ----
 
 interface Device { id: string; token_hash: string; place: Place; name: string; created_at: number; last_seen: number }
+/** A device on another network that was allowed. Its sign-in, when it has one, is the device with the same id. */
+interface Pass { id: string; tokenHash: string; name: string; address: string; allowedAt: number; lastSeen: number }
+/** A device that asked to be allowed. */
+interface Asking { id: string; tokenHash: string; code: string; name: string; address: string; at: number; refused: boolean }
 interface AwaySetup { address: string; secret: string; usedStep: number }
 
 const sha256 = (text: string) => crypto.createHash('sha256').update(text).digest('hex');
+
+function cookieOf(req: Request, name: string): string | undefined {
+  return (req.headers.cookie ?? '').split(';').map((part) => part.trim()).find((part) => part.startsWith(`${name}=`))?.slice(name.length + 1);
+}
+
+/** All that a device from outside gets: the page itself, which holds nothing of the user's, and the way to ask. */
+function forAsking(req: Request): boolean {
+  if (req.method === 'POST') return req.path === '/api/session/ask';
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  // A page agents made runs sealed off, so its requests carry no cookies. Its address is a secret that stops working when the device is signed out.
+  return ['/', '/index.html', '/icon.svg', '/api/session'].includes(req.path) || /^\/assets\/[\w.-]+$/.test(req.path) || req.path.startsWith('/play/');
+}
 
 /** Such as "Chrome on Android". Only a label, to tell devices apart. */
 export function deviceName(agent: string): string {
@@ -211,19 +259,25 @@ export class Access {
   /** An authenticator that was offered and not confirmed yet. */
   private offered: string | null = null;
 
-  constructor(private db: Db, private hub: EventHub, private port: () => number, private networks: () => Network[] = homeNetworks) {}
+  /** Not kept over a restart: whoever still wants to come in asks again. */
+  private waiting: Asking[] = [];
+
+  constructor(private db: Db, private hub: EventHub, private port: () => number, private networks: () => Network[] = homeNetworks, private onVpn: () => string[] = vpnAddresses) {}
 
   get needsSetup(): boolean { return this.password() === null; }
   private password() { return this.db.getSetting<StoredPassword | null>('access.password', null); }
   private away() { return this.db.getSetting<AwaySetup | null>('access.away', null); }
 
   private alsoHome() { return this.db.getSetting<Network[]>('access.networks', []); }
+  private passes() { return this.db.getSetting<Pass[]>('access.passes', []).filter((pass) => pass.lastSeen + HOME_IDLE > Date.now()); }
+  private asking() { return this.waiting = this.waiting.filter((one) => one.at + ASK_LIFE > Date.now()); }
 
   /** Forget the password and sign every device out, for a forgotten password. */
   reset(): void {
     this.db.tx(() => {
       this.db.setSetting('access.password', null);
       this.db.setSetting('access.away', null);
+      this.db.setSetting('access.passes', []);
       this.db.run('DELETE FROM devices');
     });
   }
@@ -251,8 +305,16 @@ export class Access {
     };
     const host = req.headers.host ?? '';
     const away = this.away()?.address ?? null;
-    const place = placeOf(this.arrival(req), this.networks(), away, this.alsoHome());
-    if (typeof place !== 'string') return refuse(403, place.refused);
+    const found = placeOf(this.arrival(req), this.networks(), away, this.alsoHome(), this.onVpn());
+    let place: Standing;
+    if (typeof found === 'string') place = found;
+    else {
+      const pass = found.mayAsk ? this.passOf(req) : undefined;
+      // 401 brings a page that is still open, on a device that is no longer allowed, back to asking.
+      if (!pass && !(found.mayAsk && forAsking(req))) return refuse(found.mayAsk && req.path.startsWith('/api') ? 401 : 403, found.refused);
+      place = pass ? 'allowed' : 'outside';
+      res.locals.pass = pass;
+    }
     if (req.path.startsWith('/api')) res.set('Cache-Control', 'no-store');
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       const origin = req.headers.origin;
@@ -263,9 +325,23 @@ export class Access {
     next();
   };
 
+  /** The pass of a device that was allowed. */
+  private passOf(req: Request): Pass | undefined {
+    const token = cookieOf(req, PASS_COOKIE);
+    if (!token) return undefined;
+    const hash = sha256(token);
+    const passes = this.passes();
+    const pass = passes.find((one) => one.tokenHash === hash);
+    if (pass && Date.now() - pass.lastSeen > 60_000) {
+      pass.lastSeen = Date.now();
+      this.db.setSetting('access.passes', passes);
+    }
+    return pass;
+  }
+
   /** Asks for a sign-in. Mount after `signIn()`. */
   signedIn = (req: Request, res: Response, next: NextFunction): void => {
-    const device = this.device(req, res.locals.place as Place);
+    const device = this.device(req, res);
     if (!device) {
       res.status(401).json({ error: 'Sign in first.' });
       return;
@@ -285,11 +361,14 @@ export class Access {
     return !!device && this.endOf(device) > Date.now();
   }
 
-  private device(req: Request, place: Place): Device | null {
-    const wanted = `${COOKIES[place]}=`;
-    const token = (req.headers.cookie ?? '').split(';').map((part) => part.trim()).find((part) => part.startsWith(wanted))?.slice(wanted.length);
+  private device(req: Request, res: Response): Device | null {
+    const standing = res.locals.place as Standing;
+    if (standing === 'outside') return null;
+    const place: Place = standing;
+    const token = cookieOf(req, COOKIES[place]);
     // The place is part of the question: a sign-in from home is worth nothing away.
     const device = token ? this.db.get<Device>('SELECT * FROM devices WHERE token_hash = ? AND place = ?', sha256(token), place) : undefined;
+    if (place === 'allowed' && device?.id !== (res.locals.pass as Pass).id) return null;
     return device && this.endOf(device) > Date.now() ? device : null;
   }
 
@@ -303,16 +382,18 @@ export class Access {
     const token = crypto.randomBytes(32).toString('base64url');
     for (const device of this.db.all<Device>('SELECT * FROM devices')) if (this.endOf(device) <= now) this.remove(device.id);
     // Signing in again on the same browser replaces its old sign-in.
-    const before = this.device(req, place);
+    const before = this.device(req, res);
     if (before) this.remove(before.id);
+    const id = place === 'allowed' ? (res.locals.pass as Pass).id : newId('device');
+    if (place === 'allowed') this.remove(id);
     this.db.run('INSERT INTO devices (id, token_hash, place, name, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)',
-      newId('device'), sha256(token), place, deviceName(req.headers['user-agent'] ?? ''), now, now);
+      id, sha256(token), place, deviceName(req.headers['user-agent'] ?? ''), now, now);
     this.cookie(res, place, token, place === 'away' ? AWAY_LIFE / 1000 : COOKIE_SECONDS);
     this.hub.emit('access');
   }
 
-  private cookie(res: Response, place: Place, value: string, seconds: number): void {
-    res.append('Set-Cookie', `${COOKIES[place]}=${value}; Path=/; Max-Age=${seconds}; HttpOnly; SameSite=Strict${place === 'away' ? '; Secure' : ''}`);
+  private cookie(res: Response, place: Place, value: string, seconds: number, name = COOKIES[place]): void {
+    res.append('Set-Cookie', `${name}=${value}; Path=/; Max-Age=${seconds}; HttpOnly; SameSite=Strict${place === 'away' ? '; Secure' : ''}`);
   }
 
   private remove(id: string): void {
@@ -333,7 +414,7 @@ export class Access {
   /** Whom to count wrong tries against. Behind a proxy that is the last address it added; earlier ones can be made up. */
   private source(req: Request, place: Place): string {
     const added = place === 'away' ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1)!.trim() : '';
-    return added || plainAddress(req.socket.remoteAddress ?? '');
+    return added || plainAddress(this.arrival(req).peer);
   }
 
   private attempt(req: Request, res: Response): () => void {
@@ -351,6 +432,53 @@ export class Access {
     if (res.locals.place !== 'home') throw new AccessError('This can only be changed from a device at home.', 403);
   }
 
+  /** Only in a browser on the server itself. */
+  private isHere(req: Request, res: Response): boolean {
+    return res.locals.place === 'home' && isLoopback(this.arrival(req).peer);
+  }
+
+  private onlyHere(req: Request, res: Response): void {
+    if (!this.isHere(req, res)) throw new AccessError(`This can only be done on the server itself, at http://localhost:${this.port()}.`, 403);
+  }
+
+  /** The request of this very browser. */
+  private ownAsking(req: Request): Asking | undefined {
+    const token = cookieOf(req, PASS_COOKIE);
+    const hash = token ? sha256(token) : null;
+    return this.asking().find((one) => one.tokenHash === hash);
+  }
+
+  private ask(req: Request, res: Response): void {
+    if (res.locals.place !== 'outside') throw new AccessError('This device does not have to ask.');
+    if (this.needsSetup) throw new AccessError('No password is set yet. Choose one on the server or a device at home first.');
+    const address = plainAddress(this.arrival(req).peer);
+    const own = this.ownAsking(req);
+    if (own && !own.refused) return;
+    const asking = this.asking();
+    const refused = asking.find((one) => one.refused && one.address === address);
+    if (refused) {
+      const minutes = Math.ceil((refused.at + ASK_LIFE - Date.now()) / 60_000);
+      throw new AccessError(`The request was turned down. This device can ask again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`, 429);
+    }
+    if (asking.length >= MAX_ASKING || asking.filter((one) => one.address === address).length >= MAX_ASKING_EACH) throw new AccessError('Too many requests are waiting for an answer. Try again in 15 minutes.', 429);
+    const token = crypto.randomBytes(32).toString('base64url');
+    asking.push({ id: newId('asking'), tokenHash: sha256(token), code: randomLetters(6), name: deviceName(req.headers['user-agent'] ?? ''), address, at: Date.now(), refused: false });
+    this.cookie(res, 'allowed', token, COOKIE_SECONDS, PASS_COOKIE);
+    this.changedAsking();
+  }
+
+  /** Now, and when what is waiting has run out. */
+  private changedAsking(): void {
+    this.hub.emit('access');
+    setTimeout(() => this.hub.emit('access'), ASK_LIFE + 1000).unref();
+  }
+
+  private askingFor(id: unknown): Asking {
+    const one = this.asking().find((asking) => asking.id === id && !asking.refused);
+    if (!one) throw new AccessError('That device is no longer asking. It can ask again.');
+    return one;
+  }
+
   private handle(handler: (req: Request, res: Response) => unknown) {
     return async (req: Request, res: Response): Promise<void> => {
       try {
@@ -362,13 +490,20 @@ export class Access {
     };
   }
 
+  private outside(req: Request) {
+    const own = this.ownAsking(req);
+    return { address: plainAddress(this.arrival(req).peer), asking: own ? { code: own.code, refused: own.refused } : null };
+  }
+
   /** What works without being signed in. */
   signIn(): Router {
     const router = express.Router();
     router.use('/session', express.json({ limit: '10kb' }));
     router.get('/session', this.handle((req, res) => ({
-      server: true, place: res.locals.place, signedIn: this.device(req, res.locals.place) !== null, needsSetup: this.needsSetup,
+      server: true, place: res.locals.place, signedIn: this.device(req, res) !== null, needsSetup: this.needsSetup,
+      ...(res.locals.place === 'outside' ? this.outside(req) : {}),
     })));
+    router.post('/session/ask', this.handle((req, res) => this.ask(req, res)));
     router.post('/session/setup', this.handle(async (req, res) => {
       this.onlyAtHome(res);
       if (!this.needsSetup) throw new AccessError('A password is already set.');
@@ -402,7 +537,7 @@ export class Access {
     }));
     router.delete('/session', this.handle((req, res) => {
       const place = res.locals.place as Place;
-      const device = this.device(req, place);
+      const device = this.device(req, res);
       if (device) this.remove(device.id);
       this.cookie(res, place, '', 0);
     }));
@@ -417,16 +552,51 @@ export class Access {
       if (!await passwordMatches(String(req.body?.password ?? '').slice(0, MAX_PASSWORD), this.password()!)) throw new AccessError('That is not the password.');
       right();
     };
-    router.get('/', this.handle((_req, res) => ({
+    router.get('/', this.handle((req, res) => ({
       place: res.locals.place,
       homeAddresses: this.homeAddresses(),
       awayAddress: this.away()?.address ?? null,
       otherNetworks: this.alsoHome().map(nameOf),
       port: this.port(),
+      vpnAddresses: this.onVpn().map((address) => `http://${address}:${this.port()}`),
+      canAllow: this.isHere(req, res),
+      asking: this.asking().filter((one) => !one.refused).map(({ id, code, name, address, at }) => ({ id, code, name, address, at, network: networkAround(address) })),
+      allowed: this.passes().map(({ id, name, address, allowedAt, lastSeen }) => ({ id, name, address, allowedAt, lastSeen })),
       devices: this.db.all<Device>('SELECT * FROM devices ORDER BY last_seen DESC').filter((device) => this.endOf(device) > Date.now())
         .map((device) => ({ id: device.id, name: device.name, place: device.place, signedInAt: device.created_at, lastSeen: device.last_seen, here: device.id === (res.locals.device as Device).id })),
     })));
     router.delete('/devices/:id', this.handle((req) => this.remove(String(req.params.id))));
+    router.post('/asking/:id/allow', this.handle(async (req, res) => {
+      this.onlyHere(req, res);
+      this.askingFor(req.params.id);
+      await mustKnowPassword(req, res);
+      // It may have been answered in another tab meanwhile.
+      const one = this.askingFor(req.params.id);
+      if (req.body?.network === true) {
+        const network = readNetwork(one.address);
+        if (!network) throw new AccessError('A VPN cannot be allowed as a whole. Allow only this device.');
+        const networks = this.alsoHome();
+        if (networks.length >= MAX_NETWORKS) throw new AccessError(`There are ${MAX_NETWORKS} other home networks already. Take one off the list first.`);
+        this.db.setSetting('access.networks', [...networks, network]);
+      } else {
+        const now = Date.now();
+        this.db.setSetting('access.passes', [...this.passes(), { id: newId('device'), tokenHash: one.tokenHash, name: one.name, address: one.address, allowedAt: now, lastSeen: now } satisfies Pass]);
+      }
+      this.waiting = this.waiting.filter((asking) => asking !== one);
+      this.hub.emit('access');
+    }));
+    router.post('/asking/:id/refuse', this.handle((req, res) => {
+      this.onlyHere(req, res);
+      const one = this.askingFor(req.params.id);
+      one.refused = true;
+      one.at = Date.now();
+      this.changedAsking();
+    }));
+    // Like signing a device out, from anywhere: it only takes something away.
+    router.delete('/allowed/:id', this.handle((req) => {
+      this.db.setSetting('access.passes', this.passes().filter((pass) => pass.id !== req.params.id));
+      this.remove(String(req.params.id));
+    }));
     router.post('/password', this.handle(async (req, res) => {
       this.onlyAtHome(res);
       const next = this.newPassword(req.body?.next);
@@ -438,7 +608,7 @@ export class Access {
     router.post('/networks', this.handle(async (req, res) => {
       this.onlyAtHome(res);
       const given = String(req.body?.networks ?? '').split(/[\s,]+/).filter(Boolean);
-      if (given.length > 20) throw new AccessError('Enter at most 20 networks.');
+      if (given.length > MAX_NETWORKS) throw new AccessError(`Enter at most ${MAX_NETWORKS} networks.`);
       const networks = given.map((text) => {
         const network = readNetwork(text);
         if (!network) throw new AccessError(`"${text.slice(0, 50)}" is not a home network. Enter one such as 192.168.2.0/24.`);

@@ -802,6 +802,7 @@ form.outside-tool p { margin: 0; }
 .door form { margin-top: var(--space-6); }
 .door form label, .door-form label { width: 100%; max-width: 26rem; }
 .devices .list-row { grid-template-columns: minmax(0, 1fr) auto; }
+.ask-code { font-family: var(--mono); font-size: var(--text-lg); letter-spacing: .1em; }
 .qr { image-rendering: pixelated; max-width: 100%; }
 .fact-line { display: block; }
 .fields > p.full { margin: 0; }
