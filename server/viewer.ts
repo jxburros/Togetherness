@@ -436,7 +436,8 @@ export class PageViewer {
     const page = await context.newPage();
     page.on('dialog', (dialog) => { dialog.dismiss().catch(() => undefined); });
     context.on('page', (other) => { if (other !== page) other.close().catch(() => undefined); });
-    await page.goto(`${ORIGIN}/.app/page`);
+    // Opening it is not a step: a computer that is busy or has just started can take longer than one may.
+    await page.goto(`${ORIGIN}/.app/page`, { timeout: LOOK_MS });
     return page;
   }
 

@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { chromium, type BrowserContext } from 'playwright-core';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CodeRunner } from '../server/code.js';
 import { Db } from '../server/db.js';
 import type { EventHub } from '../server/events.js';
@@ -290,6 +291,30 @@ describe('running code', () => {
     }, { path: 'src/main.ts', args: ['--fast'] }, await libs());
     expect(ran.output).toBe('hello you { a: [ 1, 2 ] } --fast\n');
     expect(ran.error).toMatch(/^Error: odd\n\s+at half \(src\/half\.ts:5:\d+\)/);
+  });
+
+  inBrowser('waits for a computer that is slow to open the page programs run in', async () => {
+    const launch = chromium.launch.bind(chromium);
+    const spy = vi.spyOn(chromium, 'launch').mockImplementation(async (options) => {
+      const started = await launch(options);
+      const newContext = started.newContext.bind(started);
+      started.newContext = async (...given) => {
+        const context = await newContext(...given);
+        const route = context.route.bind(context);
+        context.route = ((url, handler, more) => route(url, async (asked, request) => {
+          // Longer than a step on a page may take.
+          if (request.url().endsWith('/.app/page')) await new Promise((resolve) => { setTimeout(resolve, 3500); });
+          return handler(asked, request);
+        }, more)) as BrowserContext['route'];
+        return context;
+      };
+      return started;
+    });
+    try {
+      expect(await run({}, { code: 'console.log("a")' })).toMatchObject({ output: 'a\n', error: null });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   inBrowser('takes the files a library has for browsers', async () => {
