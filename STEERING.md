@@ -226,7 +226,8 @@ adds:
 ```
 ## About you
 Description: (its description, as Jeffrey wrote it)
-Skills: (a skill): Strong ((a remark)).
+Skills: (a skill): 4/5 ((a remark)).
+Languages: (a language): 3/5.
 ```
 
 **The agent has instructions (meant to steer)**

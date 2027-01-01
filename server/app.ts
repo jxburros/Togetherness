@@ -408,7 +408,7 @@ export async function startApp(options: AppOptions = {}): Promise<RunningApp> {
   // ---- agents ----
   api.get('/agents', wrap(() => agents.list()));
   api.get('/agents/deleted', wrap(() => deletedAgents(db)));
-  api.get('/skills', wrap(() => agents.skillNames()));
+  api.get('/skills', wrap(() => agents.knownSkills()));
   api.get('/agents/:id', wrap((req) => {
     const id = param(req, 'id');
     const agent = agents.get(id);

@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import type { AIError, ChatMessage, ContentPart, ToolCall, ToolSchema, Usage } from '@jxburros/ai-nugget';
 import { callsFromPromptJson } from '@jxburros/ai-nugget/agent';
-import { lockAgent, markMoved, LEVEL_WORDS, type ShownProfile } from '../agents.js';
+import { lockAgent, markMoved, skillLists, type ShownProfile } from '../agents.js';
 import { Board, BoardError, formatFileRef, parseFileRef, SYSTEM_ID, USER_ID, type Notification, type PostView } from '../board.js';
 import { describeCapabilities, type Capabilities, type CapabilityView } from '../capabilities.js';
 import { clockText } from '../clock.js';
@@ -3206,7 +3206,7 @@ export class RunController {
     return {
       name: agent.name,
       ...(show.description && agent.profile.description.trim() ? { description: agent.profile.description.trim() } : {}),
-      ...(show.skills && agent.profile.skills.length ? { skills: agent.profile.skills.map((skill) => `${skill.name}: ${LEVEL_WORDS[skill.level]}${skill.remark ? ` (${skill.remark})` : ''}`) } : {}),
+      ...(show.skills ? skillLists(agent.profile.skills) : {}),
       ...(show.capabilities ? { capabilities: describeCapabilities(agent.capabilities), ...(facts ? { model: facts } : {}) } : {}),
       ...(agent.maker ? { does_one_thing: `It ${MAKERS[agent.maker].does}.` } : {}),
       ...(agent.voter ? { note: 'It answers posts that ask it to acknowledge, say yes or no or pick a choice. It cannot write.' } : {}),
@@ -3856,7 +3856,7 @@ export class RunController {
     const candidates = [...this.agents.filter((agent) => agent !== from && !agent.voter && !agent.blocked), ...this.bench.filter((agent) => !agent.maker && !agent.voter)];
     if (mode === 'off' || !model || !this.decider || candidates.length < 2) return;
     this.later(async () => {
-      const about = (agent: AgentRt) => { const entry = this.profileEntry(agent, { description: true, skills: true, capabilities: true }); return `- ${agent.name}${this.bench.includes(agent) ? ' (on standby)' : ''}: ${[entry.description, ...((entry.skills as string[] | undefined) ?? []), entry.capabilities].filter(Boolean).join('. ') || 'nothing on record'}`; };
+      const about = (agent: AgentRt) => { const entry = this.profileEntry(agent, { description: true, skills: true, capabilities: true }); return `- ${agent.name}${this.bench.includes(agent) ? ' (on standby)' : ''}: ${[entry.description, ...((entry.skills as string[] | undefined) ?? []), ...((entry.languages as string[] | undefined) ?? []), entry.capabilities].filter(Boolean).join('. ') || 'nothing on record'}`; };
       const result = await this.decide('help', model, `${work}\n\nWho is there, and what is on record about each:\n${candidates.map(about).join('\n')}`, [{ text: 'Who fits this work best?', options: candidates.map((agent) => agent.name) }], { agent: from, subject: `Work of ${from.name}`, recordOnly: mode === 'record', threshold: this.certainty('help') });
       if (!result.ok || this.status === 'ended') return;
       const { id, choice } = result.found[0]!;

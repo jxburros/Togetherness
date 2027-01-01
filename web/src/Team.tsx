@@ -31,7 +31,7 @@ export function StandbyChoice({ agents, connections, team, chosen, freeOnly, onC
   );
 }
 
-const PARTS = [['description', 'Description'], ['skills', 'Skills'], ['capabilities', 'Capabilities']] as const;
+const PARTS = [['description', 'Description'], ['skills', 'Skills and languages'], ['capabilities', 'Capabilities']] as const;
 
 /** Who sees which part of profiles. For capabilities, the first two rows are the choice there always was. */
 export function ProfileGrid({ profiles, capabilityView, standby, onChange }: { profiles: ProfileView; capabilityView: CapabilityView; standby: boolean; onChange: (next: { profiles?: ProfileView; capabilityView?: CapabilityView }) => void }) {
@@ -59,7 +59,7 @@ export function ProfileGrid({ profiles, capabilityView, standby, onChange }: { p
         ))}</tbody>
       </table>
       <Hint>
-        You write descriptions and skills on each agent's page; nothing fills them in. An agent is told its own at the start. A teammate's opens with a small tool, which is only there if there is something to see, and a standby agent's is part of the roster. Agents are not told who wrote a profile.
+        You write descriptions, skills and languages on each agent's page; nothing fills them in. Only those with a score are shown. An agent is told its own at the start. A teammate's opens with a small tool, which is only there if there is something to see, and a standby agent's is part of the roster. Agents are not told who wrote a profile.
         {capabilityView === 'all' ? " With capabilities on for teammates, agents look them up instead of being told at the start." : ''}
         {nothingForStandby ? ' With everything off for standby agents, the team sees only their names.' : ''}
         {standby ? '' : ' The last row is for runs with standby agents.'}

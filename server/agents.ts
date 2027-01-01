@@ -20,26 +20,47 @@ import { readSettings, settingsWords, storedSettings } from './model-settings.js
  * ever given to a model.
  */
 
-export const LEVELS = ['weak', 'capable', 'strong', 'excellent'] as const;
-export type Level = (typeof LEVELS)[number];
-export const LEVEL_WORDS: Record<Level, string> = { weak: 'Weak', capable: 'Capable', strong: 'Strong', excellent: 'Excellent' };
+/** Languages are kept and shown like skills, in a list of their own. */
+export type SkillKind = 'skill' | 'language';
+export const TOP_SCORE = 5;
+const isScore = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 1 && (value as number) <= TOP_SCORE;
+/** What the four words of versions before 0.29.0 count as. db.ts does the same for the agents themselves. */
+const WORD_SCORES: Record<string, number> = { weak: 1, capable: 3, strong: 4, excellent: 5 };
 
-export interface Skill { name: string; level: Level | null; remark: string; /** Copied from the agent this one succeeds, and not confirmed. */ inherited: boolean }
+export interface Skill { kind: SkillKind; name: string; /** 1 to 5, whole. Null for one without a score, which no agent is shown. */ score: number | null; remark: string; /** Copied from the agent this one succeeds, and not confirmed. */ inherited: boolean }
 
-/** What a run may show of an agent: only what the user has confirmed, and only skills with a level. */
-export interface ShownProfile { description: string; skills: Array<{ name: string; level: Level; remark: string }> }
+/** What a run may show of an agent: only what the user has confirmed, and only skills with a score. */
+export interface ShownSkill { kind: SkillKind; name: string; score: number; remark: string }
+export interface ShownProfile { description: string; skills: ShownSkill[] }
 export const NO_PROFILE: ShownProfile = { description: '', skills: [] };
 
 export const storedProfile = (text: unknown): ShownProfile => {
-  const stored = parseJson<Partial<ShownProfile> | null>(text, null);
-  return { description: typeof stored?.description === 'string' ? stored.description : '', skills: Array.isArray(stored?.skills) ? stored.skills.filter((skill) => LEVELS.includes(skill?.level)) : [] };
+  const stored = parseJson<{ description?: unknown; skills?: unknown } | null>(text, null);
+  const skills = (Array.isArray(stored?.skills) ? stored.skills as Array<(Partial<ShownSkill> & { level?: string }) | null> : []).flatMap((skill): ShownSkill[] => {
+    // A run from before 0.29.0 kept a word.
+    const score = skill?.score ?? WORD_SCORES[skill?.level ?? ''];
+    return isScore(score) ? [{ kind: skill!.kind === 'language' ? 'language' : 'skill', name: String(skill!.name ?? ''), score, remark: String(skill!.remark ?? '') }] : [];
+  });
+  return { description: typeof stored?.description === 'string' ? stored.description : '', skills };
 };
+
+/** One skill or language in words, such as "Editing: 4/5 (better with a clear goal)". */
+export const skillWords = (skill: Pick<Skill, 'name' | 'score' | 'remark'>): string => `${skill.name}${skill.score ? `: ${skill.score}/${TOP_SCORE}` : ''}${skill.remark ? ` (${skill.remark})` : ''}`;
+
+/** What agents are shown of skills and languages, each list only if there is something in it. */
+export function skillLists(skills: ShownSkill[]): { skills?: string[]; languages?: string[] } {
+  const of = (kind: SkillKind) => skills.filter((skill) => skill.kind === kind).map(skillWords);
+  const [own, languages] = [of('skill'), of('language')];
+  return { ...(own.length ? { skills: own } : {}), ...(languages.length ? { languages } : {}) };
+}
 
 /** A profile in the words agents are given: no source, and nothing for a part that is empty. */
 export function profileLines(profile: ShownProfile, show: { description: boolean; skills: boolean }): string[] {
+  const lists = show.skills ? skillLists(profile.skills) : {};
   return [
     ...(show.description && profile.description.trim() ? [`Description: ${profile.description.trim()}`] : []),
-    ...(show.skills && profile.skills.length ? [`Skills: ${profile.skills.map((skill) => `${skill.name}: ${LEVEL_WORDS[skill.level]}${skill.remark ? ` (${skill.remark})` : ''}`).join('. ')}.`] : []),
+    ...(lists.skills ? [`Skills: ${lists.skills.join('. ')}.`] : []),
+    ...(lists.languages ? [`Languages: ${lists.languages.join('. ')}.`] : []),
   ];
 }
 
@@ -60,7 +81,7 @@ interface AgentRow {
   lead_connection_id: string | null; lead_model: string | null; settings: string | null; kind: string | null;
 }
 
-interface SkillRow { name: string; level: Level | null; remark: string; inherited: number }
+interface SkillRow { kind: string; name: string; score: number | null; remark: string; inherited: number }
 
 /** The fields that make an agent who it is. They are what a lock holds. */
 const LOCKED: Record<string, string> = { name: 'Name', model: 'Model', instructions: 'Instructions', capabilities: 'Corrections to its capabilities', lead: 'The decision model that leads it', settings: 'Options of its model', kind: 'What it is for' };
@@ -77,8 +98,8 @@ export class Agents {
   }
 
   skills(id: string): Skill[] {
-    return this.db.all<SkillRow>('SELECT name, level, remark, inherited FROM agent_skills WHERE agent_id = ? ORDER BY position, id', id)
-      .map((row) => ({ name: row.name, level: LEVELS.includes(row.level as Level) ? row.level : null, remark: row.remark, inherited: row.inherited === 1 }));
+    return this.db.all<SkillRow>('SELECT kind, name, score, remark, inherited FROM agent_skills WHERE agent_id = ? ORDER BY position, id', id)
+      .map((row) => ({ kind: row.kind === 'language' ? 'language' : 'skill', name: row.name, score: isScore(row.score) ? row.score : null, remark: row.remark, inherited: row.inherited === 1 }));
   }
 
   /** What a run would show of this agent, as it is now. */
@@ -87,7 +108,7 @@ export class Agents {
     if (!row) return NO_PROFILE;
     return {
       description: row.description_inherited ? '' : row.description,
-      skills: this.skills(id).filter((skill): skill is Skill & { level: Level } => skill.level !== null && !skill.inherited).map(({ name, level, remark }) => ({ name, level, remark })),
+      skills: this.skills(id).filter((skill): skill is Skill & { score: number } => skill.score !== null && !skill.inherited).map(({ kind, name, score, remark }) => ({ kind, name, score, remark })),
     };
   }
 
@@ -117,14 +138,14 @@ export class Agents {
     const tags = tagsByAgent(this.db);
     const badges = badgeCounts(this.db);
     const skills = new Map<string, number>();
-    for (const row of this.db.all<{ agent_id: string; n: number }>('SELECT agent_id, COUNT(*) AS n FROM agent_skills WHERE level IS NOT NULL GROUP BY agent_id')) skills.set(row.agent_id, row.n);
+    for (const row of this.db.all<{ agent_id: string; n: number }>('SELECT agent_id, COUNT(*) AS n FROM agent_skills WHERE score IS NOT NULL GROUP BY agent_id')) skills.set(row.agent_id, row.n);
     return this.db.all<AgentRow>('SELECT * FROM agents WHERE deleted_at IS NULL ORDER BY created_at')
       .map((row) => ({ ...this.view(row), skills: skills.get(row.id) ?? 0, tags: tags.get(row.id) ?? [], badges: badges.get(row.id) ?? [], ...(totals.get(row.id) ?? { runs: 0, lastRunAt: null, diaryEntries: 0, spent: [] }) }));
   }
 
-  /** Names of skills the user has used before, most used first. */
-  skillNames(): string[] {
-    return this.db.all<{ name: string }>('SELECT name FROM agent_skills GROUP BY name ORDER BY COUNT(*) DESC, name').map((row) => row.name);
+  /** Every skill and language given to an agent so far, to give to others as well. Most used first. */
+  knownSkills(): Array<{ kind: SkillKind; name: string }> {
+    return this.db.all<{ kind: SkillKind; name: string }>('SELECT kind, name FROM agent_skills GROUP BY kind, name ORDER BY COUNT(*) DESC, name').map(({ kind, name }) => ({ kind, name }));
   }
 
   marks(id: string): Mark[] {
@@ -257,6 +278,8 @@ export class Agents {
         fields.name, fields.connectionId, fields.model, fields.instructions, capabilities, lead?.connectionId ?? null, lead?.model ?? null, version, Object.keys(settings).length ? JSON.stringify(settings) : null, kind, id);
       if (typeof body.mayMove === 'boolean') this.db.run('UPDATE agents SET may_move = ? WHERE id = ?', body.mayMove ? 1 : 0, id);
       if (body.tags !== undefined) setTags(this.db, id, body.tags);
+      // Skills are no part of what is locked. The description is not in this form, so it stays as it is.
+      if (body.skills !== undefined) this.updateProfile(id, { description: before.description, descriptionInherited: true, skills: body.skills });
       // Leaving `picture` out keeps the current one; null goes back to the default block.
       if (body.picture !== undefined) {
         this.db.run('UPDATE agents SET picture = ? WHERE id = ?', body.picture === null ? null : savePicture(this.db, body.picture), id);
@@ -277,11 +300,11 @@ export class Agents {
       if (!name) continue;
       if (name.length > MAX_SKILL_CHARS || /[:\n]/.test(name)) throw new InputError(`The name of a skill is at most ${MAX_SKILL_CHARS} characters, without colons or line breaks.`);
       if (skills.some((skill) => skill.name.toLowerCase() === name.toLowerCase())) throw new InputError(`${name} is there twice.`);
-      const level = entry?.level === null || entry?.level === undefined || entry.level === '' ? null : LEVELS.find((one) => one === entry.level);
-      if (level === undefined) throw new InputError(`A level is one of: ${LEVELS.map((one) => LEVEL_WORDS[one]).join(', ')}.`);
+      const score = entry?.score ?? null;
+      if (score !== null && !isScore(score)) throw new InputError(`A score is a whole number from 1 to ${TOP_SCORE}.`);
       const remark = String(entry?.remark ?? '').replace(/\s+/g, ' ').trim();
       if (remark.length > MAX_REMARK_CHARS) throw new InputError(`A remark may be at most ${MAX_REMARK_CHARS} characters.`);
-      skills.push({ name, level, remark, inherited: entry?.inherited === true });
+      skills.push({ kind: entry?.kind === 'language' ? 'language' : 'skill', name, score, remark, inherited: entry?.inherited === true });
     }
     return { description, skills };
   }
@@ -291,20 +314,21 @@ export class Agents {
     const next = this.readProfile(body);
     const row = this.row(id);
     const before = existing ? this.skills(id) : [];
-    const skillWords = (skill: Skill | undefined) => (skill ? `${skill.level ? LEVEL_WORDS[skill.level] : 'No level'}${skill.remark ? ` (${skill.remark})` : ''}` : 'None');
+    const words = (skill: Skill | undefined) => (skill ? `${skill.score ? `${skill.score}/${TOP_SCORE}` : 'No score'}${skill.remark ? ` (${skill.remark})` : ''}` : 'None');
+    const isSame = (one: Skill, other: Skill) => one.kind === other.kind && one.name.toLowerCase() === other.name.toLowerCase();
     const changes: Change[] = [];
     if (existing && row.description !== next.description) changes.push({ field: 'description', before: row.description, after: next.description });
     for (const skill of next.skills) {
-      const was = before.find((one) => one.name.toLowerCase() === skill.name.toLowerCase());
-      const same = !!was && was.level === skill.level && was.remark === skill.remark;
+      const was = before.find((one) => isSame(one, skill));
+      const same = !!was && was.score === skill.score && was.remark === skill.remark;
       skill.inherited = skill.inherited && same && was.inherited;
-      if (existing && !same) changes.push({ field: `skill: ${skill.name}`, before: skillWords(was), after: skillWords(skill) });
+      if (existing && !same) changes.push({ field: `${skill.kind}: ${skill.name}`, before: words(was), after: words(skill) });
     }
-    for (const was of before) if (!next.skills.some((skill) => skill.name.toLowerCase() === was.name.toLowerCase())) changes.push({ field: `skill: ${was.name}`, before: skillWords(was), after: 'None' });
+    for (const was of before) if (!next.skills.some((skill) => isSame(skill, was))) changes.push({ field: `${was.kind}: ${was.name}`, before: words(was), after: 'None' });
     const inherited = row.description_inherited === 1 && body.descriptionInherited === true && row.description === next.description ? 1 : 0;
     this.db.run('UPDATE agents SET description = ?, description_inherited = ? WHERE id = ?', next.description, inherited, id);
     this.db.run('DELETE FROM agent_skills WHERE agent_id = ?', id);
-    next.skills.forEach((skill, position) => this.db.run('INSERT INTO agent_skills (agent_id, name, level, remark, inherited, position) VALUES (?, ?, ?, ?, ?, ?)', id, skill.name, skill.level, skill.remark, skill.inherited ? 1 : 0, position));
+    next.skills.forEach((skill, position) => this.db.run('INSERT INTO agent_skills (agent_id, kind, name, score, remark, inherited, position) VALUES (?, ?, ?, ?, ?, ?, ?)', id, skill.kind, skill.name, skill.score, skill.remark, skill.inherited ? 1 : 0, position));
     return changes;
   }
 
@@ -314,12 +338,14 @@ export class Agents {
    * agent, and heavily once the agent has been shown its own.
    */
   setProfile(id: string, body: Record<string, unknown>): void {
-    this.db.tx(() => {
-      const row = this.row(id);
-      const changes = this.writeProfile(id, body, true);
-      if (row.locked_at !== null && changes.length) this.mark(id, 'profile', !!this.db.get('SELECT 1 FROM run_agents WHERE agent_id = ? AND saw_own = 1 LIMIT 1', id), changes);
-    });
+    this.db.tx(() => this.updateProfile(id, body));
     this.hub.emit('agents');
+  }
+
+  private updateProfile(id: string, body: Record<string, unknown>): void {
+    const row = this.row(id);
+    const changes = this.writeProfile(id, body, true);
+    if (row.locked_at !== null && changes.length) this.mark(id, 'profile', !!this.db.get('SELECT 1 FROM run_agents WHERE agent_id = ? AND saw_own = 1 LIMIT 1', id), changes);
   }
 
   /** What was copied from the agent this one succeeds now counts as the user's own word about this one. */
@@ -378,7 +404,7 @@ export class Agents {
       this.db.run('INSERT INTO agents (id, name, connection_id, model, instructions, look, picture, capabilities, created_at, description, description_inherited, succeeds, may_move, lead_connection_id, lead_model, kind) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)',
         next, name, connectionId, model, from.instructions, from.look, from.picture, Date.now(), from.description, from.description ? 1 : 0, id, from.may_move, from.lead_connection_id, from.lead_model, only ? 'decision' : null);
       this.db.run('INSERT INTO agent_tags (agent_id, tag) SELECT ?, tag FROM agent_tags WHERE agent_id = ?', next, id);
-      this.db.run('INSERT INTO agent_skills (agent_id, name, level, remark, inherited, position) SELECT ?, name, level, remark, 1, position FROM agent_skills WHERE agent_id = ?', next, id);
+      this.db.run('INSERT INTO agent_skills (agent_id, kind, name, score, remark, inherited, position) SELECT ?, kind, name, score, remark, 1, position FROM agent_skills WHERE agent_id = ?', next, id);
       this.mark(id, 'successor', false, [{ field: 'successor', before: '', after: name }]);
     });
     this.hub.emit('agents');

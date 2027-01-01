@@ -13,6 +13,7 @@ import { squarePicture } from './picture';
 import { EditTags, TagField, TagFilter, TagSelected, tagCounts } from './Tags';
 import type { ConnectionView } from './Providers';
 import { UnlockPanel, type Unlock } from './Profile';
+import { SkillFields, namedSkills, type Skill } from './Skills';
 import { decisionModels } from './Team';
 
 export interface AgentView extends Look {
@@ -43,7 +44,7 @@ export interface AgentView extends Look {
   /** What you have said about it. Agents see it only where New run shows it. */
   description: string;
   descriptionInherited: boolean;
-  /** How many skills it has a level for. */
+  /** In lists, how many skills and languages it has a score for. On its own page, all of them. */
   skills: number | Skill[];
   /** It has made a call on a run, so what makes it who it is can only be changed by unlocking it. */
   locked: boolean;
@@ -60,9 +61,6 @@ export interface AgentView extends Look {
   /** A decision model that chooses each of its steps. */
   lead: { connectionId: string; model: string } | null;
 }
-
-export const LEVELS = [['weak', 'Weak'], ['capable', 'Capable'], ['strong', 'Strong'], ['excellent', 'Excellent']] as const;
-export interface Skill { name: string; level: (typeof LEVELS)[number][0] | null; remark: string; inherited: boolean }
 
 /** What is known about an agent's model, for the user. */
 export function ModelLine({ connection, model }: { connection: ConnectionView | undefined; model: string }) {
@@ -307,6 +305,8 @@ export function AgentForm({ agent, agents, connections, onDone, onSuccessor }: {
   const [settings, setSettings] = useState<ModelSettings & { extraText?: string }>(agent?.settings ?? {});
   const [asDecision, setAsDecision] = useState(agent?.kind === 'decision');
   const [description, setDescription] = useState('');
+  // null until something is changed, so that saving the rest of the form says nothing about them.
+  const [skills, setSkills] = useState<Skill[] | null>(null);
   const action = useAction();
   // The server gives a new agent the first block nobody has; show the same one here.
   let look = agent?.look ?? 0;
@@ -340,7 +340,7 @@ export function AgentForm({ agent, agents, connections, onDone, onSuccessor }: {
   ];
 
   const save = () => action.run(async () => {
-    const body = { name, connectionId, model: chosenModel, instructions, picture, capabilitiesByHand, tags, mayMove, settings: isDecider || maker ? {} : cleaned(settings), kind: about?.writes && about.decision && asDecision ? 'decision' : null, ...(agent ? {} : { description }), lead: chosenLead && !isDecider && !maker ? JSON.parse(chosenLead) : null, ...(changes.length ? { unlock } : {}) };
+    const body = { name, connectionId, model: chosenModel, instructions, picture, capabilitiesByHand, tags, mayMove, settings: isDecider || maker ? {} : cleaned(settings), kind: about?.writes && about.decision && asDecision ? 'decision' : null, ...(agent ? {} : { description }), ...(skills ? { skills: namedSkills(skills) } : {}), lead: chosenLead && !isDecider && !maker ? JSON.parse(chosenLead) : null, ...(changes.length ? { unlock } : {}) };
     if (agent) await api('PATCH', `/agents/${agent.id}`, body);
     onDone(agent ? undefined : (await api<{ id: string }>('POST', '/agents', body)).id);
   });
@@ -371,7 +371,7 @@ export function AgentForm({ agent, agents, connections, onDone, onSuccessor }: {
       </div>
       {locked ? (
         <div className="notice lock">
-          <span><strong>Locked.</strong> {agent!.name} has been on {count(agent!.runs, 'run')}. Its name, model, instructions and the corrections to its capabilities stay as they were, so that a change in how it behaves can be traced to a change in the app, the run or the team. Its picture, tags and whether it may move can be changed freely.</span>
+          <span><strong>Locked.</strong> {agent!.name} has been on {count(agent!.runs, 'run')}. Its name, model, instructions and the corrections to its capabilities stay as they were, so that a change in how it behaves can be traced to a change in the app, the run or the team. Its picture, tags, skills, languages and whether it may move can be changed freely.</span>
           {frozen ? <button className="btn" onClick={() => setUnlocked(true)}>Unlock</button> : null}
         </div>
       ) : agent ? null : <p className="small muted">An agent locks when it makes its first model call on a run. From then on its name, model and instructions are changed only by unlocking it, and each change is marked in its timeline.</p>}
@@ -421,6 +421,7 @@ export function AgentForm({ agent, agents, connections, onDone, onSuccessor }: {
         ? <UnlockPanel agent={agent!} changes={changes} unlock={unlock} onChange={setUnlock} modelChanged={modelChanged} onSuccessor={onSuccessor} />
         : <p className="notice">Unlocked. Change what needs changing above. You are then asked whether it is a correction or a real change.</p>) : null}
       <div className="fields">
+        <SkillFields skills={skills ?? (Array.isArray(agent?.skills) ? agent.skills : [])} onChange={setSkills} />
         <TagField tags={tags} known={tagCounts(agents).map(([tag]) => tag)} onChange={setTags} />
         {isDecider || maker ? null : (
           <label className="check full"><input type="checkbox" checked={!mayMove} onChange={(event) => setMayMove(!event.target.checked)} /> <span>Never goes on with another model<br /><span className="muted small">A run can let an agent whose free usage is gone go on with another model. That changes who it is for the rest of that run. With this ticked, this agent stops instead, and its work can go to another agent.</span></span></label>

@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react';
 import { KIND_DOES, KIND_WORDS } from './agent-list';
-import { AgentForm, LEVELS, ModelLine, capabilitiesOf, type AgentView, type Skill } from './Agents';
+import { AgentForm, ModelLine, capabilitiesOf, type AgentView } from './Agents';
 import { api, count, day, money, useAction, useLive } from './api';
 import { AwardList, BadgeCounts, useBadges, type Award } from './Badges';
 import { AgentIcon, type Look } from './Blocks';
@@ -16,6 +16,7 @@ import { NotesPanel, type Note } from './Notes';
 import type { ConnectionView } from './Providers';
 import { AddMark, MarkLine, ProfileEditor, SuccessorForm, lineageWords, type Mark } from './Profile';
 import { RunStatus, duration, runName } from './Runs';
+import { SkillLists, type Skill } from './Skills';
 
 interface Stint {
   runId: string; number: number; title: string | null; directive: string; status: string; outcome: string | null; startedAt: number; activeMs: number;
@@ -70,8 +71,8 @@ export function AgentPage({ id, show, go }: { id: string; show: string; go: (rou
   const ran = (stint: Stint) => !stint.standby || stint.activatedBy !== null;
   const runs = history.filter(ran).length;
   const total = (pick: (stint: Stint) => number) => history.reduce((sum, stint) => sum + pick(stint), 0);
-  const counts: Record<View, number> = { '': runs, profile: data.skills.filter((skill) => skill.level).length + (data.description ? 1 : 0), diary: total((stint) => stint.diary.length), cards: total((stint) => stint.cards.length), said: total((stint) => stint.said.length), notes: data.notes.length, badges: data.awards.length };
-  const labels: Record<View, string> = { '': 'Timeline', profile: 'Profile', diary: 'Diary', cards: 'Report cards', said: 'What teammates said', notes: 'Your notes', badges: 'Badges' };
+  const counts: Record<View, number> = { '': runs, profile: data.skills.filter((skill) => skill.score).length + (data.description ? 1 : 0), diary: total((stint) => stint.diary.length), cards: total((stint) => stint.cards.length), said: total((stint) => stint.said.length), notes: data.notes.length, badges: data.awards.length };
+  const labels: Record<View, string> = { '': 'Timeline', profile: 'Profile and skills', diary: 'Diary', cards: 'Report cards', said: 'What teammates said', notes: 'Your notes', badges: 'Badges' };
   const shown = view === 'notes' || view === 'badges' || view === 'profile' ? [] : history.filter((stint) => view === '' || stint[view].length > 0);
   const mates = new Map<string, Look & { id: string; name: string; runs: number }>();
   for (const stint of history) for (const mate of stint.teammates) mates.set(mate.id, { ...(mates.get(mate.id) ?? mate), runs: (mates.get(mate.id)?.runs ?? 0) + 1 });
@@ -174,9 +175,9 @@ export function AgentPage({ id, show, go }: { id: string; show: string; go: (rou
           <div><h2>Instructions</h2><p className="pre">{data.instructions || <span className="muted">None.</span>}</p></div>
           <div><h2>Profile</h2>
             {data.description ? <p>{data.description}{data.descriptionInherited ? <> <span className="chip">Inherited</span></> : null}</p> : null}
-            {data.skills.filter((skill) => skill.level).length ? <ul className="plain">{data.skills.filter((skill) => skill.level).map((skill) => <li key={skill.name}><span>{skill.name}: <strong>{LEVELS.find(([key]) => key === skill.level)?.[1]}</strong>{skill.remark ? <span className="muted">, “{skill.remark}”</span> : null}</span>{skill.inherited ? <span className="chip">Inherited</span> : null}</li>)}</ul> : null}
-            {!data.description && !data.skills.some((skill) => skill.level) ? <p className="muted">Nothing yet.</p> : null}
-            {data.deletedAt ? null : <p className="small"><a href={`#/agents/${id}/profile`}>{data.description || data.skills.length ? 'Change it' : 'Write a description and skills'}</a></p>}
+            <SkillLists skills={data.skills} />
+            {!data.description && !data.skills.some((skill) => skill.score) ? <p className="muted">Nothing yet.</p> : null}
+            {data.deletedAt ? null : <p className="small"><a href={`#/agents/${id}/profile`}>{data.description || data.skills.length ? 'Change it' : 'Add skills, languages or a description'}</a></p>}
           </div>
           <div><h2>Can do</h2><p><CapabilityList capabilities={capabilitiesOf(data, connections.data?.find((connection) => connection.id === data.connectionId))} /></p></div>
           {connections.data?.some((connection) => connection.id === data.connectionId && connection.models.some((model) => model.model === data.model))

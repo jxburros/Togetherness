@@ -65,7 +65,7 @@ describe('a run with none of this chosen', () => {
     const conn = await h.addConnection('Fake');
     const model = await h.addDecisionModel(conn);
     const ids: string[] = [];
-    for (const name of ['Ada', 'Bo', 'Cy']) ids.push((await h.api('POST', '/agents', { name, connectionId: conn, model: 'fake-team', description: `PROFILE-OF-${name}`, skills: [{ name: 'Editing', level: 'strong', remark: '' }] })).id);
+    for (const name of ['Ada', 'Bo', 'Cy']) ids.push((await h.api('POST', '/agents', { name, connectionId: conn, model: 'fake-team', description: `PROFILE-OF-${name}`, skills: [{ name: 'Editing', score: 4, remark: '' }] })).id);
     await h.addAgent('Ed', conn);
     void model;
     const { id } = await h.api('POST', '/runs', { directive: 'Build.', agentIds: ids, folder: h.folder });

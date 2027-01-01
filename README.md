@@ -345,7 +345,7 @@ An agent is meant to be one steady individual, so that a change in how it behave
 |---|---|
 | Name, model, connection, instructions, a decision model that leads it | Locked. **Unlock** in the form opens them |
 | Corrections to its capabilities | Locked in the same way, since they decide what it is sent |
-| Description and skills | Can be changed. Each change is marked |
+| Description, skills and languages | Can be changed. Each change is marked |
 | Picture, tags, star, your notes, badges, whether it may move to another model | Can be changed, without a mark. No model is ever sent them |
 
 **Unlocking** says how many runs the agent has done and that the change will be marked. It asks whether this is a **correction**, such as a typo, or a **real change**, with room for a reason, and shows the text before and after. Saving locks the agent again. For another model it offers **Create successor** first, and does not insist.
@@ -379,14 +379,16 @@ History is linked and not copied, so nothing is counted twice. The successor is 
 
 ### Profiles
 
-A profile is what you say about an agent, on the **Profile** tab of its page: a **description**, such as "Careful editor. Slow to start, but catches what others miss", and **skills** with one of four levels in words: Weak, Capable, Strong or Excellent, each with an optional remark.
+A profile is what you say about an agent: a **description**, such as "Careful editor. Slow to start, but catches what others miss", and **skills** and **languages**, each with a score from 1 to 5 and an optional remark. You write it on the **Profile and skills** tab of the agent's page. Skills and languages are also in the form of a new agent and under **Edit**.
 
 - **Only you write them.** Agents cannot edit them and nothing fills them in. Report cards and badges are shown beside the form while you write, and neither changes a profile by itself.
-- **Skills are named freely**, with earlier names suggested. A skill without a level is not shown to anyone, so that a gap does not look like a weakness.
+- **Skills and languages are named freely.** One that any agent has is offered for every other, each with its own score. Languages work like skills and are only listed apart.
+- **Without a score, a skill is not shown to any agent**, so that a gap does not look like a weakness.
+- Before 0.29.0 skills had four levels in words. Weak became 1, Capable 3, Strong 4 and Excellent 5.
 - **No source is given.** Agents see "Description", not who wrote it.
 - **Your notes and badges stay private**, apart from the profile, and are never given to agents.
 
-**Who sees what** is chosen on New run under **What agents get**, separately for each group and off by default: an agent's own description and skills, its teammates', and those of standby agents. An agent is shown its own in its standing prompt, and its timeline says so for that run. A teammate's opens with `teammate_profile`, a tool that is only there if there is something to see. A standby agent's is part of the roster that `activate` shows. For capabilities the choices are the ones described under [Capabilities](#capabilities).
+**Who sees what** is chosen on New run under **What agents get**, separately for each group and off by default: an agent's own description and skills, its teammates', and those of standby agents. Languages go with skills. An agent is shown its own in its standing prompt, and its timeline says so for that run. A teammate's opens with `teammate_profile`, a tool that is only there if there is something to see. A standby agent's is part of the roster that `activate` shows. For capabilities the choices are the ones described under [Capabilities](#capabilities).
 
 ### What a handoff can hold
 
