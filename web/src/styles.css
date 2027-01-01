@@ -876,8 +876,16 @@ fieldset.bare:disabled { opacity: .72; }
 .inherited .stint { opacity: .86; }
 .profile-view { margin-top: var(--space-3); }
 .profile-editor textarea { width: 100%; }
-.skill-row { grid-template-columns: minmax(8rem, 1fr) 9rem minmax(10rem, 2fr) auto auto; align-items: end; margin: var(--space-2) 0; }
-@media (max-width: 720px) { .skill-row { grid-template-columns: minmax(0, 1fr); } }
+.skills { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--space-4) var(--space-6); align-items: start; }
+.skills > .hint { grid-column: 1 / -1; order: 1; }
+.skills h3 { margin: 0 0 var(--space-2); }
+.skill-chips { gap: var(--space-2); margin-bottom: var(--space-3); }
+.skill-line { gap: var(--space-3); }
+.skill-line input { min-width: 9rem; flex: 1 1 9rem; }
+.skill-line .segments { flex-wrap: nowrap; }
+.skill-line .segments .btn { min-height: var(--control); min-width: var(--control); }
+.skill-line .waiting { opacity: .5; }
+.profile-editor .skills { margin-top: var(--space-4); }
 
 /* ---- new run: profiles, leaders, takeovers, decision models ---- */
 .grid-choice { width: auto; }

@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { LEVELS, type AgentView, type Skill } from './Agents';
-import { api, count, dateTime, day, useAction, useLive } from './api';
+import type { AgentView } from './Agents';
+import { api, count, dateTime, day, useAction } from './api';
 import { Diff } from './Diff';
 import type { ConnectionView } from './Providers';
+import { SkillFields, namedSkills, type Skill } from './Skills';
 
 /**
  * What keeps an agent one steady individual: the lock on what makes it who it
@@ -108,9 +109,8 @@ export function SuccessorForm({ agent, connections, onDone }: { agent: AgentView
   );
 }
 
-/** Description and skills. Only Jeffrey writes them, and nothing fills them in. */
+/** Description, skills and languages. Only Jeffrey writes them, and nothing fills them in. */
 export function ProfileEditor({ agent, skills: saved, sawOwn }: { agent: AgentView; skills: Skill[]; sawOwn: boolean }) {
-  const known = useLive<string[]>('/skills', ['agents']);
   const [description, setDescription] = useState<string | null>(null);
   const [skills, setSkills] = useState<Skill[] | null>(null);
   const action = useAction();
@@ -118,9 +118,8 @@ export function ProfileEditor({ agent, skills: saved, sawOwn }: { agent: AgentVi
   const list = skills ?? saved;
   const changed = description !== null || skills !== null;
   const inherited = agent.descriptionInherited || saved.some((skill) => skill.inherited);
-  const set = (index: number, part: Partial<Skill>) => setSkills(list.map((skill, at) => (at === index ? { ...skill, ...part } : skill)));
   const save = () => action.run(async () => {
-    await api('PUT', `/agents/${agent.id}/profile`, { description: text, skills: list.filter((skill) => skill.name.trim()).map(({ name, level, remark }) => ({ name, level, remark })) });
+    await api('PUT', `/agents/${agent.id}/profile`, { description: text, skills: namedSkills(list).map(({ kind, name, score, remark }) => ({ kind, name, score, remark })) });
     setDescription(null);
     setSkills(null);
   });
@@ -137,22 +136,8 @@ export function ProfileEditor({ agent, skills: saved, sawOwn }: { agent: AgentVi
       <label>Description
         <textarea rows={3} maxLength={2000} value={text} placeholder="Such as: Careful editor. Slow to start, but catches what others miss." onChange={(event) => setDescription(event.target.value)} />
       </label>
-      <h3>Skills</h3>
-      <p className="small muted">Named freely. Four levels, in words, each with an optional remark. A skill without a level is not shown to anyone, so that a gap does not look like a weakness.</p>
-      <datalist id="known-skills">{(known.data ?? []).map((name) => <option key={name} value={name} />)}</datalist>
-      {list.map((skill, index) => (
-        <div className="fields skill-row" key={index}>
-          <label>Skill<input value={skill.name} list="known-skills" maxLength={60} onChange={(event) => set(index, { name: event.target.value })} /></label>
-          <label>Level
-            <select value={skill.level ?? ''} onChange={(event) => set(index, { level: (event.target.value || null) as Skill['level'] })}><option value="">Not said</option>{LEVELS.map(([key, word]) => <option key={key} value={key}>{word}</option>)}</select>
-          </label>
-          <label className="wide">Remark<input value={skill.remark} maxLength={200} placeholder="Such as: better with a clear goal" onChange={(event) => set(index, { remark: event.target.value })} /></label>
-          <button className="btn link small" aria-label={`Remove the skill ${skill.name || index + 1}`} onClick={() => setSkills(list.filter((_one, at) => at !== index))}>Remove</button>
-          {skill.inherited ? <span className="chip">Inherited</span> : null}
-        </div>
-      ))}
+      <SkillFields skills={list} onChange={setSkills} />
       <div className="row wrap">
-        <button className="btn" onClick={() => setSkills([...list, { name: '', level: null, remark: '', inherited: false }])}>Add a skill</button>
         {changed ? <><button className="btn primary" disabled={action.busy} onClick={save}>Save profile</button><button className="btn" onClick={() => { setDescription(null); setSkills(null); }}>Cancel</button></> : null}
       </div>
       {action.error ? <p className="error">{action.error}</p> : null}

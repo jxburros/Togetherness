@@ -108,8 +108,8 @@ describe('moving everything', () => {
     expect(ada).toContain("It took over Cy's work.");
     expect(before.exports[`/agents/${made.ids.Cy}/export`]!.get('setup.md')).toContain('On standby, activated by Ada. Its work went to Ada.');
     const heir = before.exports[`/agents/${made.ids['Ann II']}/export`]!;
-    expect([...heir.values()].join('\n')).toMatch(/Carries on from Ann\. Their history is theirs, and is linked here, not copied\.[^]*Inherited, and not confirmed for this agent yet\.[^]*Planning: Excellent \(inherited, not confirmed\)/);
-    expect(JSON.parse(before.exports[`/agents/${made.ids.Bo}/export`]!.get('agent.json')!).agent).toMatchObject({ version: 1, description: 'Careful with words.', skills: [{ name: 'Editing', level: 'strong', remark: 'Shortens well.' }] });
+    expect([...heir.values()].join('\n')).toMatch(/Carries on from Ann\. Their history is theirs, and is linked here, not copied\.[^]*Inherited, and not confirmed for this agent yet\.[^]*Planning: 5\/5 \(inherited, not confirmed\)/);
+    expect(JSON.parse(before.exports[`/agents/${made.ids.Bo}/export`]!.get('agent.json')!).agent).toMatchObject({ version: 1, description: 'Careful with words.', skills: [{ name: 'Editing', score: 4, remark: 'Shortens well.' }] });
     // Left out, decisions are in no part of it.
     const without = await exportsOf(from, { ...made, runs: [], ids: {} }, [`/runs/${made.run}/export?parts=report,data,board`]);
     const less = without[`/runs/${made.run}/export?parts=report,data,board`]!;
@@ -366,8 +366,8 @@ async function fill() {
   const ids: Record<string, string> = {};
   for (const name of ['Ada', 'Bo', 'Cy', 'Ann']) ids[name] = await h.addAgent(name, main, `You are ${name}.`);
   ids.Vi = (await h.api('POST', '/agents', { name: 'Vi', connectionId: own, model: model.model, picture: `data:image/png;base64,${PNG}` })).id;
-  await h.api('PUT', `/agents/${ids.Bo}/profile`, { description: 'Careful with words.', skills: [{ name: 'Editing', level: 'strong', remark: 'Shortens well.' }] });
-  await h.api('PUT', `/agents/${ids.Ann}/profile`, { description: 'Draws plans.', skills: [{ name: 'Planning', level: 'excellent' }] });
+  await h.api('PUT', `/agents/${ids.Bo}/profile`, { description: 'Careful with words.', skills: [{ name: 'Editing', score: 4, remark: 'Shortens well.' }] });
+  await h.api('PUT', `/agents/${ids.Ann}/profile`, { description: 'Draws plans.', skills: [{ name: 'Planning', score: 5 }] });
   await h.api('POST', `/agents/${ids.Ada}/notes`, { body: 'Likes lists.' });
   await h.api('POST', '/tags', { agentIds: [ids.Ada, ids.Bo], tag: 'writers' });
   await h.api('POST', `/agents/${ids.Ada}/marks`, { text: 'The provider changed its model today.' });

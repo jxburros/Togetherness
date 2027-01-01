@@ -675,9 +675,11 @@ CREATE INDEX IF NOT EXISTS agent_changes_agent ON agent_changes (agent_id, id);
 CREATE TABLE IF NOT EXISTS agent_skills (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   agent_id TEXT NOT NULL,
+  -- 'skill' or 'language'.
+  kind TEXT NOT NULL DEFAULT 'skill',
   name TEXT NOT NULL COLLATE NOCASE,
-  -- 'weak', 'capable', 'strong' or 'excellent'. Null for one without a level, which no agent is shown.
-  level TEXT,
+  -- 1 to 5. Null for one without a score, which no agent is shown.
+  score INTEGER,
   remark TEXT NOT NULL DEFAULT '',
   -- 1 while it is as it was copied from the agent this one succeeds. Not shown to agents until the user confirms it.
   inherited INTEGER NOT NULL DEFAULT 0,
@@ -890,6 +892,12 @@ export class Db {
     // The machine agents can run commands on, as { id, name }. Null for none.
     add('outside_tools', [['catalog', 'TEXT']]);
     add('runs', [['machine', 'TEXT'], ['app_version', 'TEXT'], ['descriptions', 'TEXT']]);
+    // ---- 0.29.0: scores from 1 to 5 in place of four words, and languages beside skills ----
+    add('agent_skills', [['kind', "TEXT NOT NULL DEFAULT 'skill'"]]);
+    if (!has('agent_skills', 'score')) {
+      this.raw.exec('ALTER TABLE agent_skills ADD COLUMN score INTEGER');
+      this.raw.exec("UPDATE agent_skills SET score = CASE level WHEN 'weak' THEN 1 WHEN 'capable' THEN 3 WHEN 'strong' THEN 4 WHEN 'excellent' THEN 5 END");
+    }
     if (!this.get("SELECT 1 FROM workspaces WHERE path IS NULL")) this.run("INSERT INTO workspaces (id, name, path, created_at) VALUES ('main', 'Main', NULL, 0)");
     // Once only: models still at the old default output limit move to the new one. A 16,000 set later stays.
     if (this.get<{ user_version: number }>('PRAGMA user_version')!.user_version < 1) {

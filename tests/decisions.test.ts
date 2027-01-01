@@ -310,7 +310,7 @@ describe('what the app decides for itself', () => {
     };
     const { ids, model, conn } = await setup({ team: ['Ada', 'Bo', 'Cy'], brain, decide: answers((text, options) => (/Who fits/.test(text) ? { Bo: 0.1, Cy: 0.85, Ed: 0.05 } : sure()(options))) });
     const ed = (await h!.api('POST', '/agents', { name: 'Ed', connectionId: conn, model: 'fake-team', description: 'Unsticks things.' })).id;
-    await h!.api('PUT', `/agents/${ids.Cy}/profile`, { description: 'Good at plans.', skills: [{ name: 'Planning', level: 'excellent', remark: '' }] });
+    await h!.api('PUT', `/agents/${ids.Cy}/profile`, { description: 'Good at plans.', skills: [{ name: 'Planning', score: 5, remark: '' }] });
     const { id } = await start([ids.Ada!, ids.Bo!, ids.Cy!], { standbyIds: [ed], decisions: { model, circles: 'act', circlesTell: 'agent', help: 'act' } });
     const view = await runEnded(h!, id);
     expect(sentTo(h!, 'Ada').map(textOf).join('\n')).toContain('The app compared your last 3 turns and found the same actions or the same messages again.');
@@ -320,7 +320,7 @@ describe('what the app decides for itself', () => {
     // Who fits best goes by what is on record about each, standby agents included, though agents on this run are shown none of it.
     const help = view.decisions.find((entry: any) => entry.use === 'help');
     expect(help).toMatchObject({ options: ['Bo', 'Cy', 'Ed'], answer: 'Cy', followed: 'Suggested Cy on the board.' });
-    expect(h!.fake.decisions.find((request) => /Who fits/.test(request.questions[0]!.text))!.text).toMatch(/- Cy: Good at plans\.\. Planning: Excellent\. .*\n- Ed \(on standby\): Unsticks things\./);
+    expect(h!.fake.decisions.find((request) => /Who fits/.test(request.questions[0]!.text))!.text).toMatch(/- Cy: Good at plans\.\. Planning: 5\/5\. .*\n- Ed \(on standby\): Unsticks things\./);
     expect(board(view)).toContain('Going by what is on record about each agent, Cy fits this best.');
     expect(sentTo(h!, 'Bo').map(textOf).join('\n')).not.toMatch(/Good at plans|Unsticks/);
   });

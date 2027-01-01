@@ -12,7 +12,7 @@ import { tagsByAgent } from './tags.js';
 import type { RunManager } from './runner/manager.js';
 import { webReads } from './web.js';
 import type { ZipEntry } from './zip.js';
-import { LEVEL_WORDS, type Agents, type ChangeKind, type Mark } from './agents.js';
+import { skillWords, type Agents, type ChangeKind, type Mark } from './agents.js';
 
 /**
  * What one agent wrote, did and heard about itself, across its runs or on one
@@ -149,7 +149,7 @@ function aboutNow(agent: { model: string; instructions: string }, now: ReturnTyp
     ...(now.predecessors.length ? [`Carries on from ${now.predecessors.map((one) => one.name).join(', then ')}. Their history is theirs, and is linked here, not copied.`] : []),
     ...(now.successors.length ? [`Carried on by ${now.successors.map((one) => one.name).join(', ')}.`] : []),
     ...(now.description || now.skills.length ? ['**Profile**', ...(now.description ? [`${quoted(now.description)}${now.descriptionInherited ? '\n\nInherited, and not confirmed for this agent yet.' : ''}`] : []),
-      ...(now.skills.length ? [now.skills.map((skill) => `- ${skill.name}${skill.level ? `: ${LEVEL_WORDS[skill.level]}` : ''}${skill.remark ? ` (${skill.remark})` : ''}${skill.inherited ? ' (inherited, not confirmed)' : ''}`).join('\n')] : [])] : []),
+      ...(now.skills.length ? [now.skills.map((skill) => `- ${skill.kind === 'language' ? 'Language: ' : ''}${skillWords(skill)}${skill.inherited ? ' (inherited, not confirmed)' : ''}`).join('\n')] : [])] : []),
     ...(now.marks.length ? ['**What was changed, and marks on its timeline**', [...now.marks].reverse().map(line).join('\n')] : []),
   ].join('\n\n');
 }

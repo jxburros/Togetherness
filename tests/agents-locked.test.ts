@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { harness, runEnded, type Harness } from './helpers.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { storedProfile } from '../server/agents.js';
+import { Db } from '../server/db.js';
+import { harness, runEnded, tempDir, type Harness } from './helpers.js';
 import { busy, call, does, everythingSent, finish, resultsOf, script, sentTo } from './script.js';
 
 let h: Harness | undefined;
@@ -87,7 +91,7 @@ describe('a locked agent', () => {
 });
 
 describe('profiles', () => {
-  const careful = { description: 'Careful editor, DESCRIPTION-OF-ADA.', skills: [{ name: 'Editing', level: 'strong', remark: 'REMARK-OF-ADA' }, { name: 'CSS', level: null, remark: 'UNRATED-REMARK' }] };
+  const careful = { description: 'Careful editor, DESCRIPTION-OF-ADA.', skills: [{ name: 'Editing', score: 4, remark: 'REMARK-OF-ADA' }, { name: 'CSS', score: null, remark: 'UNRATED-REMARK' }] };
 
   async function team() {
     h = await harness({ brain: script({ Bo: [does(call('teammate_profile'), finish('wait'))] }) });
@@ -105,7 +109,7 @@ describe('profiles', () => {
     await runEnded(h!, (await start([ada, bo], { capabilityView: 'own', diary: true, privateMessages: true, leaders: true })).id);
     expect(h!.fake.rawBodies.length).toBeGreaterThan(3);
     expect(everythingSent(h!)).not.toMatch(/OF-ADA|UNRATED-REMARK|teammate_profile/);
-    expect(first.agents[0]).toMatchObject({ sawOwn: false, profile: { description: careful.description, skills: [{ name: 'Editing', level: 'strong' }] } });
+    expect(first.agents[0]).toMatchObject({ sawOwn: false, profile: { description: careful.description, skills: [{ name: 'Editing', score: 4 }] } });
   });
 
   it('show an agent its own description or skills only on a run that allows it, and its timeline then says so', async () => {
@@ -128,16 +132,76 @@ describe('profiles', () => {
     expect((await agent(bo)).marks).toMatchObject([{ kind: 'profile', heavy: false }]);
   });
 
-  it('open with a small tool for teammates, which holds what the run shows and no skill without a level', async () => {
+  it('open with a small tool for teammates, which holds what the run shows and no skill without a score', async () => {
     const { ada, bo } = await team();
     const { id } = await start([ada, bo], { profiles: { mates: { skills: true } } });
     await runEnded(h!, id);
     const [looked] = (await resultsOf(h!, id, 'Bo')).filter((result) => result.teammates);
-    expect(looked.teammates).toEqual([{ name: 'Ada', skills: ['Editing: Strong (REMARK-OF-ADA)'] }]);
+    expect(looked.teammates).toEqual([{ name: 'Ada', skills: ['Editing: 4/5 (REMARK-OF-ADA)'] }]);
     expect(everythingSent(h!)).not.toMatch(/DESCRIPTION-OF-ADA|UNRATED-REMARK|NOTE-OF-ADA|TAG-OF-ADA/);
     expect(String(sentTo(h!, 'Ada')[0]!.messages[0]!.content)).not.toContain('About you');
     // The log shows who looks before asking.
     expect((await h!.api('GET', `/runs/${id}`)).activity.map((entry: any) => entry.summary)).toContain('Bo looked up its teammates.');
+  });
+});
+
+describe('skills and languages', () => {
+  it('can be given to any agent once one has them, each with its own whole score', async () => {
+    h = await harness({ brain: script({ Bo: [does(call('teammate_profile'), finish('wait'))] }) });
+    const conn = await h.addConnection('Fake');
+    const ada = await h.addAgent('Ada', conn);
+    const bo = await h.addAgent('Bo', conn);
+    const save = (id: string, skills: unknown[]) => h!.api('PUT', `/agents/${id}/profile`, { description: '', skills });
+    await save(ada, [{ name: 'Editing', score: 5 }, { kind: 'language', name: 'Spanish', score: 2, remark: 'Reads it better' }, { kind: 'language', name: 'UNSCORED', score: null }]);
+    expect(await h.api('GET', '/skills')).toEqual([{ kind: 'skill', name: 'Editing' }, { kind: 'language', name: 'Spanish' }, { kind: 'language', name: 'UNSCORED' }]);
+    await save(bo, [{ name: 'Editing', score: 1 }]);
+    expect([(await agent(ada)).skills[0].score, (await agent(bo)).skills[0].score]).toEqual([5, 1]);
+    expect((await h.api<any[]>('GET', '/agents')).map((one) => one.skills)).toEqual([2, 1]);
+
+    for (const score of [0, 6, 3.5, '4', 'strong']) await expect(save(bo, [{ name: 'Editing', score }])).rejects.toThrow(/whole number from 1 to 5/);
+    expect((await agent(bo)).skills).toMatchObject([{ score: 1 }]);
+
+    const { id } = await start([ada, bo], { profiles: { own: { skills: true }, mates: { skills: true } } });
+    await runEnded(h, id);
+    expect(String(sentTo(h, 'Ada')[0]!.messages[0]!.content)).toContain('## About you\nSkills: Editing: 5/5.\nLanguages: Spanish: 2/5 (Reads it better).');
+    const [looked] = (await resultsOf(h, id, 'Bo')).filter((result) => result.teammates);
+    expect(looked.teammates).toEqual([{ name: 'Ada', skills: ['Editing: 5/5'], languages: ['Spanish: 2/5 (Reads it better)'] }]);
+    expect(everythingSent(h)).not.toContain('UNSCORED');
+  });
+
+  it('can be changed in the form of a locked agent, which leaves its description and what was not touched as they were', async () => {
+    h = await harness({ brain: script({}) });
+    const conn = await h.addConnection('Fake');
+    await h.api('PUT', `/connections/${conn}/models`, { model: 'fake-two', inputRate: 1, outputRate: 2 });
+    const ada = (await h.api('POST', '/agents', { name: 'Ada', connectionId: conn, model: 'fake-team', description: 'Careful.', skills: [{ name: 'Editing', score: 4 }, { name: 'CSS', score: 2 }] })).id;
+    const { id } = await h.api('POST', `/agents/${ada}/successor`, { connectionId: conn, model: 'fake-two' });
+    await runEnded(h, (await start([id])).id);
+    const form = { name: 'Ada II', connectionId: conn, model: 'fake-two', instructions: '' };
+    // Without skills in it, the form says nothing about them.
+    await h.api('PATCH', `/agents/${id}`, form);
+    expect((await agent(id)).skills).toHaveLength(2);
+    const [editing, css] = (await agent(id)).skills;
+    await h.api('PATCH', `/agents/${id}`, { ...form, skills: [{ ...editing, score: 5 }, css] });
+    const now = await agent(id);
+    expect(now).toMatchObject({ version: 1, description: 'Careful.', descriptionInherited: true, skills: [{ name: 'Editing', score: 5, inherited: false }, { name: 'CSS', score: 2, inherited: true }] });
+    expect(now.marks).toMatchObject([{ kind: 'profile', heavy: false, what: [{ field: 'skill: Editing', before: '4/5', after: '5/5' }] }]);
+  });
+
+  it('keep what was said in words before there were scores', () => {
+    const file = path.join(tempDir('words'), 'old.sqlite');
+    const before = new Db(file);
+    before.raw.exec('ALTER TABLE agent_skills DROP COLUMN score; ALTER TABLE agent_skills DROP COLUMN kind; ALTER TABLE agent_skills ADD COLUMN level TEXT');
+    for (const level of ['weak', 'capable', 'strong', 'excellent', null]) before.run('INSERT INTO agent_skills (agent_id, name, level) VALUES (?, ?, ?)', 'a', `is ${level}`, level);
+    before.close();
+    for (let opened = 0; opened < 2; opened += 1) {
+      const db = new Db(file);
+      expect(db.all<any>('SELECT kind, name, score FROM agent_skills ORDER BY id').map((row) => [row.kind, row.name, row.score])).toEqual([['skill', 'is weak', 1], ['skill', 'is capable', 3], ['skill', 'is strong', 4], ['skill', 'is excellent', 5], ['skill', 'is null', null]]);
+      db.close();
+    }
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+    // A run keeps the profile it started with, also one from then.
+    expect(storedProfile(JSON.stringify({ description: 'Careful.', skills: [{ name: 'Editing', level: 'strong', remark: 'Fast' }, { name: 'CSS', level: null, remark: '' }] })))
+      .toEqual({ description: 'Careful.', skills: [{ kind: 'skill', name: 'Editing', score: 4, remark: 'Fast' }] });
   });
 });
 
@@ -146,14 +210,14 @@ describe('sunset agents and successors', () => {
     h = await harness({ brain: script({}) });
     const conn = await h.addConnection('Fake');
     await h.api('PUT', `/connections/${conn}/models`, { model: 'fake-two', inputRate: 1, outputRate: 2 });
-    const annie = (await h.api('POST', '/agents', { name: 'Annie', connectionId: conn, model: 'fake-team', instructions: 'Edit.', tags: ['editors'], description: 'Slow to start.', skills: [{ name: 'Editing', level: 'strong', remark: '' }] })).id;
+    const annie = (await h.api('POST', '/agents', { name: 'Annie', connectionId: conn, model: 'fake-team', instructions: 'Edit.', tags: ['editors'], description: 'Slow to start.', skills: [{ name: 'Editing', score: 4, remark: '' }] })).id;
     const bo = await h.addAgent('Bo', conn);
     const first = await runEnded(h, (await start([annie, bo])).id);
 
     await expect(h.api('POST', `/agents/${annie}/successor`, { connectionId: conn, model: 'fake-team' })).rejects.toThrow(/another one/);
     const { id: second } = await h.api('POST', `/agents/${annie}/successor`, { connectionId: conn, model: 'fake-two' });
     const next = await agent(second);
-    expect(next).toMatchObject({ name: 'Annie II', model: 'fake-two', instructions: 'Edit.', tags: ['editors'], locked: false, succeeds: annie, description: 'Slow to start.', descriptionInherited: true, skills: [{ name: 'Editing', level: 'strong', inherited: true }] });
+    expect(next).toMatchObject({ name: 'Annie II', model: 'fake-two', instructions: 'Edit.', tags: ['editors'], locked: false, succeeds: annie, description: 'Slow to start.', descriptionInherited: true, skills: [{ name: 'Editing', score: 4, inherited: true }] });
     expect(next.history).toEqual([]);
     expect(next.inherited).toMatchObject([{ agent: { id: annie, name: 'Annie' }, history: [{ runId: first.run.id }] }]);
     expect((await h.api<any[]>('GET', '/agents')).map((one) => [one.name, one.runs])).toEqual([['Annie', 1], ['Bo', 1], ['Annie II', 0]]);
@@ -163,7 +227,7 @@ describe('sunset agents and successors', () => {
     const shown = async () => (await runEnded(h!, (await start([second, bo], { profiles: { mates: { description: true, skills: true } } })).id)).agents[0].profile;
     expect(await shown()).toEqual({ description: '', skills: [] });
     await h.api('POST', `/agents/${second}/profile/confirm`);
-    expect(await shown()).toEqual({ description: 'Slow to start.', skills: [{ name: 'Editing', level: 'strong', remark: '' }] });
+    expect(await shown()).toEqual({ description: 'Slow to start.', skills: [{ kind: 'skill', name: 'Editing', score: 4, remark: '' }] });
 
     // A sunset agent joins no new run, and its page stays complete.
     await h.api('POST', `/agents/${annie}/sunset`);

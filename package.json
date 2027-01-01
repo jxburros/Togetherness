@@ -1,6 +1,6 @@
 {
   "name": "togetherness",
-  "version": "0.28.1",
+  "version": "0.29.0",
   "private": true,
   "type": "module",
   "description": "Local workspace where a small team of AI agents shares one directive, one folder and one message board.",

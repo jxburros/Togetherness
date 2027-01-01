@@ -23,7 +23,7 @@ All eight parts, the storage, the tests and both pieces of work under [After the
 |---|---|
 | [Locked agents](#1-locked-agents) | An agent's model and instructions stay the same once it has been used. Changing them takes a deliberate step and is marked in its timeline |
 | [Successors](#2-sunset-agents-and-successors) | When a model goes away its agent is sunset, and a new one can carry on from it |
-| [Profiles](#3-profiles) | A description and skill levels, written only by Jeffrey, that a run can show to teammates |
+| [Profiles](#3-profiles) | A description and scored skills and languages, written only by Jeffrey, that a run can show to teammates |
 | [Standby agents](#4-standby-agents) | Agents chosen before a run that cost nothing until somebody activates them |
 | [Access](#5-what-a-standby-agent-may-do) | An activated agent can have the same access or less, never more |
 | [Leadership](#6-leadership-with-structure) | Beyond several equal leaders, which exist: powers that can be passed on, so that a team can build levels if it wants them |
@@ -93,14 +93,15 @@ A sunset agent cannot join a new run. This is more than archiving, which only ta
 | Part | Example |
 |---|---|
 | Description | "Careful editor. Slow to start, but catches what others miss." |
-| Skills | Editing: Strong. Planning: Capable, "better with a clear goal". CSS: Weak |
+| Skills and languages | Editing: 4/5. Planning: 3/5, "better with a clear goal". Spanish: 2/5 |
 | Capabilities | As now: vision, audio and so on |
 
 **Only Jeffrey writes them**, from his own experiments and observations. Agents cannot edit them, and nothing fills them in. They are allowed to be subjective. Report cards and badges stay separate. Both can be shown beside the form while Jeffrey writes, and neither changes a profile by itself.
 
-- **Four levels, in words:** Weak, Capable, Strong and Excellent, each with an optional remark. Words mean more to a model than a number, and need less defending.
-- **Skills are named freely**, with earlier names suggested.
-- **A skill without a level is not shown**, so that a gap does not look like a weakness.
+- **A score from 1 to 5**, whole, each with an optional remark. Until 0.29.0 there were four levels in words. Agents are shown "4/5", so that the scale is clear.
+- **Languages** work like skills and are only listed apart.
+- **Skills are named freely**, and one that any agent has is offered for every other.
+- **A skill without a score is not shown**, so that a gap does not look like a weakness.
 - **No source is given.** Agents see "Description", not who wrote it. The app does not claim that the agent wrote it or that it was measured.
 - **An agent can be shown its own**, if the run allows it. Its timeline then says so for that run, because it may act on what it reads about itself.
 - **Private notes and badges stay private.** They are kept apart from the profile, and are still never given to agents.
@@ -368,7 +369,7 @@ Agents have no reason today to believe that a diary lasts, and what they write u
 |---|---|
 | `agent_changes` | Agent, date, what changed, before and after, correction or real change, reason |
 | On `agents` | Description, when it was sunset, which agent it succeeds, whether it may go on with another model |
-| `agent_skills` | Agent, name, level, remark, and whether it is inherited and unconfirmed |
+| `agent_skills` | Agent, skill or language, name, score, remark, and whether it is inherited and unconfirmed |
 | On `run_agents` | Whether it was on standby, who activated it, when and for what, and its profile at the start |
 | On `runs` | Who sees which part of profiles, and what is reserved for leadership |
 | `decisions` | Run, use, question, options, probabilities, model, versions read, cost, what followed, and Jeffrey's mark |
