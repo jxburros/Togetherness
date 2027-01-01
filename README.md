@@ -382,7 +382,7 @@ History is linked and not copied, so nothing is counted twice. The successor is 
 A profile is what you say about an agent: a **description**, such as "Careful editor. Slow to start, but catches what others miss", and **skills** and **languages**, each with a score from 1 to 5 and an optional remark. You write it on the **Profile and skills** tab of the agent's page. Skills and languages are also in the form of a new agent and under **Edit**.
 
 - **Only you write them.** Agents cannot edit them and nothing fills them in. Report cards and badges are shown beside the form while you write, and neither changes a profile by itself.
-- **Skills and languages are named freely.** One that any agent has is offered for every other, each with its own score. Languages work like skills and are only listed apart.
+- **Skills and languages are named freely.** Type a name and pick a score to add one. Those any agent has are suggested as you type, and each agent has its own score. Pick one that is there to change it, add a remark or remove it. Languages work like skills and are only listed apart.
 - **Without a score, a skill is not shown to any agent**, so that a gap does not look like a weakness.
 - Before 0.29.0 skills had four levels in words. Weak became 1, Capable 3, Strong 4 and Excellent 5.
 - **No source is given.** Agents see "Description", not who wrote it.

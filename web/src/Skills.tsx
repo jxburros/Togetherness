@@ -1,5 +1,6 @@
+import { useId, useState } from 'react';
 import { useLive } from './api';
-import { Segments } from './ui';
+import { Hint, Segments } from './ui';
 
 /**
  * Skills and languages: what the user says an agent is good at, each scored 1
@@ -10,55 +11,73 @@ import { Segments } from './ui';
 export type SkillKind = 'skill' | 'language';
 export interface Skill { kind: SkillKind; name: string; score: number | null; remark: string; inherited: boolean }
 
-export const SKILL_KINDS: Array<[SkillKind, title: string, example: string]> = [['skill', 'Skills', 'Such as: Editing'], ['language', 'Languages', 'Such as: Spanish or Python']];
-const SCORES: Array<[string, string]> = [['', 'None'], ...[1, 2, 3, 4, 5].map((score): [string, string] => [String(score), String(score)])];
+export const SKILL_KINDS: Array<[SkillKind, title: string, example: string]> = [['skill', 'Skills', 'Add a skill'], ['language', 'Languages', 'Add a language']];
+const SCORES = [1, 2, 3, 4, 5].map((score): [string, string] => [String(score), String(score)]);
+const same = (one: string, other: string) => one.trim().toLowerCase() === other.trim().toLowerCase();
 
-/** What is sent: rows that were never given a name are left out. */
+/** What is sent: those that were left without a name are not. */
 export const namedSkills = (skills: Skill[]): Skill[] => skills.filter((skill) => skill.name.trim());
 
+/** Everything an agent has as small chips, so that many take little room. One line under them adds one, or changes the chip that was picked. */
 export function SkillFields({ skills, onChange }: { skills: Skill[]; onChange: (skills: Skill[]) => void }) {
   const known = useLive<Array<{ kind: SkillKind; name: string }>>('/skills', ['agents']);
-  const set = (index: number, part: Partial<Skill>) => onChange(skills.map((skill, at) => (at === index ? { ...skill, ...part } : skill)));
-  const add = (kind: SkillKind, name: string) => onChange([...skills, { kind, name, score: null, remark: '', inherited: false }]);
-  const has = (name: string) => skills.some((skill) => skill.name.trim().toLowerCase() === name.toLowerCase());
   return (
-    <div className="full skills">
-      {SKILL_KINDS.map(([kind, title, example]) => {
-        const others = (known.data ?? []).filter((one) => one.kind === kind && !has(one.name));
-        return (
-          <section key={kind} aria-label={title}>
-            <h3>{title}</h3>
-            {skills.map((skill, index) => (skill.kind === kind ? (
-              <div className="skill-row" key={index}>
-                <label>Name<input value={skill.name} autoFocus={!skill.name} maxLength={60} placeholder={example} onChange={(event) => set(index, { name: event.target.value })} /></label>
-                <div className="field"><span>Score</span><Segments label={`Score for ${skill.name || `this ${kind}`}`} at={String(skill.score ?? '')} items={SCORES} onPick={(score) => set(index, { score: score ? Number(score) : null })} /></div>
-                <label>Remark<input value={skill.remark} maxLength={200} placeholder="Optional" onChange={(event) => set(index, { remark: event.target.value })} /></label>
-                <div className="row">
-                  {skill.inherited ? <span className="chip">Inherited</span> : null}
-                  <button type="button" className="btn link small" aria-label={`Remove ${skill.name || `this ${kind}`}`} onClick={() => onChange(skills.filter((_one, at) => at !== index))}>Remove</button>
-                </div>
-              </div>
-            ) : null))}
-            <div className="row wrap tags">
-              <button type="button" className="btn" onClick={() => add(kind, '')}>New {kind}</button>
-              {others.map((one) => <button key={one.name} type="button" className="btn chipbtn" aria-label={`Add the ${kind} ${one.name}`} onClick={() => add(kind, one.name)}>+ {one.name}</button>)}
-            </div>
-          </section>
-        );
-      })}
-      <p className="hint">Scores go from 1 to 5. What you add here can be added to your other agents too, each with its own score. Without a score, it is not shown to any agent.</p>
+    <div className="full skills helped">
+      <Hint about="skills and languages">Type a name and pick a score from 1 to 5. Skills you gave to other agents are suggested, and each agent has its own score. Pick one that is there to change it, add a remark or remove it. Without a score, it is not shown to any agent.</Hint>
+      {SKILL_KINDS.map(([kind, title, example]) => <SkillSection key={kind} kind={kind} title={title} example={example} skills={skills} known={(known.data ?? []).filter((one) => one.kind === kind).map((one) => one.name)} onChange={onChange} />)}
     </div>
   );
 }
 
-/** What an agent has a score for, to read. */
+function SkillSection({ kind, title, example, skills, known, onChange }: { kind: SkillKind; title: string; example: string; skills: Skill[]; known: string[]; onChange: (skills: Skill[]) => void }) {
+  const [name, setName] = useState('');
+  /** Where the one being changed is among all of them, or null while adding. */
+  const [at, setAt] = useState<number | null>(null);
+  const list = useId();
+  const open = at !== null && skills[at]?.kind === kind ? skills[at] : null;
+  const set = (index: number, part: Partial<Skill>) => onChange(skills.map((skill, other) => (other === index ? { ...skill, ...part } : skill)));
+  const add = (score: number | null) => {
+    if (!name.trim()) return;
+    const there = skills.findIndex((skill) => skill.kind === kind && same(skill.name, name));
+    if (there < 0) onChange([...skills, { kind, name: known.find((one) => same(one, name)) ?? name.trim(), score, remark: '', inherited: false }]);
+    else if (score) set(there, { score });
+    setName('');
+  };
+  return (
+    <section aria-label={title}>
+      <h3>{title}</h3>
+      {skills.some((skill) => skill.kind === kind) ? (
+        <div className="row wrap skill-chips">{skills.map((skill, index) => (skill.kind === kind ? (
+          <button key={index} type="button" className={`btn chipbtn ${skill === open ? 'on' : ''}`} aria-pressed={skill === open} title={skill.remark || undefined} onClick={() => setAt(skill === open ? null : index)}>{skill.name || 'No name'} {skill.score ? <strong>{skill.score}</strong> : <em>no score</em>}</button>
+        ) : null))}</div>
+      ) : null}
+      {open ? (
+        <div className="row wrap skill-line">
+          <input className="grow" aria-label={`Name of the ${kind}`} value={open.name} maxLength={60} onChange={(event) => set(at!, { name: event.target.value })} />
+          <Segments label={`Score for ${open.name}`} at={String(open.score ?? '')} items={SCORES} onPick={(score) => set(at!, { score: Number(score) })} />
+          <input className="grow" aria-label={`Remark on ${open.name}`} value={open.remark} maxLength={200} placeholder="Remark, optional" onChange={(event) => set(at!, { remark: event.target.value })} />
+          {open.inherited ? <span className="chip">Inherited</span> : null}
+          <button type="button" className="btn link small" aria-label={`Remove ${open.name}`} onClick={() => { setAt(null); onChange(skills.filter((_one, other) => other !== at)); }}>Remove</button>
+          <button type="button" className="btn link small" onClick={() => setAt(null)}>Done</button>
+        </div>
+      ) : (
+        // Leaving the line with a name in it keeps the name, without a score.
+        <div className="row skill-line" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) add(null); }}>
+          <input className="grow" aria-label={`Add a ${kind}`} list={list} value={name} maxLength={60} placeholder={example} onChange={(event) => setName(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); add(null); } }} />
+          <datalist id={list}>{known.filter((one) => !skills.some((skill) => same(skill.name, one))).map((one) => <option key={one} value={one} />)}</datalist>
+          {/* Pressing a score leaves the cursor in the name, ready for the next. */}
+          <div className={name.trim() ? '' : 'waiting'} onMouseDown={(event) => event.preventDefault()}><Segments label={`Score for the new ${kind}`} at="" items={SCORES} onPick={(score) => add(Number(score))} /></div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** What an agent has a score for, to read. The best come first. */
 export function SkillLists({ skills }: { skills: Skill[] }) {
   return <>{SKILL_KINDS.map(([kind, title]) => {
-    const scored = skills.filter((skill) => skill.kind === kind && skill.score !== null);
-    return scored.length ? (
-      <div key={kind}><h3>{title}</h3>
-        <ul className="plain">{scored.map((skill) => <li key={skill.name}><span>{skill.name}: <strong>{skill.score}/5</strong>{skill.remark ? <span className="muted">, “{skill.remark}”</span> : null}</span>{skill.inherited ? <span className="chip">Inherited</span> : null}</li>)}</ul>
-      </div>
-    ) : null;
+    const scored = skills.filter((skill) => skill.kind === kind && skill.score !== null).sort((a, b) => b.score! - a.score!);
+    return scored.length ? <p key={kind} className="small"><strong>{title}:</strong> {scored.map((skill) => `${skill.name} ${skill.score}${skill.inherited ? ' (inherited)' : ''}`).join(', ')}</p> : null;
   })}</>;
 }
